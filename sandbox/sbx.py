@@ -1,0 +1,412 @@
+"""sbx — помощник для кода ИИ внутри песочницы.
+
+В legacy-режиме адрес и ключ читаются из sbx_config.json. В AppContainer-режиме
+конфигурация недоступна: разрешённые операции идут через DEEPSEEKCHAT_BROKER_PIPE,
+а ключ остаётся только в доверенном родительском процессе.
+
+    import sbx
+    r = sbx.php("Translate.php", PHP_CODE)         # сохранить PHP в корне сайта (без запуска)
+    r = sbx.files.list("")                         # список файлов/папок сайта
+    r = sbx.http("https://site.ru/page/")            # обычный GET/POST (без ключа)
+    sbx.screenshot("https://site.ru/page/", "after.png", full_page=True)
+    base = sbx.site()                                # "https://site.ru" — адрес сайта проекта
+
+Только стандартная библиотека (selenium нужен лишь для screenshot).
+"""
+import base64, json, os, pathlib, time, urllib.parse, urllib.request, urllib.error
+
+try:
+    from sbx_ipc import BrokerError as _BrokerError, broker_enabled as _broker_enabled, request as _broker_request
+except Exception:  # legacy standalone folders may not yet contain the IPC helper
+    _BrokerError = RuntimeError
+    def _broker_enabled():
+        return False
+    def _broker_request(operation, payload=None, timeout_ms=10_000):
+        raise RuntimeError("IPC broker helper is unavailable.")
+
+BASE = pathlib.Path(os.environ.get("SANDBOX_DIR") or pathlib.Path(__file__).resolve().parent)
+_CONFIG_NAME = "sbx_config.json"
+MAX_TEXT = 5_000_000        # жёсткий предел чтения тела ответа в байтах для sbx.php/http
+
+
+def _appcontainer_mode():
+    return str(os.environ.get("DEEPSEEKCHAT_APPCONTAINER") or "").strip() == "1"
+
+
+def _require_broker(operation):
+    if _appcontainer_mode() and not _broker_enabled():
+        raise SbxError(
+            f"{operation}() отключён в изолированном AppContainer: прямой доступ к сети и "
+            "ключам запрещён. Защищённый IPC-брокер ещё не подключён."
+        )
+
+
+class SbxError(Exception):
+    pass
+
+
+def _config():
+    if _appcontainer_mode() or _broker_enabled():
+        raise SbxError("В режиме AppContainer конфигурация и ключ доступны только доверенному IPC-брокеру.")
+    # DeepSeekChat supplies an ephemeral config for the originating chat/job.
+    # When present it is authoritative: a broken custom profile must never fall
+    # back silently to the global server key.
+    override = str(os.environ.get("DEEPSEEKCHAT_HANDLER_CONFIG") or "").strip()
+    path = pathlib.Path(override) if override else BASE / _CONFIG_NAME
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if override:
+            raise SbxError("Не найдена временная конфигурация обработчика текущей сессии.")
+        raise SbxError("Нет sbx_config.json: запустите парсер, он создаст его при старте.")
+    except Exception as exc:
+        raise SbxError(f"Конфигурация обработчика не читается: {exc}")
+    if cfg.get("error"):
+        raise SbxError(str(cfg.get("error")))
+    if not cfg.get("api_key") or not cfg.get("url"):
+        raise SbxError("В sbx_config.json нет api_key или url.")
+    endpoint = urllib.parse.urlsplit(str(cfg["url"]))
+    if endpoint.scheme.lower() not in {"http", "https"} or not endpoint.hostname or endpoint.username or endpoint.password:
+        raise SbxError("В sbx_config.json url должен быть HTTP/HTTPS URL без логина и пароля.")
+    return cfg
+
+
+def _host(url):
+    return (urllib.parse.urlsplit(url).hostname or "").lower()
+
+
+def _clip(text):
+    if len(text) > MAX_TEXT:
+        return text[:MAX_TEXT] + f"\n...[обрезано, всего {len(text)} символов]"
+    return text
+
+
+def _do(req, timeout):
+    t0 = time.monotonic()
+    body_truncated = False
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw, status, headers = resp.read(MAX_TEXT + 1), resp.status, dict(resp.headers)
+    except urllib.error.HTTPError as exc:       # 4xx/5xx — тоже результат, не исключение
+        try:
+            raw, status, headers = exc.read(MAX_TEXT + 1), exc.code, dict(exc.headers)
+        finally:
+            exc.close()
+    except Exception as exc:
+        raise SbxError(f"запрос не удался: {type(exc).__name__}: {exc}") from exc
+    if len(raw) > MAX_TEXT:
+        raw = raw[:MAX_TEXT]
+        body_truncated = True
+    text = raw.decode("utf-8", errors="replace")
+    if body_truncated:
+        text += f"\n...[ответ ограничен первыми {MAX_TEXT} байтами]..."
+    out = {"status": status, "ok": 200 <= status < 300, "text": _clip(text),
+           "seconds": round(time.monotonic() - t0, 2), "headers": headers,
+           "truncated": body_truncated}
+    try:
+        # Do not parse an intentionally truncated JSON fragment as a valid JSON response.
+        if not body_truncated:
+            out["json"] = json.loads(text)
+    except Exception:
+        pass
+    return out
+
+
+def _wrap_php(filename, code):
+    """handler.php принимает PHP-скрипт с константами FILE_PATH и FILE_CONTENT (nowdoc).
+    Собираем его здесь, чтобы ИИ присылал просто содержимое PHP-файла."""
+    if not isinstance(filename, str) or not filename or filename.startswith(("/", "\\")) \
+            or any(part in {"", ".", ".."} for part in filename.replace("\\", "/").split("/")) \
+            or any(c in filename for c in "'\"\\") or any(ord(c) < 32 or ord(c) == 127 for c in filename):
+        raise SbxError("filename: относительный путь без пустых сегментов, «.»/«..», управляющих символов и кавычек")
+    code = code.replace("\r\n", "\n")
+    if code.startswith("\ufeff"):
+        code = code[1:]
+    while True:
+        label = "EOT_" + os.urandom(4).hex()
+        if label not in code:
+            break
+    return f"<?php\nconst FILE_PATH = '{filename}';\nconst FILE_CONTENT = <<<'{label}'\n{code}\n{label};\n"
+
+
+def site():
+    """Адрес сайта проекта без завершающего «/», например "https://site.ru". Ключ не раскрывает."""
+    _require_broker("site")
+    if _broker_enabled():
+        try:
+            value = _broker_request("site", {})
+            return str(value.get("site") or "").rstrip("/")
+        except _BrokerError as exc:
+            raise SbxError(str(exc)) from exc
+    cfg = _config()
+    domain = cfg.get("domain") or urllib.parse.urlsplit(cfg["url"]).netloc
+    scheme = urllib.parse.urlsplit(cfg["url"]).scheme or "https"
+    return f"{scheme}://{domain}".rstrip("/")
+
+
+
+class _SiteFiles:
+    """Authenticated website-root file API using the handler assigned to this job.
+
+    In AppContainer broker mode the key remains in the trusted host process. In
+    full_access mode sbx reads the ephemeral per-chat config selected by DeepSeekChat.
+    """
+    def _call(self, payload):
+        _require_broker("files")
+        if _broker_enabled():
+            try:
+                return _broker_request("fs", payload, timeout_ms=30_000)
+            except _BrokerError as exc:
+                raise SbxError(str(exc)) from exc
+        cfg = _config()
+        form = {"dch_action": "site_files_v1",
+                "payload": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
+        req = urllib.request.Request(
+            cfg["url"], data=urllib.parse.urlencode(form).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                     "X-Api-Key": cfg["api_key"]})
+        return _do(req, 30)
+
+    @staticmethod
+    def _path(path, allow_root=False):
+        if not isinstance(path, str) or len(path) > 1024:
+            raise SbxError("Website path must be a string of at most 1024 characters.")
+        if allow_root and path in {"", "."}:
+            return ""
+        if not path or path.startswith(("/", "\\")) or "\\" in path or ":" in path:
+            raise SbxError("Only relative website paths are allowed.")
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in path):
+            raise SbxError("Website path contains control characters.")
+        parts = path.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise SbxError("Website path must not contain empty, dot or parent segments.")
+        folded = [part.casefold() for part in parts]
+        if folded[0] == "_sandbox":
+            raise SbxError("Internal execution directory is protected from ordinary file operations.")
+        protected = {
+            "handler.php", "handler_security.php", "provision_handler_key.php",
+            "api_key.php", "api.key", "api_key", "apikey", "secret.php",
+            "secrets.php", "credentials.php", "database_credentials.php",
+            "db_credentials.php", "database.php", "db.php", "mysql.php",
+            "config.php", "wp-config.php", "authorized_keys", "known_hosts",
+        }
+        secret_dirs = {".ssh", ".gnupg", ".aws", ".azure", ".kube", ".deepseekchat-handler"}
+        import re
+        for part in folded:
+            if (part in protected or part in secret_dirs or part == ".env" or part.startswith(".env.")
+                    or part.endswith((".pem", ".key", ".p12", ".pfx", ".keystore"))
+                    or part.startswith(("id_rsa", "id_ed25519"))
+                    or re.search(r"(^|[._-])(secret|secrets|credential|credentials|password|passwords|passwd|token|tokens|access[-_]?token|refresh[-_]?token|api[-_]?key|client[-_]?secret|auth)([._-]|$)", part)):
+                raise SbxError("Credential, key and handler-control files are protected.")
+        return path
+
+    def ping(self):
+        return self._call({"op": "ping"})
+
+    def list(self, path="", limit=200):
+        return self._call({"op": "list", "path": self._path(path, allow_root=True), "limit": int(limit)})
+
+    def stat(self, path):
+        return self._call({"op": "stat", "path": self._path(path)})
+
+    def read_bytes(self, path, offset=0, limit=96 * 1024):
+        result = self._call({"op": "read", "path": self._path(path),
+                             "offset": int(offset), "limit": int(limit)})
+        if result.get("ok") and isinstance(result.get("json"), dict):
+            fs_data = result["json"].get("fs")
+            if isinstance(fs_data, dict) and isinstance(fs_data.get("content_base64"), str):
+                try:
+                    result["content"] = base64.b64decode(fs_data["content_base64"], validate=True)
+                except Exception as exc:
+                    raise SbxError("Site Files API returned invalid Base64 file content.") from exc
+        return result
+
+    def read_text(self, path, offset=0, limit=96 * 1024, encoding="utf-8", errors="strict"):
+        result = self.read_bytes(path, offset=offset, limit=limit)
+        if result.get("ok") and isinstance(result.get("content"), bytes):
+            try:
+                result["content"] = result["content"].decode(encoding, errors=errors)
+            except Exception as exc:
+                raise SbxError(f"Cannot decode {path!r} as {encoding}: {exc}") from exc
+        return result
+
+    def write(self, path, content, create_parents=True):
+        if isinstance(content, str):
+            raw = content.encode("utf-8")
+        elif isinstance(content, (bytes, bytearray, memoryview)):
+            raw = bytes(content)
+        else:
+            raise SbxError("files.write content must be str or bytes-like.")
+        if len(raw) > 96 * 1024:
+            raise SbxError("files.write is limited to 96 KiB per request; split larger files into chunks.")
+        return self._call({"op": "write", "path": self._path(path),
+                           "content_base64": base64.b64encode(raw).decode("ascii"),
+                           "create_parents": bool(create_parents)})
+
+    def delete(self, path):
+        return self._call({"op": "delete", "path": self._path(path)})
+
+    def mkdir(self, path, parents=True):
+        return self._call({"op": "mkdir", "path": self._path(path), "parents": bool(parents)})
+
+    def rmdir(self, path):
+        return self._call({"op": "rmdir", "path": self._path(path)})
+
+    def copy(self, path, destination, create_parents=True):
+        return self._call({"op": "copy", "path": self._path(path),
+                           "destination": self._path(destination),
+                           "create_parents": bool(create_parents)})
+
+    def move(self, path, destination, create_parents=True):
+        return self._call({"op": "move", "path": self._path(path),
+                           "destination": self._path(destination),
+                           "create_parents": bool(create_parents)})
+
+
+files = _SiteFiles()
+
+def php(filename, code, run=False, timeout=120, raw=False):
+    """Отправить PHP-файл обработчику сайта (handler.php). Ключ подставляется сам.
+
+    filename — относительный путь сайта, например «Translate.php» или «assets/app.php».
+    code     — обычное содержимое PHP-файла.
+    run=False — сохранить файл через аутентифицированный Site Files API; допустим корень
+                и обычные папки сайта, кроме защищённых ключей/секретов/служебных файлов.
+    run=True — отдельное выполнение PHP. В AppContainer оно остаётся ограничено _sandbox/
+               и требует отдельно включённого PHP gateway.
+    raw=True — code уже готовый скрипт с FILE_PATH/FILE_CONTENT, отправить как есть;
+              в AppContainer broker-режиме запрещено.
+    Возвращает dict: status (HTTP), ok, text (ответ), json (если ответ — JSON).
+    """
+    _require_broker("php")
+    if _broker_enabled():
+        if raw:
+            raise SbxError("raw=True запрещён в режиме AppContainer: передавай обычное содержимое PHP-файла.")
+        normalized = str(filename or "").replace("\\", "/")
+        if not run:
+            # File installation is a data operation, not remote PHP execution.
+            # It may target ordinary files anywhere in the web root; the server-side
+            # Site Files API still rejects credentials and handler control files.
+            return files.write(normalized, code)
+        # Executing arbitrary PHP remains a distinct, explicitly gated capability.
+        if not normalized.startswith("_sandbox/"):
+            raise SbxError("В AppContainer запись в корень доступна через files/сохранение PHP, но запуск PHP разрешён только в _sandbox/.")
+        wrapped = _wrap_php(normalized, code)
+        if len(wrapped.encode("utf-8")) > 64 * 1024:
+            raise SbxError("В режиме AppContainer PHP-скрипт ограничен 64 КиБ.")
+        try:
+            php_timeout = max(1, min(60, int(timeout)))
+            return _broker_request("php", {
+                "filename": normalized,
+                "code": wrapped,
+                "run": True,
+                "timeout": php_timeout,
+            }, timeout_ms=max(1_000, min(30_000, php_timeout * 1_000)))
+        except _BrokerError as exc:
+            raise SbxError(str(exc)) from exc
+
+    cfg = _config()
+    payload = code if raw else _wrap_php(filename, code)
+    data = {"filename": filename, "code": payload}
+    if run:
+        data["run"] = "1"
+    req = urllib.request.Request(
+        cfg["url"], data=urllib.parse.urlencode(data).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                 "X-Api-Key": cfg["api_key"]})
+    return _do(req, timeout)
+
+
+def http(url, method="GET", data=None, headers=None, timeout=30):
+    """HTTP/HTTPS request without an API key.
+
+    In AppContainer mode Stage 12F2-C permits read-only GET/HEAD requests only;
+    POST bodies, cookies and authorization headers are denied by the host gateway.
+    Legacy mode keeps its previous behavior.
+    """
+    _require_broker("http")
+    parsed_url = urllib.parse.urlsplit(str(url))
+    if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.hostname:
+        raise SbxError("http(): поддерживаются только URL с http:// или https://")
+    body = None
+    hdrs = {"User-Agent": "Mozilla/5.0 (sbx)"}
+    hdrs.update(headers or {})
+    if isinstance(data, dict):
+        body = urllib.parse.urlencode(data).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+    elif isinstance(data, str):
+        body = data.encode("utf-8")
+    elif data is not None:
+        body = data
+    method = method.upper() if (body is None or method != "GET") else "POST"
+    appcontainer_broker = _appcontainer_mode() and _broker_enabled()
+    if appcontainer_broker and (method not in {"GET", "HEAD"} or body is not None):
+        raise SbxError(
+            "В изолированном AppContainer HTTP-шлюз Stage 12F2-C разрешает только GET/HEAD без тела запроса."
+        )
+    if _broker_enabled():
+        if body is not None:
+            broker_data = {"base64": __import__("base64").b64encode(body).decode("ascii")} if isinstance(body, bytes) else body.decode("utf-8", "replace")
+        else:
+            broker_data = None
+        # The trusted Stage 12F2-C gateway accepts an inactivity timeout of 1–20s.
+        # Keep the public sbx.http default (30s) source-compatible, but clamp it
+        # before crossing IPC so a call with default arguments is not rejected.
+        gateway_timeout = max(1, min(20, int(timeout))) if appcontainer_broker else max(1, min(120, int(timeout)))
+        try:
+            return _broker_request("http", {
+                "url": str(url), "method": method, "data": broker_data,
+                "data_encoding": "base64" if isinstance(body, bytes) else "text",
+                "headers": {str(k): str(v) for k, v in hdrs.items()},
+                "timeout": gateway_timeout,
+            }, timeout_ms=max(1_000, min(30_000, int(timeout) * 1_000)))
+        except _BrokerError as exc:
+            raise SbxError(str(exc)) from exc
+    return _do(urllib.request.Request(url, data=body, method=method, headers=hdrs), timeout)
+
+
+def screenshot(url, filename="shot.png", full_page=False, width=1920, height=1080,
+               wait=3, wait_for=None, max_height=8000, timeout=40):
+    """Снимок страницы чистым headless Chrome (без ваших кук и входа в админку).
+    Файл временно создаётся в рабочей папке задачи; обработчик переносит его в DEEPSEEKCHAT_OUTPUT_DIR на Рабочем столе. В локальную SANDBOX_DIR результаты не записываются."""
+    parsed_url = urllib.parse.urlsplit(str(url))
+    if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.hostname:
+        raise SbxError("screenshot(): поддерживаются только URL с http:// или https://")
+    if _appcontainer_mode() or _broker_enabled():
+        raise SbxError("screenshot() пока отключён в AppContainer; браузерный шлюз будет отдельной частью интеграции.")
+    from selenium import webdriver
+    from selenium.webdriver.chrome.service import Service
+    if "/" in filename or "\\" in filename or not filename.lower().endswith(".png"):
+        raise SbxError("filename: только имя .png без пути")
+    opts = webdriver.ChromeOptions()
+    exe = BASE / "browser" / "chrome" / "chrome.exe"
+    if exe.exists():
+        opts.binary_location = str(exe)
+    for a in ("--headless=new", f"--window-size={int(width)},{int(height)}", "--no-sandbox",
+              "--disable-dev-shm-usage", "--lang=ru-RU"):
+        opts.add_argument(a)
+    drv = BASE / "browser" / "chromedriver.exe"
+    driver = webdriver.Chrome(service=Service(str(drv)) if drv.exists() else None, options=opts)
+    try:
+        driver.set_page_load_timeout(timeout)
+        try:
+            driver.get(url)
+        except Exception as exc:
+            print("sbx.screenshot: страница грузилась долго, снимаю что есть:", type(exc).__name__)
+        if wait_for:
+            from selenium.webdriver.common.by import By
+            from selenium.webdriver.support.ui import WebDriverWait
+            try:
+                WebDriverWait(driver, 15).until(lambda d: d.find_elements(By.CSS_SELECTOR, wait_for))
+            except Exception:
+                print("sbx.screenshot: элемент не появился:", wait_for)
+        time.sleep(max(0, wait))
+        page_h = int(driver.execute_script("return document.documentElement.scrollHeight") or height)
+        if full_page:
+            driver.set_window_size(int(width), min(page_h, int(max_height)))
+            time.sleep(1)
+        driver.save_screenshot(filename)
+        return {"file": filename, "title": driver.title, "page_height": page_h,
+                "final_url": driver.current_url}
+    finally:
+        driver.quit()

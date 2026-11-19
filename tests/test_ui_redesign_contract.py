@@ -1,0 +1,214 @@
+from pathlib import Path
+
+from app.ui.theme import THEMES, stylesheet
+
+
+def test_both_fluent_themes_define_complete_tokens():
+    required = {
+        "window", "surface", "surface_alt", "sidebar", "text", "muted",
+        "border", "accent", "accent_hover", "accent_soft", "success",
+        "success_soft", "warning", "warning_soft", "danger", "input",
+        "selection", "shadow",
+    }
+    assert set(THEMES) == {"light", "dark"}
+    for theme in THEMES.values():
+        assert required <= set(theme)
+        assert all(isinstance(theme[key], str) and theme[key] for key in required)
+
+
+def test_stylesheet_contains_fluent_desktop_surfaces_and_controls():
+    for name in ("light", "dark"):
+        qss = stylesheet(name)
+        assert "QWidget#Sidebar" in qss
+        assert "QFrame#Card" in qss
+        assert "QPushButton[nav=\"true\"]:checked" in qss
+        assert "QSlider::handle:horizontal" in qss
+        assert "QLineEdit:focus" in qss
+
+
+def test_main_window_keeps_core_actions_and_adds_navigation_theme_toggle():
+    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    required = [
+        "class MainWindow(QMainWindow):", "QStackedWidget", "QButtonGroup",
+        "def toggle_theme", "def sync_repository_package", "def toggle_pause",
+        "def open_settings", "def open_log", "def shutdown_agent",
+        "self.nav_group.idClicked.connect(self._navigate)",
+        "self.theme_button.clicked.connect(self.toggle_theme)",
+    ]
+    for item in required:
+        assert item in source
+
+
+def test_settings_dialog_preserves_github_and_speech_controls_in_tabs():
+    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    for item in [
+        "class SettingsDialog(QDialog):", "self.tabs.addTab(connection_page, \"Подключение\")",
+        "self.tabs.addTab(voice_page, \"Голос\")", "self.github_token",
+        "self.repository_input", "self.speech_rate", "self.speech_volume",
+        "self._save_and_accept", "self.speech.test(volume=self.speech_volume.value(), rate=self.speech_rate.value())",
+    ]:
+        assert item in source
+
+
+def test_appearance_theme_is_persisted_in_default_config():
+    source = (Path(__file__).resolve().parents[1] / "app" / "core" / "config.py").read_text(encoding="utf-8")
+    assert '"appearance": {' in source
+    assert '"theme": "light"' in source
+
+
+def test_sandbox_page_removed_and_voice_settings_are_inline_and_persisted():
+    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    assert '("Песочница", "▣")' not in source
+    assert "self._build_sandbox_page()" not in source
+    for item in [
+        "self.voice_event_controls",
+        "self.voice_volume_slider",
+        "self.voice_rate_slider",
+        "self.voice_test_button.clicked.connect(self._test_voice_settings)",
+        "self.voice_save_button.clicked.connect(self._save_voice_settings)",
+        'self.config.save({"speech": values})',
+    ]:
+        assert item in source
+
+
+def test_github_fields_are_visible_on_page_and_verified_in_worker():
+    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    for item in [
+        "self.github_repository_input = QLineEdit",
+        "self.github_branch_input = QLineEdit",
+        "self.github_token_input = QLineEdit",
+        "self.github_host_key_input = QLineEdit",
+        "self.github_save_button.clicked.connect(self._save_github_connection)",
+        "save_key(SANDBOX_ROOT / \"sbx_config.json\", str(pending[\"host_key\"]), str(pending[\"host_domain\"]))",
+        "class GitHubVerifyThread(QThread):",
+        "self._github_verify_thread.start()",
+    ]:
+        assert item in source
+
+
+def test_sync_runs_in_background_and_guards_duplicate_or_exit_during_upload():
+    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    for item in [
+        "class RepositorySyncPreviewThread(QThread):",
+        "class RepositorySyncApplyThread(QThread):",
+        "self._sync_preview_thread.start()",
+        "self._sync_apply_thread.start()",
+        "if self._sync_busy or self._github_busy:",
+        "if self._sync_busy or self._github_busy:\n            QMessageBox.information(",
+        "self.sync_progress.setVisible(busy)",
+    ]:
+        assert item in source
+
+
+def test_event_log_is_cleared_only_after_single_instance_lock_is_owned():
+    root = Path(__file__).resolve().parents[1]
+    main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    agent_source = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
+    assert main_source.index("if not lock.tryLock(0):") < main_source.index("configure_logging(clear_existing=True)")
+    assert "LOG_PATH.write_text(\"\", encoding=\"utf-8\")" in agent_source
+    assert '"cloud_agent_crash.log"' in main_source
+
+
+def test_long_running_local_jobs_publish_phases_and_show_global_spinner():
+    root = Path(__file__).resolve().parents[1]
+    agent_source = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
+    main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    for phase in ("получение входных файлов", "запуск Python в локальной песочнице", "сбор и отправка результатов в GitHub", "публикация отчёта и подтверждения завершения"):
+        assert phase in agent_source
+    assert "self._agent_job_busy = True" in main_source
+    assert "self._agent_job_busy = False" in main_source
+    assert "self._agent_job_busy or" in main_source or "or self._agent_job_busy" in main_source
+    assert "self.operation_banner.setVisible(busy)" in main_source
+
+
+def test_poll_interval_range_is_visible_and_persisted():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
+    assert "class PollIntervalSlider(QWidget)" in source
+    assert "MIN_SECONDS = 5" in source and "MAX_SECONDS = 3600" in source
+    assert '"poll_seconds": self.poll_interval_input.value()' in source
+    assert "self.poll_interval_input.sliderReleased.connect(self._save_poll_interval)" in source
+    assert "self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)" in source
+    assert "Сохранить интервал получения заданий" not in source
+    assert "QSpinBox" not in source
+    assert "normalize_poll_seconds(cloud_cfg.get(\"poll_seconds\", 15))" in agent
+
+
+def test_overview_displays_persistent_operation_statistics():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    stats_source = (root / "app" / "core" / "statistics.py").read_text(encoding="utf-8")
+    assert "Заданий принято" in source
+    assert "Отчётов отправлено" in source
+    assert "Ошибок" in source
+    assert "self.statistics.snapshot()" in source
+    assert "os.replace(temporary, self.path)" in stats_source
+
+
+def test_voice_slider_parent_height_and_padding_prevent_handle_clipping():
+    root = Path(__file__).resolve().parents[1]
+    theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert "QSlider {{ min-height: 46px; padding-top: 10px; padding-bottom: 10px;" in theme
+    assert main.count("setMinimumHeight(42)") >= 4
+
+
+def test_build_outputs_to_sibling_portable_folder_and_preserves_user_state():
+    root = Path(__file__).resolve().parents[1]
+    build = (root / "build.bat").read_text(encoding="utf-8")
+    spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
+    pack = (root / "PACK_PORTABLE.bat").read_text(encoding="utf-8")
+    assert "CloudAgent_Portable" in build
+    assert "%TEMP%\\CloudAgent_PyInstaller_Dist" in build
+    assert "Preserve local config" in build
+    assert 'if not exist "%OUT_DIR%\\config.json" if exist "config.json" copy' in build
+    assert 'for %%R in (python libs browser)' in build
+    assert 'name="CloudAgent_Portable"' in spec
+    assert "CloudAgent_Portable.zip" in pack
+
+
+def test_speech_process_is_attached_to_application_supervisor():
+    root = Path(__file__).resolve().parents[1]
+    speech = (root / "app" / "core" / "speech.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert "process_supervisor.attach_subprocess(process)" in speech
+    assert "SpeechNotifier(config, process_supervisor=process_supervisor)" in main
+
+
+def test_larger_navigation_and_theme_svg_assets_are_packaged():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
+    for name in ("overview.svg", "github.svg", "sync.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg"):
+        assert (root / "app" / "ui" / "icons" / name).is_file()
+        assert name in spec
+    assert "setIconSize(QSize(30, 30))" in main
+    assert "PySide6.QtSvg" in spec
+
+
+def test_poll_interval_slider_has_theme_aware_readout_and_endpoints():
+    root = Path(__file__).resolve().parents[1]
+    theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert "QLabel#PollIntervalValue" in theme
+    assert "{p['accent_soft']}" in theme
+    assert "QLabel#PollIntervalEndpoint" in theme
+    assert 'minimum_label = QLabel("5 секунд")' in main
+    assert 'maximum_label = QLabel("1 час")' in main
+
+
+def test_poll_slider_mapping_is_monotonic_and_reaches_both_limits():
+    from app.core.config import (
+        poll_seconds_to_slider_position, poll_slider_position_to_seconds,
+        format_poll_seconds,
+    )
+    assert poll_seconds_to_slider_position(5) == 0
+    assert poll_seconds_to_slider_position(3600) == 500
+    assert poll_slider_position_to_seconds(0) == 5
+    assert poll_slider_position_to_seconds(500) == 3600
+    values = [poll_slider_position_to_seconds(position) for position in range(101)]
+    assert values == sorted(values)
+    assert all(5 <= value <= 3600 for value in values)
+    assert format_poll_seconds(60) == "1 минута"
+    assert format_poll_seconds(300) == "5 минут"

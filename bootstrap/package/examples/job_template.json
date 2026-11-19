@@ -1,0 +1,9 @@
+{
+  "schema": "chat-cloud-job/v2",
+  "job_id": "example-20261119-001",
+  "operation": "python",
+  "filename": "task.py",
+  "timeout_seconds": 1800,
+  "input_files": [],
+  "python_code": "from pathlib import Path\nimport os\nout = Path(os.environ['CLOUD_AGENT_OUTPUT_DIR'])\nout.mkdir(parents=True, exist_ok=True)\n(out / 'summary.txt').write_text('Cloud Agent is ready', encoding='utf-8')"
+}

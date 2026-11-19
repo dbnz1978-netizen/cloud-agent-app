@@ -1,0 +1,320 @@
+from __future__ import annotations
+
+import base64
+import re
+from typing import Any
+from urllib.parse import quote
+
+import requests
+
+API_ROOT = "https://api.github.com"
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+class GitHubError(RuntimeError):
+    pass
+
+
+def _safe_repo_path(value: str) -> str:
+    path = str(value or "").replace("\\", "/").strip("/")
+    parts = path.split("/")
+    if not path or any(part in {"", ".", ".."} for part in parts):
+        raise ValueError("Invalid repository path")
+    if any("\x00" in part for part in parts):
+        raise ValueError("Invalid repository path")
+    return "/".join(parts)
+
+
+class GitHubClient:
+    """Contents + Git Data API client for one private repository."""
+
+    def __init__(self, token: str, repository: str, branch: str = "main", timeout: int = 35):
+        if not token or len(token.strip()) < 20:
+            raise ValueError("GitHub token is empty or too short")
+        if not _REPO_RE.fullmatch(str(repository or "")):
+            raise ValueError("Repository must be owner/name")
+        self.token = token.strip()
+        self.repository = str(repository)
+        self.branch = str(branch or "main").strip()
+        self.timeout = max(5, min(120, int(timeout)))
+        self.session = requests.Session()
+        self.session.headers.update({
+            "Authorization": f"Bearer {self.token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "OpenAI-Cloud-Agent/1.1",
+        })
+
+    def _url(self, path: str = "") -> str:
+        """Build a repository-root or Git Data API URL (not Contents API)."""
+        suffix = "/" + "/".join(quote(part, safe="") for part in path.strip("/").split("/")) if path else ""
+        return f"{API_ROOT}/repos/{self.repository}{suffix}"
+
+    def _contents_url(self, path: str) -> str:
+        """Build the GitHub Contents API URL for a repository file/directory.
+
+        Contents endpoints live under /contents/{path}; omitting this segment
+        makes both reads and writes fail with a misleading 404.
+        """
+        safe_path = _safe_repo_path(path)
+        suffix = "/".join(quote(part, safe="") for part in safe_path.split("/"))
+        return f"{API_ROOT}/repos/{self.repository}/contents/{suffix}"
+
+    def _raise_response(self, response: requests.Response, path: str) -> None:
+        if response.status_code == 404:
+            raise GitHubError(f"GitHub resource not found: {path or self.repository}")
+        if response.status_code >= 400:
+            try:
+                detail = response.json().get("message", response.text[:500])
+            except Exception:
+                detail = response.text[:500]
+            raise GitHubError(f"GitHub HTTP {response.status_code}: {detail}")
+
+    def _request(self, method: str, path: str = "", **kwargs) -> Any:
+        # Repository metadata is at the repository root; Git Data API routes
+        # begin with git/; other non-empty paths use the Contents API.
+        if not path:
+            url = self._url()
+        elif path.strip("/").startswith("git/"):
+            url = self._url(path)
+        else:
+            url = self._contents_url(path)
+        response = self.session.request(method, url, timeout=self.timeout, **kwargs)
+        self._raise_response(response, path)
+        if response.status_code == 204 or not response.content:
+            return None
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise GitHubError(f"GitHub returned invalid JSON for {path or self.repository}") from exc
+
+    def verify(self) -> dict:
+        repo = self._request("GET")
+        if str(repo.get("full_name") or "").lower() != self.repository.lower():
+            raise GitHubError("GitHub returned a different repository than configured")
+        if repo.get("private") is not True:
+            raise GitHubError("Configured Cloud Agent repository must be private")
+        permissions = repo.get("permissions") or {}
+        return {
+            "full_name": repo.get("full_name"),
+            "private": bool(repo.get("private")),
+            "default_branch": repo.get("default_branch") or self.branch,
+            "can_read": bool(permissions.get("pull", True)),
+            "can_write": bool(permissions.get("push", False)),
+        }
+
+    def list_dir(self, path: str) -> list[dict]:
+        safe_path = _safe_repo_path(path)
+        value = self._request("GET", safe_path, params={"ref": self.branch})
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise GitHubError(f"Expected a directory at {safe_path}")
+        return value
+
+    def read_text(self, path: str) -> tuple[str, str]:
+        safe_path = _safe_repo_path(path)
+        item = self._request("GET", safe_path, params={"ref": self.branch})
+        if item.get("type") != "file":
+            raise GitHubError(f"Not a file: {safe_path}")
+        encoded = item.get("content") or ""
+        if item.get("encoding") != "base64":
+            raise GitHubError(f"Unsupported GitHub content encoding for {safe_path}; use read_bytes")
+        raw = base64.b64decode(encoded)
+        return raw.decode("utf-8"), str(item.get("sha") or "")
+
+    def read_bytes(self, path: str, *, max_bytes: int = 50 * 1024 * 1024) -> bytes:
+        """Download raw content, including binary files, from this private repository."""
+        safe_path = _safe_repo_path(path)
+        url = self._contents_url(safe_path)
+        response = self.session.get(
+            url,
+            params={"ref": self.branch},
+            headers={"Accept": "application/vnd.github.raw+json"},
+            timeout=self.timeout,
+            stream=True,
+        )
+        self._raise_response(response, safe_path)
+        chunks: list[bytes] = []
+        size = 0
+        try:
+            for chunk in response.iter_content(1024 * 1024):
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > max_bytes:
+                    raise GitHubError(f"Input file exceeds the {max_bytes // (1024 * 1024)} MiB limit: {safe_path}")
+                chunks.append(chunk)
+        finally:
+            response.close()
+        return b"".join(chunks)
+
+    def write_text(self, path: str, content: str, message: str, sha: str | None = None) -> dict:
+        safe_path = _safe_repo_path(path)
+        payload = {
+            "message": str(message)[:200],
+            "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+            "branch": self.branch,
+        }
+        if sha:
+            payload["sha"] = sha
+        return self._request("PUT", safe_path, json=payload)
+
+    def write_files(self, files: dict[str, bytes], message: str, *, max_total_bytes: int = 100 * 1024 * 1024) -> dict:
+        """Commit multiple binary/text artifacts in a single Git tree update.
+
+        Uses the Git Data API so archives, images and other binary files do not have to
+        pass through the Contents API's small-file response format.
+        """
+        if not files:
+            return {"commit": None, "files": []}
+        normalized: dict[str, bytes] = {}
+        total = 0
+        for raw_path, raw_data in files.items():
+            path = _safe_repo_path(raw_path)
+            data = bytes(raw_data)
+            total += len(data)
+            if len(data) > 50 * 1024 * 1024:
+                raise GitHubError(f"Output file exceeds 50 MiB: {path}")
+            if total > max_total_bytes:
+                raise GitHubError(f"Total output exceeds {max_total_bytes // (1024 * 1024)} MiB")
+            normalized[path] = data
+
+        branch_ref = self.branch
+        last_error: Exception | None = None
+        for attempt in range(3):
+            head = self._request("GET", f"git/ref/heads/{branch_ref}")
+            parent_sha = str((head.get("object") or {}).get("sha") or "")
+            if not parent_sha:
+                raise GitHubError("Could not resolve the current branch commit")
+            parent = self._request("GET", f"git/commits/{parent_sha}")
+            base_tree = str((parent.get("tree") or {}).get("sha") or "")
+            if not base_tree:
+                raise GitHubError("Could not resolve the current repository tree")
+
+            tree_items = []
+            for path, data in normalized.items():
+                blob = self._request("POST", "git/blobs", json={
+                    "content": base64.b64encode(data).decode("ascii"),
+                    "encoding": "base64",
+                })
+                tree_items.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+
+            tree = self._request("POST", "git/trees", json={"base_tree": base_tree, "tree": tree_items})
+            commit = self._request("POST", "git/commits", json={
+                "message": str(message)[:200], "tree": tree["sha"], "parents": [parent_sha],
+            })
+            try:
+                self._request("PATCH", f"git/refs/heads/{branch_ref}", json={"sha": commit["sha"], "force": False})
+                return {"commit": commit.get("sha"), "files": list(normalized)}
+            except GitHubError as exc:
+                last_error = exc
+                if attempt == 2:
+                    raise
+        if last_error:
+            raise last_error
+        raise GitHubError("Could not commit output files")
+
+    def delete(self, path: str, sha: str, message: str) -> dict:
+        safe_path = _safe_repo_path(path)
+        return self._request("DELETE", safe_path, json={"message": message, "sha": sha, "branch": self.branch})
+
+
+    def get_branch_head(self) -> str:
+        try:
+            ref = self._request("GET", f"git/ref/heads/{self.branch}")
+        except GitHubError as exc:
+            # GitHub repositories created without a README have no branch ref yet.
+            # Treat only a genuinely unborn/empty repository as an empty tree; a typo
+            # in a branch name on a populated repository must remain an error.
+            if "not found" not in str(exc).lower():
+                raise
+            repo = self._request("GET")
+            if int(repo.get("size") or 0) == 0:
+                return ""
+            raise
+        sha = str((ref.get("object") or {}).get("sha") or "")
+        if not sha:
+            raise GitHubError(f"Could not resolve branch HEAD: {self.branch}")
+        return sha
+
+    def get_recursive_tree(self) -> tuple[str, dict[str, dict]]:
+        """Return the current branch HEAD and a complete path -> tree-entry map."""
+        head_sha = self.get_branch_head()
+        if not head_sha:
+            return "", {}
+        commit = self._request("GET", f"git/commits/{head_sha}")
+        tree_sha = str((commit.get("tree") or {}).get("sha") or "")
+        if not tree_sha:
+            raise GitHubError("Could not resolve repository tree")
+        tree = self._request("GET", f"git/trees/{tree_sha}", params={"recursive": "1"})
+        if tree.get("truncated"):
+            raise GitHubError("GitHub returned a truncated repository tree; refusing an incomplete sync")
+        entries = {}
+        for entry in tree.get("tree") or []:
+            path = str(entry.get("path") or "")
+            if path:
+                entries[path] = entry
+        return head_sha, entries
+
+    def commit_tree_changes(
+        self, files: dict[str, bytes], delete_paths: list[str], message: str,
+        *, expected_head_sha: str | None = None,
+    ) -> dict:
+        """Atomically add/update/delete paths in one Git tree commit.
+
+        A stale preview is rejected rather than rebasing silently. Callers should
+        rebuild the plan from the new branch HEAD before trying again.
+        """
+        normalized: dict[str, bytes] = {}
+        for raw_path, raw_data in files.items():
+            path = _safe_repo_path(raw_path)
+            normalized[path] = bytes(raw_data)
+        deletions = sorted({_safe_repo_path(path) for path in delete_paths} - set(normalized))
+        if not normalized and not deletions:
+            return {"commit": None, "files": [], "deleted": []}
+
+        head_sha = self.get_branch_head()
+        if expected_head_sha is not None and head_sha != expected_head_sha:
+            raise GitHubError("Repository branch changed after the sync preview; refresh the plan before publishing")
+        base_tree = ""
+        if head_sha:
+            parent = self._request("GET", f"git/commits/{head_sha}")
+            base_tree = str((parent.get("tree") or {}).get("sha") or "")
+            if not base_tree:
+                raise GitHubError("Could not resolve repository base tree")
+
+        tree_items = []
+        for path, data in sorted(normalized.items()):
+            if len(data) > 50 * 1024 * 1024:
+                raise GitHubError(f"Sync file exceeds 50 MiB: {path}")
+            blob = self._request("POST", "git/blobs", json={
+                "content": base64.b64encode(data).decode("ascii"), "encoding": "base64",
+            })
+            tree_items.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        for path in deletions:
+            tree_items.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+
+        tree_payload = {"tree": tree_items}
+        if base_tree:
+            tree_payload["base_tree"] = base_tree
+        tree = self._request("POST", "git/trees", json=tree_payload)
+        parents = [head_sha] if head_sha else []
+        commit = self._request("POST", "git/commits", json={
+            "message": str(message)[:200], "tree": tree["sha"], "parents": parents,
+        })
+        if head_sha:
+            # force=false prevents overwriting a concurrent branch update. GitHub rejects
+            # a non-fast-forward update; the caller then previews again against new HEAD.
+            self._request("PATCH", f"git/refs/heads/{self.branch}", json={
+                "sha": commit["sha"], "force": False,
+            })
+        else:
+            # First commit in a genuinely empty repository creates the branch ref.
+            self._request("POST", "git/refs", json={
+                "ref": f"refs/heads/{self.branch}", "sha": commit["sha"],
+            })
+        return {"commit": commit.get("sha"), "files": sorted(normalized), "deleted": deletions}
+
+    def close(self) -> None:
+        self.session.close()
