@@ -168,6 +168,27 @@ def main() -> int:
             fail("expected Windows process-lifecycle assertion was not found; refusing blind test edit")
         lifecycle_test.write_text(lifecycle_text.replace(old_probe, new_probe, 1), encoding="utf-8")
 
+    # Local portable builds preserve settings/runtime, but CI release builds must be clean.
+    build_script = ROOT / "build.bat"
+    if build_script.is_file():
+        build_text = build_script.read_text(encoding="utf-8-sig")
+        start_marker = "rem Bootstrap a fresh portable folder with existing local settings and runtime, but never overwrite output-side user data."
+        end_marker = '\nif not exist "%OUT_DIR%\\CloudAgent.exe"'
+        if start_marker in build_text and end_marker in build_text:
+            before, remainder = build_text.split(start_marker, 1)
+            bootstrap_block, after = remainder.split(end_marker, 1)
+            block_lines = bootstrap_block.strip("\r\n").splitlines()
+            wrapped = (
+                start_marker
+                + "\nif not defined CI (\n"
+                + "\n".join("    " + line for line in block_lines)
+                + "\n)\n"
+            )
+            build_text = before + wrapped + end_marker + after
+            build_script.write_text(build_text, encoding="utf-8")
+        elif "if not defined CI (" not in build_text:
+            fail("could not isolate portable user-data bootstrap block in build.bat")
+
     # Preserve the release-repository README and replace its import status.
     readme = ROOT / "README.md"
     original = readme.read_text(encoding="utf-8")
