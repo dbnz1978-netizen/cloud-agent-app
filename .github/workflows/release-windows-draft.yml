@@ -84,6 +84,6 @@ jobs:
           draft: true
           generate_release_notes: true
           files: |
-            dist/CloudAgent_Python_Source_v${{ github.ref_name }}.zip
-            dist/CloudAgent_Windows_x64_v${{ github.ref_name }}.zip
+            dist/CloudAgent_Python_Source_${{ github.ref_name }}.zip
+            dist/CloudAgent_Windows_x64_${{ github.ref_name }}.zip
             dist/SHA256SUMS.txt
