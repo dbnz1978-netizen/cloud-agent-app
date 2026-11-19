@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shutil
 import stat
 import sys
 import zipfile
@@ -42,13 +41,14 @@ def safe_target(name: str) -> tuple[Path | None, bool]:
     if not name or "\\" in name or name.startswith("/"):
         fail(f"unsafe archive path: {name!r}")
     pure = PurePosixPath(name)
-    if any(part in ("", ".", "..") for part in pure.parts):
+    if any(part in ("", ".", "..") for part in pure.parts) or ":" in pure.parts[0]:
         fail(f"unsafe archive path: {name!r}")
     normalized = pure.as_posix()
     if normalized.startswith(FORBIDDEN_PREFIXES):
         fail(f"runtime folder is not allowed in source: {normalized}")
     base = pure.name.lower()
-    if base in FORBIDDEN_NAMES or base.startswith(("cloud_agent.log", "cloud_agent_crash.log")):
+    if (base in FORBIDDEN_NAMES or base.startswith((".env.", "cloud_agent.log", "cloud_agent_crash.log"))
+            or pure.suffix.lower() in {".pfx", ".p12", ".token", ".key"}):
         fail(f"local credential or user-data file is not allowed: {normalized}")
     if normalized.endswith((".pyc", ".pyo")) or "__pycache__" in pure.parts:
         return None, False
