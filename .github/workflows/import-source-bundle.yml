@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'source-bundle/CloudAgent_App_Source_1.2.0.zip'
+      - 'scripts/import_source_bundle.py'
+      - '.github/workflows/import-source-bundle.yml'
 
 permissions:
   contents: write
