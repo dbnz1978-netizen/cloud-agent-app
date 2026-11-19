@@ -1,0 +1,47 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Build output
+build/
+dist/
+release/
+CloudAgent_Portable/
+CloudAgent_Portable.zip
+
+# Local credentials and user data
+.env
+.env.*
+!.env.example
+config.json
+chats.db
+sandbox/sbx_config.json
+sandbox/.deepseekchat_service_token
+sandbox/.deepseekchat_service/
+cloud_agent_stats.json
+cloud_agent.log*
+cloud_agent_crash.log
+cloud_agent_control.json
+cloud-agent.lock
+run_source_console.log
+
+# Downloaded runtime
+sandbox/python/
+sandbox/libs/
+sandbox/browser/
+
+# Local synchronization and jobs
+bootstrap/sync_backups/
+repository_sync/
+jobs/
+
+# Private signing material
+*.pfx
+*.p12
+*.key
+*.token
+secrets/
