@@ -3,8 +3,24 @@ name: Windows CI
 on:
   push:
     branches: [main]
+    paths:
+      - 'app/**'
+      - 'sandbox/**'
+      - 'tests/**'
+      - 'requirements*.txt'
+      - 'CloudAgent.spec'
+      - 'build.bat'
+      - 'run.py'
   pull_request:
     branches: [main]
+    paths:
+      - 'app/**'
+      - 'sandbox/**'
+      - 'tests/**'
+      - 'requirements*.txt'
+      - 'CloudAgent.spec'
+      - 'build.bat'
+      - 'run.py'
 
 permissions:
   contents: read
