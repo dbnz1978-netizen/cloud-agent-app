@@ -129,6 +129,45 @@ def main() -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    # os.kill(pid, 0) is not a safe process-existence probe on Windows:
+    # the Windows implementation can call TerminateProcess. Use OpenProcess
+    # and GetExitCodeProcess for the Job Object descendant assertion instead.
+    lifecycle_test = ROOT / "tests" / "test_process_lifecycle.py"
+    if lifecycle_test.is_file():
+        lifecycle_text = lifecycle_test.read_text(encoding="utf-8")
+        old_probe = '''        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+'''
+        new_probe = '''        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
+            handle = kernel32.OpenProcess(0x1000, False, child_pid)
+            if handle:
+                try:
+                    exit_code = wintypes.DWORD()
+                    assert kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+                    assert exit_code.value != 259, "descendant process is still active"
+                finally:
+                    kernel32.CloseHandle(handle)
+            else:
+                assert ctypes.get_last_error() == 87, "could not verify descendant process state"
+        else:
+            with pytest.raises(ProcessLookupError):
+                os.kill(child_pid, 0)
+'''
+        if old_probe not in lifecycle_text:
+            fail("expected Windows process-lifecycle assertion was not found; refusing blind test edit")
+        lifecycle_test.write_text(lifecycle_text.replace(old_probe, new_probe, 1), encoding="utf-8")
+
     # Preserve the release-repository README and replace its import status.
     readme = ROOT / "README.md"
     original = readme.read_text(encoding="utf-8")
