@@ -99,6 +99,9 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
         bundle.writestr("CloudAgent_Portable/sandbox/python/python.exe", b"new runtime")
         bundle.writestr("CloudAgent_Portable/bootstrap/package/custom_instructions.md", "release defaults must not overwrite local copy")
         bundle.writestr("CloudAgent_Portable/CloudAgent.exe", b"fake test executable")
+        bundle.writestr("CloudAgent_Portable/VERSION", "1.3.0\n")
+        bundle.writestr("CloudAgent_Portable/_internal/app/sandbox/shared_service.py", b"service code")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/handler.py", b"handler code")
 
     import hashlib
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -123,6 +126,67 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
     receipt = json.loads((root / "updates" / "installed_version.json").read_text(encoding="utf-8"))
     assert receipt["version"] == "1.3.0"
 
+
+
+def test_installer_rejects_incomplete_portable_package_before_replacing_files(tmp_path: Path):
+    root = tmp_path / "CloudAgent"
+    (root / "_internal" / "app" / "sandbox").mkdir(parents=True)
+    (root / "CloudAgent.exe").write_bytes(b"previous executable")
+    (root / "VERSION").write_text("1.3.1\n", encoding="utf-8")
+    previous_service = root / "_internal" / "app" / "sandbox" / "shared_service.py"
+    previous_service.write_bytes(b"previous service")
+
+    archive = tmp_path / "incomplete-update.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("CloudAgent_Portable/CloudAgent.exe", b"new executable")
+        bundle.writestr("CloudAgent_Portable/VERSION", "1.3.2\n")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/handler.py", b"handler")
+
+    import hashlib
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    with pytest.raises(InstallerError, match=r"_internal/app/sandbox/shared_service\.py"):
+        apply_update(
+            archive_path=archive,
+            target_root=root,
+            expected_sha256=digest,
+            version="1.3.2",
+            parent_pid=_fake_missing_pid(),
+            restart_mode="exe",
+            restart=False,
+        )
+
+    assert (root / "CloudAgent.exe").read_bytes() == b"previous executable"
+    assert (root / "VERSION").read_text(encoding="utf-8") == "1.3.1\n"
+    assert previous_service.read_bytes() == b"previous service"
+    assert not (root / "updates" / "installed_version.json").exists()
+
+
+def test_installer_rejects_package_version_mismatch_before_replacing_files(tmp_path: Path):
+    root = tmp_path / "CloudAgent"
+    root.mkdir()
+    archive = tmp_path / "wrong-version.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("CloudAgent_Portable/CloudAgent.exe", b"new executable")
+        bundle.writestr("CloudAgent_Portable/VERSION", "1.3.1\n")
+        bundle.writestr("CloudAgent_Portable/_internal/app/sandbox/shared_service.py", b"service")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/handler.py", b"handler")
+
+    import hashlib
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    with pytest.raises(InstallerError, match="не совпадает"):
+        apply_update(
+            archive_path=archive,
+            target_root=root,
+            expected_sha256=digest,
+            version="1.3.2",
+            parent_pid=_fake_missing_pid(),
+            restart_mode="exe",
+            restart=False,
+        )
+
+    assert not (root / "CloudAgent.exe").exists()
+    assert not (root / "VERSION").exists()
+    assert not (root / "updates" / "installed_version.json").exists()
 
 def test_installer_rejects_path_traversal_without_modifying_target(tmp_path: Path):
     root = tmp_path / "CloudAgent"
