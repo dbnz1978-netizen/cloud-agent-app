@@ -50,6 +50,9 @@ def test_prompt_defines_safe_two_attempt_fallback_to_local_sandbox():
     assert "исправленную повторную попытку" in prompt
     assert "cloud agent, python, браузер" in prompt.lower()
     assert "HTTP 401/403" in prompt
+    assert "Path.resolve()" in prompt
+    assert "open_basedir" in prompt
+    assert "повторно прочитай каждый ожидаемый файл" in prompt
 
 
 def test_site_context_keeps_explicit_auth_path_scope_and_db_config_excluded():
@@ -59,6 +62,9 @@ def test_site_context_keeps_explicit_auth_path_scope_and_db_config_excluded():
     assert "templates/auth-original-page.php" in context
     assert "config/db.php" in context
     assert "не включай его в копирование" in context
+    assert "content/veh" in context
+    assert "sbx.files_v2.walk_all()" in context
+    assert "DCH_SITE_ROOT" in context
 
 
 def test_sandbox_capabilities_does_not_claim_universal_execution():
