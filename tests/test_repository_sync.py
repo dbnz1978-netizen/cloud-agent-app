@@ -337,3 +337,27 @@ def test_remote_file_blocking_local_directory_is_manual(tmp_path):
     sync.apply(plan, conflict_resolutions={"prompts/local.md": "take_local"})
     assert gh.files["prompts"] == b"remote file"
     assert "prompts/local.md" not in gh.files
+
+def test_prompt_sync_is_blocked_for_protected_runtime_queue_repository(tmp_path):
+    repository = "DBNZ1978-NETIZEN/CHATGPT-CLOUD-AGENT"
+    gh = FakeGitHub(repository=repository)
+    sync, _package, _backup = make_sync(tmp_path, gh, {"CHATGPT_INSTRUCTIONS/START_HERE.md": b"instructions"})
+
+    with pytest.raises(GitHubError, match="protected Cloud Agent runtime queue repository"):
+        sync.preview()
+
+    assert gh.files == {}
+    assert gh.commits == []
+
+
+def test_prompt_sync_apply_is_also_blocked_for_protected_runtime_queue_repository(tmp_path):
+    gh = FakeGitHub(repository="owner/content-repository")
+    sync, _package, _backup = make_sync(tmp_path, gh, {"prompts/main.md": b"prompt"})
+    plan = sync.preview()
+    gh.repository = "dbnz1978-netizen/chatgpt-cloud-agent"
+
+    with pytest.raises(GitHubError, match="protected Cloud Agent runtime queue repository"):
+        sync.apply(plan)
+
+    assert gh.files == {}
+    assert gh.commits == []

@@ -19,6 +19,7 @@ PACKAGE_NAME = "CloudAgent"
 MAX_PACKAGE_FILES = 250
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_PACKAGE_BYTES = 100 * 1024 * 1024
+PROTECTED_RUNTIME_REPOSITORIES = frozenset({"dbnz1978-netizen/chatgpt-cloud-agent"})
 
 
 def _sha256(data: bytes) -> str:
@@ -124,6 +125,14 @@ class RepositorySynchronizer:
         self.package_root = Path(package_root).resolve()
         self.backup_root = Path(backup_root or (APP_ROOT / "bootstrap" / "sync_backups")).resolve()
 
+    def _assert_sync_allowed(self) -> None:
+        repository = str(self.github.repository or "").strip().casefold()
+        if repository in PROTECTED_RUNTIME_REPOSITORIES:
+            raise GitHubError(
+                "Prompt/package synchronization is disabled for the protected Cloud Agent runtime queue repository. "
+                "The repository is reserved for job transport and results; use the application release to update prompts."
+            )
+
     def _load_package(self) -> tuple[dict[str, bytes], str]:
         if not self.package_root.is_dir():
             raise FileNotFoundError(f"Bootstrap package folder is missing: {self.package_root}")
@@ -214,6 +223,7 @@ class RepositorySynchronizer:
         return manifest, str(entry.get("sha") or ""), True
 
     def preview(self) -> SyncPlan:
+        self._assert_sync_allowed()
         local_files, package_version = self._load_package()
         head_sha, tree = self.github.get_recursive_tree()
         manifest, manifest_sha, manifest_exists = self._remote_manifest(tree)
@@ -407,6 +417,7 @@ class RepositorySynchronizer:
         allow_conflict_deletes: bool = False,
         conflict_resolutions: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        self._assert_sync_allowed()
         if plan.repository != self.github.repository or plan.branch != self.github.branch:
             raise ValueError("Sync plan belongs to a different repository or branch")
         if self.github.get_branch_head() != plan.head_sha:
