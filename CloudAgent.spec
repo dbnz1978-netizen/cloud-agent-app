@@ -10,7 +10,8 @@ sandbox_files = (
 datas = [(f"sandbox/{name}", "sandbox") for name in sandbox_files]
 icon_names = ("overview.svg", "github.svg", "sync.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg")
 datas += [(f"app/ui/icons/{name}", "app/ui/icons") for name in icon_names]
-hiddenimports = ["PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtSvg", "requests"]
+datas += [("VERSION", ".")]
+hiddenimports = ["PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtSvg", "requests", "cryptography.hazmat.bindings._rust"]
 
 a = Analysis(
     ["app/main.py"],
