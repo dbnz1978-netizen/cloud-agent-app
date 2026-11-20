@@ -234,6 +234,8 @@ def _validate_site_files_payload(payload: Any) -> dict[str, Any]:
         "db_query":{"op","sql","params","max_rows","offset","max_bytes"},
         "db_execute":{"op","statements"}, "db_export_create":{"op"},
         "db_export_read":{"op","export_id","offset","limit"}, "db_export_delete":{"op","export_id"},
+        "db_backup_list":{"op","limit","cursor"}, "db_backup_restore":{"op","backup_id"},
+        "db_backup_delete":{"op","backup_id"},
         "backup_list":{"op","limit","cursor"},
         "backup_restore":{"op","backup_id","destination","expected_target_sha256"},
         "delete":{"op","path"}, "mkdir":{"op","path","parents"}, "rmdir":{"op","path"},
@@ -249,7 +251,7 @@ def _validate_site_files_payload(payload: Any) -> dict[str, Any]:
     pathless = {
         "capabilities","walk_close","upload_chunk","upload_status","upload_commit","upload_abort",
         "db_ping","db_schema","db_query","db_execute","db_export_create","db_export_read","db_export_delete",
-        "backup_list","backup_restore",
+        "db_backup_list","db_backup_restore","db_backup_delete","backup_list","backup_restore",
     }
     if op not in pathless:
         out["path"] = _validate_site_file_path(
@@ -258,8 +260,8 @@ def _validate_site_files_payload(payload: Any) -> dict[str, Any]:
     if op in {"copy","move","zip_create","zip_extract","backup_restore"}:
         out["destination"] = _validate_site_file_path(payload.get("destination"))
 
-    if op in {"list","zip_list","backup_list"}:
-        limit = payload.get("limit", 100 if op == "backup_list" else 200)
+    if op in {"list","zip_list","backup_list","db_backup_list"}:
+        limit = payload.get("limit", 100 if op in {"backup_list","db_backup_list"} else 200)
         cursor = payload.get("cursor", 0)
         maximum = 1000 if op == "list" else (500 if op == "zip_list" else 100)
         if type(limit) is not int or not 1 <= limit <= maximum or type(cursor) is not int or cursor < 0:
@@ -341,10 +343,22 @@ def _validate_site_files_payload(payload: Any) -> dict[str, Any]:
         if not isinstance(statements,list) or not 1<=len(statements)<=100:
             raise NetworkPolicyError("files.db_execute: expected 1–100 statements")
         for item in statements:
-            sql=item if isinstance(item,str) else (item.get("sql") if isinstance(item,dict) else None)
-            params=[] if isinstance(item,str) else (item.get("params",[]) if isinstance(item,dict) else None)
-            if not isinstance(sql,str) or not sql.strip() or len(sql.encode("utf-8"))>200000 or not isinstance(params,(list,dict)):
-                raise NetworkPolicyError("files.db_execute: invalid statement")
+            if isinstance(item,str):
+                sql=item
+                params=[]
+            elif isinstance(item,dict) and set(item) <= {"sql","params"}:
+                sql=item.get("sql")
+                params=item.get("params",[])
+            else:
+                raise NetworkPolicyError("files.db_execute: invalid statement shape")
+            if (not isinstance(sql,str) or not sql.strip() or len(sql.encode("utf-8"))>200000
+                or not isinstance(params,(list,dict))
+                or not re.match(r"^\s*(?:INSERT\s+(?:IGNORE\s+)?INTO|REPLACE\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b",sql,re.IGNORECASE)):
+                raise NetworkPolicyError("files.db_execute: only single-table INSERT/REPLACE/UPDATE/DELETE statements are accepted")
+    if op in {"db_backup_restore","db_backup_delete"}:
+        backup_id=payload.get("backup_id")
+        if not isinstance(backup_id,str) or not re.fullmatch(r"[a-f0-9]{32}",backup_id):
+            raise NetworkPolicyError(f"files.{op}: invalid backup_id")
     if op in {"db_export_read","db_export_delete"}:
         if not isinstance(payload.get("export_id"),str) or not re.fullmatch(r"[a-f0-9]{32}",payload["export_id"]):
             raise NetworkPolicyError(f"files.{op}: invalid export_id")

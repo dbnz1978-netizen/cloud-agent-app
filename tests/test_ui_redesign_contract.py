@@ -264,6 +264,10 @@ def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
     assert "self.progress_bar.setTextVisible(False)" in progress
     assert "super().setFixedHeight(max(22, int(height) + 15))" in progress
     assert "self.progress_bar.hide()" in progress
+    hide_method = progress.split("def hide(self)", 1)[1].split("def setVisible", 1)[0]
+    assert "self._set_active_visibility(False)" in hide_method
+    assert "QWidget.setVisible(self, self._active)" in progress
+    assert "self._set_active_visibility(False)" in progress.split("def __init__", 1)[1].split("def setRange", 1)[0]
     assert "from app.ui.progress import ProgressIndicator" in main
     assert "QProgressBar()" not in main
     assert main.count("ProgressIndicator()") >= 6
@@ -295,3 +299,34 @@ def test_operation_progress_stays_in_the_fixed_header_without_pushing_pages():
     assert "self.operation_progress.setFixedWidth(126)" in source
     assert "self.operation_progress.setVisible(busy)" in source
     assert "self.operation_label.setToolTip(message)" in source
+
+
+
+def test_progress_indicator_hide_collapses_the_complete_widget():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app.ui.progress import ProgressIndicator
+
+    app = QApplication.instance() or QApplication([])
+    indicator = ProgressIndicator()
+    app.processEvents()
+    assert indicator.isHidden()
+    indicator.show()
+    app.processEvents()
+    assert not indicator.isHidden()
+    indicator.hide()
+    app.processEvents()
+    assert indicator.isHidden()
+    indicator.setVisible(True)
+    app.processEvents()
+    assert not indicator.isHidden()
+    indicator.setVisible(False)
+    app.processEvents()
+    assert indicator.isHidden()
+    app.processEvents()
+    assert indicator.isHidden()
+    indicator.show()
+    app.processEvents()
+    assert not indicator.isHidden()
+    indicator.hide()

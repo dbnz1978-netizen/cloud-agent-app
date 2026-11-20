@@ -577,6 +577,15 @@ class _SiteFilesV2:
     def db_execute(self, statements):
         return self._data(self._call({"op":"db_execute","statements":statements}))
 
+    def db_backup_list(self, limit=50, cursor=0):
+        return self._data(self._call({"op":"db_backup_list","limit":int(limit),"cursor":int(cursor)}))
+
+    def db_backup_restore(self, backup_id):
+        return self._data(self._call({"op":"db_backup_restore","backup_id":str(backup_id)}))
+
+    def db_backup_delete(self, backup_id):
+        return self._data(self._call({"op":"db_backup_delete","backup_id":str(backup_id)}))
+
     def db_export_create(self):
         return self._data(self._call({"op":"db_export_create"}))
 
