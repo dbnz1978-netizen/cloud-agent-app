@@ -81,6 +81,12 @@ def stylesheet(theme: str = "light") -> str:
     QPushButton[nav="true"]:checked {{ background: {p['accent_soft']}; color: {p['accent']}; font-weight: 650; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 8px 10px; selection-background-color: {p['selection']}; min-height: 20px; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {p['accent']}; }}
+    QListWidget#StreamList {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 10px; padding: 6px; outline: 0; }}
+    QListWidget#StreamList:focus {{ border: 1px solid {p['accent']}; }}
+    QListWidget#StreamList::item {{ background: transparent; color: {p['text']}; border: 1px solid transparent; border-radius: 7px; padding: 10px 12px; margin: 2px; }}
+    QListWidget#StreamList::item:hover {{ background: {p['surface_alt']}; border-color: {p['border']}; }}
+    QListWidget#StreamList::item:selected {{ background: {p['accent_soft']}; color: {p['text']}; border: 1px solid {p['accent']}; }}
+    QLabel#ProgressValue {{ background: transparent; color: {p['accent']}; font-size: 9pt; font-weight: 650; padding: 0 2px; }}
     QCheckBox {{ spacing: 9px; padding: 4px 2px; }}
     QCheckBox::indicator {{ width: 19px; height: 19px; border-radius: 6px; border: 1px solid {p['border']}; background: {p['input']}; }}
     QCheckBox::indicator:checked {{ background: {p['accent']}; border-color: {p['accent']}; }}
@@ -99,8 +105,9 @@ def stylesheet(theme: str = "light") -> str:
     QSlider::sub-page:horizontal {{ background: {p['accent']}; border-radius: 3px; }}
     QSlider::handle:horizontal {{ background: {p['accent']}; width: 22px; height: 22px; margin: -8px 0; border: 2px solid {p['surface']}; border-radius: 11px; }}
     QSlider::handle:horizontal:hover {{ background: {p['accent_hover']}; }}
-    QProgressBar {{ background: {p['surface_alt']}; border: 1px solid {p['border']}; border-radius: 6px; text-align: center; min-height: 7px; max-height: 12px; }}
-    QProgressBar::chunk {{ background: {p['accent']}; border-radius: 5px; }}
+    QWidget#ProgressIndicator {{ background: transparent; border: 0; }}
+    QProgressBar {{ background: {p['surface_alt']}; color: transparent; border: 1px solid {p['border']}; border-radius: 4px; text-align: left; padding: 0; min-height: 7px; max-height: 7px; }}
+    QProgressBar::chunk {{ background: {p['accent']}; border-radius: 3px; }}
     QMenu {{ background: {p['surface']}; border: 1px solid {p['border']}; padding: 5px; }}
     QMenu::item {{ padding: 7px 25px; border-radius: 6px; }}
     QMenu::item:selected {{ background: {p['accent_soft']}; color: {p['accent']}; }}
