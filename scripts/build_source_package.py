@@ -44,7 +44,7 @@ def main() -> int:
                 continue
             if pure.name.lower() in FORBIDDEN_NAMES:
                 continue
-            if pure.suffix.lower() in {".pyc", ".pyo", ".pfx", ".p12", ".token", ".key"}:
+            if pure.suffix.lower() in {".pyc", ".pyo", ".pfx", ".p12", ".pem", ".token", ".key"}:
                 continue
             if "__pycache__" in pure.parts or normalized.endswith(".gitkeep"):
                 continue
