@@ -148,10 +148,12 @@ class CloudAgent:
     def __init__(self, config: ConfigStore | None = None, stop_event: threading.Event | None = None,
                  on_status: Callable[[str], None] | None = None,
                  process_supervisor: ChildProcessSupervisor | None = None,
-                 speech: SpeechNotifier | None = None):
+                 speech: SpeechNotifier | None = None,
+                 on_progress: Callable[[str, int, int, str], None] | None = None):
         self.config = config or ConfigStore()
         self.stop_event = stop_event or threading.Event()
         self.on_status = on_status or (lambda _message: None)
+        self.on_progress = on_progress or (lambda _phase, _current, _total, _detail: None)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         self.repository = str(cloud_cfg.get("repository") or APP_REPOSITORY).strip()
         self.branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH).strip() or DEFAULT_BRANCH
@@ -188,6 +190,12 @@ class CloudAgent:
         notifier = getattr(self, "speech", None)
         if notifier is not None:
             notifier.notify(event, message)
+
+    def _progress(self, phase: str, current: int, total: int, detail: str = "") -> None:
+        try:
+            self.on_progress(str(phase), max(0, int(current)), max(0, int(total)), str(detail))
+        except Exception:
+            LOG.debug("Progress callback failed", exc_info=True)
 
     def _control(self) -> dict:
         try:
@@ -241,7 +249,19 @@ class CloudAgent:
         total = 0
         saved: list[dict] = []
         used_names: set[str] = set()
+        declared_sizes: list[int | None] = []
         for item in declarations:
+            if not isinstance(item, dict):
+                raise ValueError("Each input_files entry must be an object")
+            raw_size = item.get("size")
+            declared_sizes.append(raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size >= 0 else None)
+        all_sizes_known = all(size is not None for size in declared_sizes)
+        expected_total = sum(size or 0 for size in declared_sizes) if all_sizes_known else 0
+        completed_declared_bytes = 0
+        if declarations:
+            self._progress("Получение входных файлов", 0, expected_total, f"Файлов: 0/{len(declarations)}")
+
+        for index, item in enumerate(declarations):
             if not isinstance(item, dict):
                 raise ValueError("Each input_files entry must be an object")
             repo_path = _safe_input_path(item.get("path"), job_id)
@@ -249,7 +269,22 @@ class CloudAgent:
             if name.casefold() in used_names:
                 raise ValueError(f"Duplicate input file name: {name}")
             used_names.add(name.casefold())
-            data = client.read_bytes(repo_path, max_bytes=MAX_INPUT_FILE_BYTES)
+            declared_size = declared_sizes[index]
+            detail = f"Файл {index + 1}/{len(declarations)} · {name}"
+
+            def report_read_progress(received: int, response_total: int) -> None:
+                if all_sizes_known:
+                    self._progress("Получение входных файлов", completed_declared_bytes + received, expected_total, detail)
+                elif response_total > 0:
+                    self._progress("Получение входного файла", received, response_total, detail)
+                else:
+                    self._progress("Получение входных файлов", index, len(declarations), detail)
+
+            data = client.read_bytes(
+                repo_path, max_bytes=MAX_INPUT_FILE_BYTES, progress=report_read_progress
+            )
+            if declared_size is not None and len(data) != declared_size:
+                raise ValueError(f"Input file size mismatch for {name}: expected {declared_size}, received {len(data)}")
             total += len(data)
             if total > MAX_INPUT_TOTAL_BYTES:
                 raise ValueError("Total input files exceed 100 MiB")
@@ -260,6 +295,11 @@ class CloudAgent:
             target = input_dir / name
             target.write_bytes(data)
             saved.append({"name": name, "size": len(data), "sha256": actual, "repository_path": repo_path})
+            completed_declared_bytes += len(data)
+            if all_sizes_known:
+                self._progress("Получение входных файлов", completed_declared_bytes, expected_total, f"Файл {index + 1}/{len(declarations)} получен")
+            else:
+                self._progress("Получение входных файлов", index + 1, len(declarations), f"Файлов: {index + 1}/{len(declarations)}")
         return saved
 
     @staticmethod
@@ -324,7 +364,16 @@ class CloudAgent:
                 "sha256": hashlib.sha256(data).hexdigest(),
             })
         if blobs:
-            client.write_files(blobs, f"Cloud Agent artifacts for {job_id}")
+            total_bytes = sum(len(data) for data in blobs.values())
+            self._progress("Отправка результатов в GitHub", 0, total_bytes, f"Файлов: {len(blobs)}")
+            client.write_files(
+                blobs,
+                f"Cloud Agent artifacts for {job_id}",
+                progress=lambda current, total, detail: self._progress(
+                    "Отправка результатов в GitHub", current, total,
+                    f"{detail} · {len(blobs)} файл(ов)",
+                ),
+            )
         return metadata, skipped
 
     def _reject_inbox_job(self, filename: str, error: Exception, github: GitHubClient | None = None, stream: dict | None = None) -> None:

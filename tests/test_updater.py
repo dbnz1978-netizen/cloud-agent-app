@@ -366,3 +366,27 @@ def test_updater_cli_self_test_is_side_effect_free(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert updater_cli_main(["--self-test"]) == 0
     assert list(tmp_path.iterdir()) == []
+
+
+def test_update_client_reports_actual_downloaded_bytes(tmp_path: Path):
+    import hashlib
+
+    client = UpdateClient(token="github_pat_test_read_only")
+    response = Mock()
+    response.status_code = 200
+    response.iter_content.return_value = [b"abc", b"def"]
+    client.session.get = Mock(return_value=response)
+    progress = []
+    try:
+        target = client.download_asset(
+            asset_id=123,
+            filename="update.zip",
+            expected_size=6,
+            expected_sha256=hashlib.sha256(b"abcdef").hexdigest(),
+            destination_dir=tmp_path,
+            progress=lambda current, total: progress.append((current, total)),
+        )
+        assert target.read_bytes() == b"abcdef"
+        assert progress == [(0, 6), (3, 6), (6, 6)]
+    finally:
+        client.close()

@@ -168,6 +168,8 @@ class UpdateClient:
         digest = hashlib.sha256()
         received = 0
         try:
+            if progress is not None:
+                progress(0, int(expected_size))
             with os.fdopen(fd, "wb") as stream:
                 for chunk in response.iter_content(chunk_size=1024 * 1024):
                     if not chunk:
@@ -177,6 +179,8 @@ class UpdateClient:
                         raise UpdateError("Скачанный файл больше размера, указанного в манифесте.")
                     digest.update(chunk)
                     stream.write(chunk)
+                    if progress is not None:
+                        progress(received, int(expected_size))
                 stream.flush()
                 os.fsync(stream.fileno())
             if received != expected_size:

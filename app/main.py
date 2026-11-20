@@ -652,6 +652,7 @@ class SettingsDialog(QDialog):
 
 class AgentThread(QThread):
     status = Signal(str)
+    progress = Signal(str, int, int, str)
     error = Signal(str)
 
     def __init__(self, config: ConfigStore, process_supervisor: ChildProcessSupervisor,
@@ -668,6 +669,7 @@ class AgentThread(QThread):
             agent = CloudAgent(
                 self.config, stop_event=self.stop_event, on_status=self.status.emit,
                 process_supervisor=self.process_supervisor, speech=self.speech,
+                on_progress=self.progress.emit,
             )
             agent.run_forever()
         except Exception as exc:
@@ -820,6 +822,8 @@ class UpdateTokenCheckThread(QThread):
 
 
 class UpdateDownloadThread(QThread):
+    progress = Signal(int, int, str)
+
     def __init__(self, manifest: UpdateManifest, package_kind: str, token: str, parent=None):
         super().__init__(parent)
         self.manifest = manifest
@@ -835,14 +839,26 @@ class UpdateDownloadThread(QThread):
             download_dir = APP_ROOT / "updates" / "downloads"
             package_asset = self.manifest.packages[self.package_kind]
             helper_asset = self.manifest.packages["updater"]
+            total_bytes = int(package_asset.size_bytes) + int(helper_asset.size_bytes)
+            completed_bytes = 0
             package_path = client.download_asset(
                 package_asset.asset_id, package_asset.filename,
                 package_asset.size_bytes, package_asset.sha256, download_dir,
+                progress=lambda current, _total: self.progress.emit(
+                    completed_bytes + current, total_bytes, package_asset.filename,
+                ),
             )
+            completed_bytes += int(package_asset.size_bytes)
+            self.progress.emit(completed_bytes, total_bytes, f"{package_asset.filename} · SHA-256 подтверждён")
             helper_path = client.download_asset(
                 helper_asset.asset_id, helper_asset.filename,
                 helper_asset.size_bytes, helper_asset.sha256, download_dir,
+                progress=lambda current, _total: self.progress.emit(
+                    completed_bytes + current, total_bytes, helper_asset.filename,
+                ),
             )
+            completed_bytes += int(helper_asset.size_bytes)
+            self.progress.emit(completed_bytes, total_bytes, "Оба файла загружены и проверены")
             self.payload = {
                 "manifest": self.manifest,
                 "package_asset": package_asset,
@@ -1689,6 +1705,7 @@ class MainWindow(QMainWindow):
         write_control(paused=self._paused, stop=False)
         worker = AgentThread(self.config, self.process_supervisor, self.speech, self)
         worker.status.connect(self._set_status)
+        worker.progress.connect(self._on_agent_progress)
         worker.error.connect(self._agent_error)
         worker.finished.connect(self._agent_finished)
         self.agent_thread = worker
@@ -1710,9 +1727,16 @@ class MainWindow(QMainWindow):
         if message.startswith("Выполняется задание:"):
             self._agent_job_busy = True
             self._agent_job_message = message
+            self.agent_progress.show()
+            if "запуск Python" in message:
+                self.agent_progress.setRange(0, 0)
+                self.agent_progress.setTextVisible(False)
         elif message.startswith("Задание ") and (": completed;" in message or ": failed;" in message):
             self._agent_job_busy = False
             self._agent_job_message = ""
+            self.agent_progress.hide()
+            self.agent_progress.setRange(0, 0)
+            self.agent_progress.setTextVisible(False)
         self.status_label.setText(message)
         self.activity_label.setText(message)
         self.overview_activity.setText(message)
@@ -2239,12 +2263,70 @@ class MainWindow(QMainWindow):
         self._update_download_busy = True
         self.update_check_button.setEnabled(False)
         self.update_install_button.setEnabled(False)
+        self.update_progress.setRange(0, 1000)
+        self.update_progress.setValue(0)
+        self.update_progress.setTextVisible(True)
+        self.update_progress.setFormat("0%")
         self.update_progress.show()
-        self.update_status_label.setText("Загружаю пакет приложения и отдельный обновлятор…")
+        self.update_status_label.setText("Загрузка пакета приложения и отдельного обновлятора: 0%")
         worker = UpdateDownloadThread(result.manifest, package_kind, token, self)
+        worker.progress.connect(self._on_update_download_progress)
         worker.finished.connect(self._on_update_download_thread_finished)
         self._update_download_thread = worker
         worker.start()
+
+    @staticmethod
+    def _format_transfer_size(value: int) -> str:
+        amount = max(0, int(value))
+        units = ("Б", "КиБ", "МиБ", "ГиБ")
+        size = float(amount)
+        unit_index = 0
+        while size >= 1024 and unit_index < len(units) - 1:
+            size /= 1024
+            unit_index += 1
+        return f"{size:.1f} {units[unit_index]}"
+
+    def _on_update_download_progress(self, current: int, total: int, filename: str) -> None:
+        current = max(0, int(current))
+        total = max(0, int(total))
+        if total > 0:
+            value = min(1000, int(current * 1000 / total))
+            percent = min(100, int(current * 100 / total))
+            self.update_progress.setRange(0, 1000)
+            self.update_progress.setValue(value)
+            self.update_progress.setTextVisible(True)
+            self.update_progress.setFormat(
+                f"{percent}% · {self._format_transfer_size(current)} / {self._format_transfer_size(total)}"
+            )
+            self.update_status_label.setText(
+                f"Загружаю {filename}: {self._format_transfer_size(current)} из {self._format_transfer_size(total)}"
+            )
+        else:
+            self.update_progress.setRange(0, 0)
+            self.update_progress.setTextVisible(False)
+            self.update_status_label.setText(str(filename or "Загрузка обновления…"))
+
+    def _on_agent_progress(self, phase: str, current: int, total: int, detail: str) -> None:
+        current = max(0, int(current))
+        total = max(0, int(total))
+        for bar in (self.agent_progress, self.operation_progress):
+            if total > 0:
+                value = min(1000, int(current * 1000 / total))
+                percent = min(100, int(current * 100 / total))
+                bar.setRange(0, 1000)
+                bar.setValue(value)
+                bar.setTextVisible(True)
+                bar.setFormat(
+                    f"{percent}% · {self._format_transfer_size(current)} / {self._format_transfer_size(total)}"
+                )
+            else:
+                bar.setRange(0, 0)
+                bar.setTextVisible(False)
+        summary = f"{phase}: {detail}" if detail else str(phase)
+        self.activity_label.setText(summary)
+        self.overview_activity.setText(summary)
+        self.operation_label.setText(summary)
+        self._refresh_global_operation()
 
     def _on_update_downloaded(self, payload: dict) -> None:
         helper_path = Path(payload["helper_path"])
@@ -2301,6 +2383,8 @@ class MainWindow(QMainWindow):
         worker = self._update_download_thread
         self._update_download_busy = False
         self.update_progress.hide()
+        self.update_progress.setRange(0, 0)
+        self.update_progress.setTextVisible(False)
         self.update_check_button.setEnabled(True)
         self._update_download_thread = None
         if worker is None:

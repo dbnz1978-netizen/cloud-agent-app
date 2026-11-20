@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 import requests
@@ -123,7 +123,7 @@ class GitHubClient:
         raw = base64.b64decode(encoded)
         return raw.decode("utf-8"), str(item.get("sha") or "")
 
-    def read_bytes(self, path: str, *, max_bytes: int = 50 * 1024 * 1024) -> bytes:
+    def read_bytes(self, path: str, *, max_bytes: int = 50 * 1024 * 1024, progress: Callable[[int, int], None] | None = None) -> bytes:
         """Download raw content, including binary files, from this private repository."""
         safe_path = _safe_repo_path(path)
         url = self._contents_url(safe_path)
@@ -138,6 +138,12 @@ class GitHubClient:
         chunks: list[bytes] = []
         size = 0
         try:
+            try:
+                content_length = max(0, int(response.headers.get("Content-Length") or 0))
+            except (AttributeError, TypeError, ValueError):
+                content_length = 0
+            if progress is not None:
+                progress(0, content_length)
             for chunk in response.iter_content(1024 * 1024):
                 if not chunk:
                     continue
@@ -145,6 +151,8 @@ class GitHubClient:
                 if size > max_bytes:
                     raise GitHubError(f"Input file exceeds the {max_bytes // (1024 * 1024)} MiB limit: {safe_path}")
                 chunks.append(chunk)
+                if progress is not None:
+                    progress(size, content_length)
         finally:
             response.close()
         return b"".join(chunks)
@@ -160,7 +168,7 @@ class GitHubClient:
             payload["sha"] = sha
         return self._request("PUT", safe_path, json=payload)
 
-    def write_files(self, files: dict[str, bytes], message: str, *, max_total_bytes: int = 100 * 1024 * 1024) -> dict:
+    def write_files(self, files: dict[str, bytes], message: str, *, max_total_bytes: int = 100 * 1024 * 1024, progress: Callable[[int, int, str], None] | None = None) -> dict:
         """Commit multiple binary/text artifacts in a single Git tree update.
 
         Uses the Git Data API so archives, images and other binary files do not have to
@@ -193,19 +201,29 @@ class GitHubClient:
                 raise GitHubError("Could not resolve the current repository tree")
 
             tree_items = []
-            for path, data in normalized.items():
+            uploaded_bytes = 0
+            for index, (path, data) in enumerate(normalized.items(), start=1):
                 blob = self._request("POST", "git/blobs", json={
                     "content": base64.b64encode(data).decode("ascii"),
                     "encoding": "base64",
                 })
                 tree_items.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+                uploaded_bytes += len(data)
+                if progress is not None:
+                    progress(uploaded_bytes, total, f"{index}/{len(normalized)} · {path}")
 
+            # The Git tree, commit and ref update are a final network phase without
+            # a meaningful byte total; show it as a phase rather than a fake percent.
+            if progress is not None:
+                progress(0, 0, "Фиксация Git commit")
             tree = self._request("POST", "git/trees", json={"base_tree": base_tree, "tree": tree_items})
             commit = self._request("POST", "git/commits", json={
                 "message": str(message)[:200], "tree": tree["sha"], "parents": [parent_sha],
             })
             try:
                 self._request("PATCH", f"git/refs/heads/{branch_ref}", json={"sha": commit["sha"], "force": False})
+                if progress is not None:
+                    progress(total, total, "Коммит опубликован")
                 return {"commit": commit.get("sha"), "files": list(normalized)}
             except GitHubError as exc:
                 last_error = exc

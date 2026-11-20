@@ -156,10 +156,13 @@ def test_github_client_raw_download_enforces_size_limit():
     response = Mock()
     response.status_code = 200
     response.iter_content.return_value = [b"1234", b"5678"]
+    response.headers = {"Content-Length": "8"}
     client.session.get = Mock(return_value=response)
     try:
+        progress = []
         with pytest.raises(GitHubError, match="exceeds"):
-            client.read_bytes("uploads/job/file.zip", max_bytes=5)
+            client.read_bytes("uploads/job/file.zip", max_bytes=5, progress=lambda current, total: progress.append((current, total)))
+        assert progress == [(0, 8), (4, 8)]
         assert client.session.get.call_args.args[0] == (
             "https://api.github.com/repos/owner/repo/contents/uploads/job/file.zip"
         )
@@ -185,9 +188,17 @@ def test_github_binary_upload_uses_git_blob_tree_commit_and_ref_update():
         return responses[(method, path)]
 
     client._request = fake_request
+    progress = []
     try:
-        result = client.write_files({"artifacts/job/result.bin": b"\x00\x01data"}, "upload results")
+        result = client.write_files(
+            {"artifacts/job/result.bin": b"\x00\x01data"},
+            "upload results",
+            progress=lambda current, total, detail: progress.append((current, total, detail)),
+        )
         assert result["commit"] == "commit-sha"
+        assert progress[0][0:2] == (7, 7)
+        assert progress[-1][0:2] == (7, 7)
+        assert progress[-1][2] == "Коммит опубликован"
         assert result["files"] == ["artifacts/job/result.bin"]
         assert [call[:2] for call in calls][-1] == ("PATCH", "git/refs/heads/main")
         blob_call = next(call for call in calls if call[:2] == ("POST", "git/blobs"))
