@@ -1,6 +1,6 @@
 {
   "name": "cloud-agent-app",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "private": true,
   "description": "Cloud Agent Windows application source and release pipeline",
   "runtime_repository": "dbnz1978-netizen/chatgpt-cloud-agent"
