@@ -41,34 +41,44 @@ jobs:
       - name: Run tests on Windows
         shell: pwsh
         run: python -m pytest -q
-      - name: Build portable EXE folder
+      - name: Inject dedicated read-only updater token and pinned public key
+        shell: pwsh
+        env:
+          CLOUD_AGENT_UPDATE_READONLY_TOKEN: ${{ secrets.CLOUD_AGENT_UPDATE_READONLY_TOKEN }}
+          CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64: ${{ secrets.CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64 }}
+          CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM }}
+        run: python scripts/inject_update_settings.py
+      - name: Build portable app and independent updater
         shell: cmd
         env:
+          CI: '1'
           CLOUD_AGENT_BUILD_OUTPUT_DIR: ${{ github.workspace }}\dist\CloudAgent_Portable
         run: build.bat
-      - name: Verify portable package and create archives
+      - name: Package source, EXE and checksums
         shell: pwsh
         run: |
+          $version = (Get-Content VERSION -Raw).Trim()
           $portable = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable'
+          $helper = Join-Path $portable 'updates/CloudAgentUpdater.exe'
           if (!(Test-Path (Join-Path $portable 'CloudAgent.exe'))) { throw 'CloudAgent.exe is missing' }
           if (!(Test-Path (Join-Path $portable '_internal'))) { throw '_internal folder is missing' }
-          $forbidden = @('config.json', 'cloud_agent_stats.json', 'cloud_agent.log', 'sandbox/sbx_config.json')
+          if (!(Test-Path $helper)) { throw 'CloudAgentUpdater.exe is missing' }
+          if (!(Test-Path (Join-Path $portable 'VERSION'))) { throw 'VERSION file is missing from portable app' }
+          $forbidden = @('config.json', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json')
           foreach ($relative in $forbidden) {
-            if (Test-Path (Join-Path $portable $relative)) { throw "Forbidden user data found in package: $relative" }
+            if (Test-Path (Join-Path $portable $relative)) { throw "Forbidden user data found: $relative" }
           }
-          $pythonRuntime = Join-Path $portable 'sandbox/python'
-          $libsRuntime = Join-Path $portable 'sandbox/libs'
-          $browserRuntime = Join-Path $portable 'sandbox/browser'
-          if ((Test-Path $pythonRuntime) -or (Test-Path $libsRuntime) -or (Test-Path $browserRuntime)) {
-            throw 'Downloaded sandbox runtime must not be included in a clean release build'
+          foreach ($relative in @('sandbox/python', 'sandbox/libs', 'sandbox/browser', 'sandbox/.deepseekchat_service')) {
+            if (Test-Path (Join-Path $portable $relative)) { throw "Downloaded runtime or service state must not be bundled: $relative" }
           }
-          $version = (Get-Content VERSION -Raw).Trim()
           $sourceZip = Join-Path $env:GITHUB_WORKSPACE "dist/CloudAgent_Python_Source_v$version.zip"
           $portableZip = Join-Path $env:GITHUB_WORKSPACE "dist/CloudAgent_Windows_x64_v$version.zip"
-          git archive --format=zip --output=$sourceZip HEAD
-          Compress-Archive -Path $portable -DestinationPath $portableZip -CompressionLevel Optimal
+          $helperAsset = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgentUpdater.exe'
+          python scripts/build_source_package.py --output $sourceZip
+          Copy-Item -LiteralPath $helper -Destination $helperAsset -Force
+          Compress-Archive -Path (Join-Path $portable '*') -DestinationPath $portableZip -CompressionLevel Optimal
           $sumFile = Join-Path $env:GITHUB_WORKSPACE 'dist/SHA256SUMS.txt'
-          Get-ChildItem -Path $sourceZip, $portableZip | ForEach-Object {
+          Get-ChildItem -Path $sourceZip, $portableZip, $helperAsset | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
             "$hash  $($_.Name)" | Add-Content -LiteralPath $sumFile -Encoding utf8
           }
@@ -78,12 +88,14 @@ jobs:
           name: CloudAgent-${{ github.ref_name }}-Windows
           path: dist/*
           if-no-files-found: error
-      - name: Create draft GitHub Release
+      - name: Create draft GitHub Release for owner review
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          prerelease: false
           generate_release_notes: true
           files: |
-            dist/CloudAgent_Python_Source_${{ github.ref_name }}.zip
-            dist/CloudAgent_Windows_x64_${{ github.ref_name }}.zip
+            dist/CloudAgent_Python_Source_v${{ github.ref_name }}.zip
+            dist/CloudAgent_Windows_x64_v${{ github.ref_name }}.zip
+            dist/CloudAgentUpdater.exe
             dist/SHA256SUMS.txt
