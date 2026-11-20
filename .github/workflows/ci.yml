@@ -5,6 +5,14 @@ on:
     branches: [main]
     paths:
       - 'app/**'
+      - 'app/updater/**'
+      - 'updater/**'
+      - 'scripts/**'
+      - 'CloudAgentUpdater.spec'
+      - 'app/updater/**'
+      - 'updater/**'
+      - 'scripts/**'
+      - 'CloudAgentUpdater.spec'
       - 'sandbox/**'
       - 'tests/**'
       - 'requirements*.txt'
