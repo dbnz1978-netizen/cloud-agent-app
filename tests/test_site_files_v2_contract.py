@@ -55,3 +55,109 @@ def test_site_files_v2_accepts_database_and_backup_restore_requests():
 def test_site_files_v2_rejects_malformed_or_escaping_requests(payload):
     with pytest.raises(NetworkPolicyError):
         _validate_site_files_payload(payload)
+
+
+def _site_files_v2_with_pages(pages):
+    from sandbox.sbx import _SiteFilesV2
+
+    class FakeLegacy:
+        def __init__(self):
+            self.pages = list(pages)
+            self.calls = []
+
+        @staticmethod
+        def _path(path, allow_root=False):
+            return path
+
+        def _call(self, payload):
+            self.calls.append(payload)
+            if payload["op"] == "walk_close":
+                return {"ok": True, "json": {"ok": True, "fs": {"closed": True}}}
+            page = self.pages.pop(0)
+            return {"ok": True, "json": {"ok": True, "fs": page}}
+
+    legacy = FakeLegacy()
+    return _SiteFilesV2(legacy), legacy
+
+
+def test_walk_all_reads_every_page_and_closes_snapshot():
+    from sandbox.sbx import SbxError
+
+    walker, legacy = _site_files_v2_with_pages([
+        {
+            "items": [{"path": "content/veh/a.txt"}],
+            "scan_id": "scan-1",
+            "next_cursor": 1,
+            "has_more": True,
+            "scan_truncated": False,
+        },
+        {
+            "items": [{"path": "content/veh/b.txt"}],
+            "scan_id": "scan-1",
+            "next_cursor": None,
+            "has_more": False,
+            "scan_truncated": False,
+        },
+    ])
+    result = walker.walk_all("content/veh", limit=1)
+    assert [item["path"] for item in result] == [
+        "content/veh/a.txt", "content/veh/b.txt"
+    ]
+    assert legacy.calls[-1] == {"op": "walk_close", "scan_id": "scan-1"}
+
+
+def test_walk_all_raises_instead_of_returning_first_page_when_server_truncates():
+    import pytest
+    from sandbox.sbx import SbxError
+
+    walker, legacy = _site_files_v2_with_pages([
+        {
+            "items": [{"path": "content/veh/partial.txt"}],
+            "scan_id": "scan-truncated",
+            "next_cursor": None,
+            "has_more": False,
+            "scan_truncated": True,
+        },
+    ])
+    with pytest.raises(SbxError, match="incomplete"):
+        walker.walk_all("content/veh")
+    assert legacy.calls[-1] == {"op": "walk_close", "scan_id": "scan-truncated"}
+
+
+def test_walk_all_closes_snapshot_when_later_page_is_truncated():
+    from sandbox.sbx import SbxError
+
+    walker, legacy = _site_files_v2_with_pages([
+        {
+            "items": [{"path": "content/veh/a.txt"}],
+            "scan_id": "scan-2",
+            "next_cursor": 1,
+            "has_more": True,
+            "scan_truncated": False,
+        },
+        {
+            "items": [{"path": "content/veh/partial.txt"}],
+            "scan_id": "scan-2",
+            "next_cursor": None,
+            "has_more": False,
+            "scan_truncated": True,
+        },
+    ])
+    with pytest.raises(SbxError, match="incomplete"):
+        walker.walk_all("content/veh", limit=1)
+    assert legacy.calls[-1] == {"op": "walk_close", "scan_id": "scan-2"}
+
+
+def test_walk_all_refuses_to_claim_complete_list_without_snapshot_cursor():
+    from sandbox.sbx import SbxError
+
+    walker, legacy = _site_files_v2_with_pages([
+        {
+            "items": [{"path": "content/veh/a.txt"}],
+            "has_more": True,
+            "next_cursor": 1,
+            "scan_truncated": False,
+        },
+    ])
+    with pytest.raises(SbxError, match="no scan_id"):
+        walker.walk_all("content/veh")

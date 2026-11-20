@@ -305,29 +305,67 @@ class _SiteFilesV2:
         raise SbxError("files.list_all exceeded its page ceiling.")
 
     def walk_all(self, path="", limit=500, max_depth=64, max_entries=500000, include_hidden=True):
-        normalized=self._legacy._path(path,True)
-        first=self._data(self._call({"op":"walk","path":normalized,"limit":int(limit),"cursor":0,
-            "max_depth":int(max_depth),"max_entries":int(max_entries),"include_hidden":bool(include_hidden)}))
-        items=list(first.get("items") or []); scan_id=first.get("scan_id")
-        if not scan_id: return items
-        if not first.get("has_more"):
-            try: self._call({"op":"walk_close","scan_id":scan_id})
-            except Exception: pass
+        """Return a complete walk snapshot or raise instead of hiding truncation."""
+        normalized = self._legacy._path(path, True)
+        first = self._data(self._call({
+            "op": "walk", "path": normalized, "limit": int(limit), "cursor": 0,
+            "max_depth": int(max_depth), "max_entries": int(max_entries),
+            "include_hidden": bool(include_hidden),
+        }))
+        items = list(first.get("items") or [])
+        scan_id = first.get("scan_id")
+
+        if first.get("scan_truncated") is True:
+            # If the server created a snapshot, close it before reporting
+            # that the returned inventory is incomplete.
+            if scan_id:
+                try:
+                    self._call({"op": "walk_close", "scan_id": scan_id})
+                except Exception:
+                    pass
+            raise SbxError(
+                "files.walk result is incomplete: server truncated the inventory at max_entries. "
+                "Split the scan into smaller subdirectories or raise the supported limit; "
+                "do not treat this list as complete."
+            )
+
+        if not scan_id:
+            if first.get("has_more") is True:
+                raise SbxError(
+                    "files.walk returned more pages but no scan_id; completeness cannot be guaranteed."
+                )
             return items
-        cursor=first.get("next_cursor")
+
+        cursor = first.get("next_cursor")
         try:
+            if first.get("has_more") is not True:
+                return items
+            if type(cursor) is not int or cursor <= 0:
+                raise SbxError("files.walk returned an invalid first next_cursor.")
+
             while True:
-                page=self._data(self._call({"op":"walk","path":normalized,"limit":int(limit),"cursor":cursor,
-                    "scan_id":scan_id,"max_depth":int(max_depth),"max_entries":int(max_entries),
-                    "include_hidden":bool(include_hidden)}))
+                page = self._data(self._call({
+                    "op": "walk", "path": normalized, "limit": int(limit), "cursor": cursor,
+                    "scan_id": scan_id, "max_depth": int(max_depth),
+                    "max_entries": int(max_entries), "include_hidden": bool(include_hidden),
+                }))
                 items.extend(page.get("items") or [])
-                if not page.get("has_more"): return items
-                nxt=page.get("next_cursor")
-                if type(nxt) is not int or nxt<=cursor: raise SbxError("files.walk returned an invalid next_cursor.")
-                cursor=nxt
+                if page.get("scan_truncated") is True:
+                    raise SbxError(
+                        "files.walk result is incomplete: server truncated the inventory at max_entries. "
+                        "Split the scan into smaller subdirectories; do not treat this list as complete."
+                    )
+                if page.get("has_more") is not True:
+                    return items
+                nxt = page.get("next_cursor")
+                if type(nxt) is not int or nxt <= cursor:
+                    raise SbxError("files.walk returned an invalid next_cursor.")
+                cursor = nxt
         finally:
-            try: self._call({"op":"walk_close","scan_id":scan_id})
-            except Exception: pass
+            try:
+                self._call({"op": "walk_close", "scan_id": scan_id})
+            except Exception:
+                pass
 
     def hash(self, path):
         return self._data(self._call({"op":"hash","path":self._legacy._path(path)}))

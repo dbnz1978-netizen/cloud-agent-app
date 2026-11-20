@@ -64,6 +64,7 @@ def test_site_context_keeps_explicit_auth_path_scope_and_db_config_excluded():
     assert "не включай его в копирование" in context
     assert "content/veh" in context
     assert "sbx.files_v2.walk_all()" in context
+    assert "scan_truncated=true" in context
     assert "DCH_SITE_ROOT" in context
 
 
