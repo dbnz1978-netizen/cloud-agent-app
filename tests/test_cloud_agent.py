@@ -196,8 +196,8 @@ def test_github_binary_upload_uses_git_blob_tree_commit_and_ref_update():
             progress=lambda current, total, detail: progress.append((current, total, detail)),
         )
         assert result["commit"] == "commit-sha"
-        assert progress[0][0:2] == (7, 7)
-        assert progress[-1][0:2] == (7, 7)
+        assert progress[0][0:2] == (6, 6)
+        assert progress[-1][0:2] == (6, 6)
         assert progress[-1][2] == "Коммит опубликован"
         assert result["files"] == ["artifacts/job/result.bin"]
         assert [call[:2] for call in calls][-1] == ("PATCH", "git/refs/heads/main")
@@ -302,15 +302,26 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
                 return "{}", "running-sha"
             raise AssertionError(path)
 
-        def read_bytes(self, path, max_bytes):
+        def read_bytes(self, path, max_bytes, progress=None):
             assert path == f"uploads/{job_id}/source.txt"
-            return b"input data"
+            data = b"input data"
+            if progress is not None:
+                progress(0, len(data))
+                progress(len(data), len(data))
+            return data
 
         def write_text(self, path, content, message, sha=None):
             self.text_writes[path] = json.loads(content) if content.startswith("{") else content
 
-        def write_files(self, files, message):
+        def write_files(self, files, message, progress=None):
             self.binary_writes.update(files)
+            if progress is not None:
+                total = sum(len(data) for data in files.values())
+                current = 0
+                for index, (path, data) in enumerate(files.items(), start=1):
+                    current += len(data)
+                    progress(current, total, f"{index}/{len(files)} · {path}")
+                progress(total, total, "Коммит опубликован")
 
         def delete(self, path, sha, message):
             self.deletes.append(path)

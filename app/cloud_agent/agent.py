@@ -192,8 +192,11 @@ class CloudAgent:
             notifier.notify(event, message)
 
     def _progress(self, phase: str, current: int, total: int, detail: str = "") -> None:
+        callback = getattr(self, "on_progress", None)
+        if callback is None:
+            return
         try:
-            self.on_progress(str(phase), max(0, int(current)), max(0, int(total)), str(detail))
+            callback(str(phase), max(0, int(current)), max(0, int(total)), str(detail))
         except Exception:
             LOG.debug("Progress callback failed", exc_info=True)
 
