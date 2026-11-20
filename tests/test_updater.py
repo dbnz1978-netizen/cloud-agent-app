@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import base64
+import json
+import os
+import stat
+import zipfile
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from app.updater.installer import InstallerError, apply_update
+from app.updater.manifest import (
+    ManifestError,
+    canonical_manifest_payload,
+    is_newer_version,
+    parse_signed_manifest,
+)
+
+
+def _signed_manifest():
+    private_key = Ed25519PrivateKey.generate()
+    public_bytes = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    public_b64 = base64.b64encode(public_bytes).decode("ascii")
+    document = {
+        "schema": "cloud-agent-update-manifest/v1",
+        "product": "CloudAgent",
+        "channel": "stable",
+        "latest_version": "1.3.0",
+        "minimum_updater_version": "1.0.0",
+        "published_at": "2026-11-20T00:00:00Z",
+        "release_notes": "Исправления и улучшения.",
+        "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.3.0",
+        "packages": {
+            "python": {"asset_id": 101, "filename": "CloudAgent_Python_Source_v1.3.0.zip", "size_bytes": 100, "sha256": "a" * 64},
+            "windows-x64": {"asset_id": 102, "filename": "CloudAgent_Windows_x64_v1.3.0.zip", "size_bytes": 200, "sha256": "b" * 64},
+            "updater": {"asset_id": 103, "filename": "CloudAgentUpdater.exe", "size_bytes": 300, "sha256": "c" * 64},
+        },
+    }
+    signature = private_key.sign(canonical_manifest_payload(document))
+    document["signature"] = {
+        "algorithm": "Ed25519",
+        "key_id": "test-key",
+        "value": base64.b64encode(signature).decode("ascii"),
+    }
+    return document, public_b64
+
+
+def test_signed_manifest_accepts_valid_ed25519_signature():
+    document, public_b64 = _signed_manifest()
+    manifest = parse_signed_manifest(document, public_b64)
+    assert manifest.version == "1.3.0"
+    assert manifest.packages["python"].asset_id == 101
+    assert manifest.packages["updater"].filename == "CloudAgentUpdater.exe"
+
+
+def test_signed_manifest_rejects_modified_document():
+    document, public_b64 = _signed_manifest()
+    document["release_notes"] = "Подменённый текст."
+    with pytest.raises(ManifestError, match="Подпись"):
+        parse_signed_manifest(document, public_b64)
+
+
+def test_signed_manifest_requires_pinned_public_key():
+    document, _ = _signed_manifest()
+    with pytest.raises(ManifestError, match="не закреплён"):
+        parse_signed_manifest(document, "")
+
+
+def test_signed_manifest_rejects_external_urls_as_package_locations():
+    document, public_b64 = _signed_manifest()
+    document["packages"]["python"]["filename"] = "../escape.zip"
+    private_key = Ed25519PrivateKey.generate()
+    public_bytes = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    document["signature"]["value"] = base64.b64encode(
+        private_key.sign(canonical_manifest_payload(document))
+    ).decode("ascii")
+    with pytest.raises(ManifestError, match="имя файла"):
+        parse_signed_manifest(document, base64.b64encode(public_bytes).decode("ascii"))
+
+
+def test_version_comparison_uses_numeric_semver():
+    assert is_newer_version("1.10.0", "1.9.9")
+    assert is_newer_version("2.0.0", "1.99.99")
+    assert not is_newer_version("1.2.0", "1.2.0")
+    assert not is_newer_version("1.1.9", "1.2.0")
+
+
+def _fake_missing_pid() -> int:
+    # A PID far outside the usual range; it is not this test process.
+    return 2_000_000_000
+
+
+def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Path):
+    root = tmp_path / "CloudAgent"
+    (root / "app").mkdir(parents=True)
+    (root / "sandbox" / "python").mkdir(parents=True)
+    (root / "app" / "main.py").write_text("old app", encoding="utf-8")
+    (root / "config.json").write_text('{"user":"keep"}', encoding="utf-8")
+    (root / "sandbox" / "sbx_config.json").write_text('{"hosting_key":"keep"}', encoding="utf-8")
+    (root / "cloud_agent_stats.json").write_text('{"accepted":7}', encoding="utf-8")
+    (root / "sandbox" / "python" / "python.exe").write_bytes(b"local runtime")
+
+    archive = tmp_path / "update.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("CloudAgent_Portable/app/main.py", "new app")
+        bundle.writestr("CloudAgent_Portable/config.json", '{"malicious":"replace"}')
+        bundle.writestr("CloudAgent_Portable/sandbox/sbx_config.json", '{"replace":true}')
+        bundle.writestr("CloudAgent_Portable/cloud_agent_stats.json", '{"accepted":0}')
+        bundle.writestr("CloudAgent_Portable/sandbox/python/python.exe", b"new runtime")
+        bundle.writestr("CloudAgent_Portable/CloudAgent.exe", b"fake test executable")
+
+    import hashlib
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    backup = apply_update(
+        archive_path=archive,
+        target_root=root,
+        expected_sha256=digest,
+        version="1.3.0",
+        parent_pid=_fake_missing_pid(),
+        restart_mode="exe",
+        restart=False,
+    )
+    assert (root / "app" / "main.py").read_text(encoding="utf-8") == "new app"
+    assert (root / "config.json").read_text(encoding="utf-8") == '{"user":"keep"}'
+    assert (root / "sandbox" / "sbx_config.json").read_text(encoding="utf-8") == '{"hosting_key":"keep"}'
+    assert (root / "cloud_agent_stats.json").read_text(encoding="utf-8") == '{"accepted":7}'
+    assert (root / "sandbox" / "python" / "python.exe").read_bytes() == b"local runtime"
+    assert (backup / "app" / "main.py").read_text(encoding="utf-8") == "old app"
+    receipt = json.loads((root / "updates" / "installed_version.json").read_text(encoding="utf-8"))
+    assert receipt["version"] == "1.3.0"
+
+
+def test_installer_rejects_path_traversal_without_modifying_target(tmp_path: Path):
+    root = tmp_path / "CloudAgent"
+    root.mkdir()
+    marker = root / "existing.txt"
+    marker.write_text("untouched", encoding="utf-8")
+    archive = tmp_path / "bad.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("../outside.txt", "escape")
+    import hashlib
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    with pytest.raises(InstallerError, match="путь"):
+        apply_update(
+            archive_path=archive,
+            target_root=root,
+            expected_sha256=digest,
+            version="1.3.0",
+            parent_pid=_fake_missing_pid(),
+            restart_mode="exe",
+            restart=False,
+        )
+    assert marker.read_text(encoding="utf-8") == "untouched"
+    assert not (tmp_path / "outside.txt").exists()
+
+
+def test_installer_rejects_windows_reserved_device_paths(tmp_path: Path):
+    root = tmp_path / "CloudAgent"
+    root.mkdir()
+    archive = tmp_path / "bad-device.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("CloudAgent_Portable/CON.txt", "not allowed")
+    import hashlib
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    with pytest.raises(InstallerError, match="Зарезервированное"):
+        apply_update(
+            archive_path=archive,
+            target_root=root,
+            expected_sha256=digest,
+            version="1.3.0",
+            parent_pid=_fake_missing_pid(),
+            restart_mode="exe",
+            restart=False,
+        )
+
+
+def test_installer_rejects_archive_hash_mismatch(tmp_path: Path):
+    root = tmp_path / "CloudAgent"
+    root.mkdir()
+    archive = tmp_path / "update.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("app/main.py", "code")
+    with pytest.raises(InstallerError, match="SHA-256"):
+        apply_update(
+            archive_path=archive,
+            target_root=root,
+            expected_sha256="0" * 64,
+            version="1.3.0",
+            parent_pid=_fake_missing_pid(),
+            restart_mode="python",
+            restart=False,
+        )
