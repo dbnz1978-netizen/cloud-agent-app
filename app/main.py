@@ -35,6 +35,7 @@ from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
 from app.ui.streams import StreamsPage
 from app.updater.client import UpdateClient, UpdateError
+from app.updater.instructions import get_instruction_cache_status, sync_instruction_cache
 from app.updater.models import UpdateCheckResult, UpdateManifest
 from app.updater.version import get_current_version
 from app.updater import settings as updater_settings
@@ -293,7 +294,7 @@ class SettingsDialog(QDialog):
         connection_layout.setSpacing(14)
         connection_intro = QLabel(
             "Укажи ключ хостинга и GitHub-репозиторий. При проверке подключения Cloud Agent "
-            "сверит комплект инструкций и безопасно добавит недостающие файлы."
+            "проверит доступ к выбранной очереди заданий. Инструкции загружаются отдельно через токен обновлений."
         )
         connection_intro.setWordWrap(True)
         connection_intro.setObjectName("PageSubtitle")
@@ -806,6 +807,22 @@ class UpdateCheckThread(QThread):
                 client.close()
 
 
+class InstructionsSyncThread(QThread):
+    synced = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, token: str, cache_root: Path, parent=None):
+        super().__init__(parent)
+        self.token = token
+        self.cache_root = Path(cache_root)
+
+    def run(self) -> None:
+        try:
+            self.synced.emit(sync_instruction_cache(self.token, self.cache_root))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class UpdateTokenCheckThread(QThread):
     checked = Signal(str)
     failed = Signal(str)
@@ -883,7 +900,7 @@ class MainWindow(QMainWindow):
         ("Обзор", "overview"),
         ("GitHub", "github"),
         ("Потоки", "streams"),
-        ("Синхронизация", "sync"),
+        ("Инструкции", "instructions"),
         ("Голос", "voice"),
         ("Журналы", "logs"),
         ("Обновление", "update"),
@@ -912,6 +929,8 @@ class MainWindow(QMainWindow):
         self._update_download_thread: UpdateDownloadThread | None = None
         self._update_token_check_thread: UpdateTokenCheckThread | None = None
         self._latest_update_result: UpdateCheckResult | None = None
+        self._instructions_sync_busy = False
+        self._instructions_sync_thread: InstructionsSyncThread | None = None
         self._update_check_busy = False
         self._update_download_busy = False
         self._restart_poll_timer: QTimer | None = None
@@ -1041,7 +1060,7 @@ class MainWindow(QMainWindow):
         self._build_overview_page()
         self._build_github_page()
         self._build_streams_page()
-        self._build_sync_page()
+        self._build_instructions_page()
         self._build_voice_page()
         self._build_logs_page()
         self._build_update_page()
@@ -1062,13 +1081,11 @@ class MainWindow(QMainWindow):
         self.restart_action.setVisible(False)
         settings_action = QAction("Настройки подключений", menu)
         settings_action.triggered.connect(self.open_settings)
-        self.sync_tray_action = QAction("Синхронизировать промпты и инструкции", menu)
-        self.sync_tray_action.triggered.connect(self.sync_repository_package)
         log_action = QAction("Открыть журнал", menu)
         log_action.triggered.connect(self.open_log)
         exit_action = QAction("Полностью завершить", menu)
         exit_action.triggered.connect(self.exit_application)
-        for action in (show_action, self.pause_action, self.restart_action, settings_action, self.sync_tray_action, log_action):
+        for action in (show_action, self.pause_action, self.restart_action, settings_action, log_action):
             menu.addAction(action)
         menu.addSeparator()
         menu.addAction(exit_action)
@@ -1085,7 +1102,12 @@ class MainWindow(QMainWindow):
         self.update_auto_timer.setInterval(updater_settings.UPDATE_CHECK_INTERVAL_MS)
         self.update_auto_timer.timeout.connect(lambda: self.check_for_updates(silent=True))
         self.update_auto_timer.start()
+        self.instructions_auto_timer = QTimer(self)
+        self.instructions_auto_timer.setInterval(updater_settings.UPDATE_CHECK_INTERVAL_MS)
+        self.instructions_auto_timer.timeout.connect(lambda: self.sync_instructions(silent=True))
+        self.instructions_auto_timer.start()
         QTimer.singleShot(3500, lambda: self.check_for_updates(silent=True))
+        QTimer.singleShot(4300, lambda: self.sync_instructions(silent=True))
 
     @staticmethod
     def _make_label(text: str, object_name: str) -> QLabel:
@@ -1170,10 +1192,10 @@ class MainWindow(QMainWindow):
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         self.github_card = self._card("GitHub", "Подключение", f"{cloud_cfg.get('repository') or APP_REPOSITORY}", "◈")
         self.sandbox_card = self._card("Локальное окружение", "Песочница", "Python · Selenium · Chrome", "▣")
-        self.sync_card = self._card("Комплект инструкций", "Готов к проверке", "Локальные промпты и шаблоны", "↻")
+        self.instructions_card = self._card("Центральные инструкции", "Ожидание загрузки", "cloud-agent-app · SHA-256", "▤")
         poll_seconds = normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15))
         self.queue_card = self._card("Очередь заданий", "Ожидание", f"Получение заданий каждые {poll_seconds} секунд", "≡")
-        for card in (self.github_card, self.sandbox_card, self.sync_card, self.queue_card):
+        for card in (self.github_card, self.sandbox_card, self.instructions_card, self.queue_card):
             cards.addWidget(card, 1)
         layout.addLayout(cards)
 
@@ -1196,17 +1218,17 @@ class MainWindow(QMainWindow):
         self.settings_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "github.svg"))))
         self.settings_button.setIconSize(QSize(28, 28))
         self.settings_button.clicked.connect(lambda: self._navigate(1))
-        self.sync_button = QPushButton("Синхронизировать комплект")
-        self.sync_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "sync.svg"))))
-        self.sync_button.setIconSize(QSize(28, 28))
-        self.sync_button.setProperty("primary", True)
-        self.sync_button.clicked.connect(self.sync_repository_package)
+        self.instructions_button = QPushButton("Инструкции ChatGPT")
+        self.instructions_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "instructions.svg"))))
+        self.instructions_button.setIconSize(QSize(28, 28))
+        self.instructions_button.setProperty("primary", True)
+        self.instructions_button.clicked.connect(lambda: self._navigate(3))
         self.log_button = QPushButton("Открыть журнал")
         self.log_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "logs.svg"))))
         self.log_button.setIconSize(QSize(28, 28))
         self.log_button.clicked.connect(self.open_log)
         actions.addWidget(self.settings_button)
-        actions.addWidget(self.sync_button)
+        actions.addWidget(self.instructions_button)
         actions.addWidget(self.log_button)
         actions.addStretch(1)
         layout.addLayout(actions)
@@ -1681,7 +1703,7 @@ class MainWindow(QMainWindow):
             "Состояние подключений и локальной среды выполнения",
             "Параметры основного репозитория и безопасного подключения",
             "Отдельные сайты, репозитории, токены и параллельные задания",
-            "Промпты, инструкции, контроль версий и конфликты",
+            "Центральные инструкции, версия, контроль SHA-256 и локальный кэш",
             "Голосовые события, громкость и скорость произношения",
             "Журналы работы и диагностика",
             "Проверка версий и установка обновлений по твоей команде",
@@ -2124,7 +2146,7 @@ class MainWindow(QMainWindow):
             self.update_token_status.setText(
                 "Токен сохранён в зашифрованном виде с помощью Windows DPAPI. Для замены вставь новый токен."
                 if configured else
-                "Токен ещё не добавлен. После сохранения приложение будет использовать его только для чтения обновлений."
+                "Токен ещё не добавлен. Он нужен для обновлений приложения и автоматической загрузки центральных инструкций (Contents: Read-only)."
             )
         if hasattr(self, "update_token_remove_button"):
             self.update_token_remove_button.setEnabled(configured)
@@ -2200,7 +2222,7 @@ class MainWindow(QMainWindow):
             return
         self.update_token_input.clear()
         self.update_install_button.setEnabled(False)
-        self.update_status_label.setText("Токен удалён. Автоматическая проверка обновлений отключена до повторной настройки.")
+        self.update_status_label.setText("Токен удалён. Автоматическая проверка обновлений и загрузка новых инструкций отключены; последняя локальная копия инструкций сохранена.")
         self.update_latest_label.setText("Последняя доступная версия: пока не проверена")
         self.update_notes_label.setText("Добавь read-only токен, чтобы включить проверку обновлений.")
         self._latest_update_result = None
@@ -2278,7 +2300,7 @@ class MainWindow(QMainWindow):
         if not token:
             QMessageBox.information(self, "Токен не настроен", "Сначала добавь токен доступа к обновлениям.")
             return
-        if self._sync_busy or self._github_busy or self._agent_job_busy:
+        if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy:
             QMessageBox.information(
                 self, "Cloud Agent занят",
                 "Дождись завершения текущего задания, проверки GitHub или синхронизации. Затем повтори установку.",
@@ -2525,10 +2547,10 @@ class MainWindow(QMainWindow):
     def exit_application(self) -> None:
         if self._allow_real_close:
             return
-        if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy:
+        if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy:
             QMessageBox.information(
                 self, "Операция ещё выполняется",
-                "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки или синхронизации, чтобы не прервать публикацию изменений.",
+                "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки GitHub, обновления или инструкций.",
             )
             return
         self._allow_real_close = True
