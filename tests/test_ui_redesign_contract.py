@@ -265,7 +265,9 @@ def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
     assert "super().setFixedHeight(max(22, int(height) + 15))" in progress
     assert "self.progress_bar.hide()" in progress
     hide_method = progress.split("def hide(self)", 1)[1].split("def setVisible", 1)[0]
-    assert "super().hide()" in hide_method
+    assert "self._set_active_visibility(False)" in hide_method
+    assert "QWidget.setVisible(self, self._active)" in progress
+    assert "self._set_active_visibility(False)" in progress.split("def __init__", 1)[1].split("def setRange", 1)[0]
     assert "from app.ui.progress import ProgressIndicator" in main
     assert "QProgressBar()" not in main
     assert main.count("ProgressIndicator()") >= 6
