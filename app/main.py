@@ -2363,6 +2363,8 @@ class MainWindow(QMainWindow):
         summary = f"{phase}: {detail}" if detail else str(phase)
         self.activity_label.setText(summary)
         self.overview_activity.setText(summary)
+        if self._agent_job_busy:
+            self._agent_job_message = summary
         self.operation_label.setText(summary)
         self._refresh_global_operation()
 
