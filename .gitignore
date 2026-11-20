@@ -45,3 +45,7 @@ jobs/
 *.key
 *.token
 secrets/
+
+# Offline update signing key (never commit)
+update_signing_private.pem
+update_signing_public.txt
