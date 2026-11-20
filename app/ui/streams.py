@@ -176,7 +176,7 @@ class StreamsPage(QWidget):
         self.list_widget.currentRowChanged.connect(self._update_actions)
         root.addWidget(self.list_widget, 1)
         actions = QHBoxLayout()
-        self.copy_button = QPushButton("Копировать параметры для ChatGPT")
+        self.copy_button = QPushButton("Копировать параметры + инструкции для ChatGPT")
         self.copy_button.clicked.connect(self._copy_selected)
         self.add_button = QPushButton("Добавить поток")
         self.add_button.setProperty("primary", True)
@@ -250,7 +250,7 @@ class StreamsPage(QWidget):
         payload = build_stream_chat_context(stream, main_repository, main_branch)
         QApplication.clipboard().setText(payload)
         self.status.setText(
-            f"Параметры потока «{stream.get('name') or stream.get('id')}» скопированы. "
+            f"Параметры потока «{stream.get('name') or stream.get('id')}» и адрес единого источника инструкций скопированы. "
             "Вставь их в соответствующий диалог ChatGPT."
         )
 

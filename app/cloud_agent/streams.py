@@ -186,6 +186,13 @@ def build_stream_chat_context(stream: dict, primary_repository: str, primary_bra
     if not branch:
         branch = primary_branch if repository == primary_repository else "(default branch репозитория; уточни перед отправкой задания)"
     lines = [
+        "Единый источник инструкций ChatGPT (приватный репозиторий, не очередь заданий):",
+        "Репозиторий: dbnz1978-netizen/cloud-agent-app",
+        "Ветка: main",
+        "Каталог: bootstrap/package/CHATGPT_INSTRUCTIONS/",
+        "Сначала прочитай manifest.json и START_HERE.md, проверь версию и SHA-256, затем прочитай актуальные документы из этого каталога через подключённый GitHub-коннектор.",
+        "Не используй копии инструкций из репозитория очереди. Не запрашивай у пользователя токен и не помещай секреты в задание.",
+        "",
         "Для этого диалога ChatGPT используй следующий рабочий поток Cloud Agent:",
         f"Название: {name}",
         f"stream_id: {stream_id}",

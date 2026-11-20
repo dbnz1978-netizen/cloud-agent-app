@@ -1352,46 +1352,6 @@ class MainWindow(QMainWindow):
         self.status_label.setText("Настройки потоков сохранены. Перезапускаю обработчик очередей…")
         self.overview_activity.setText(self.status_label.text())
 
-    def _build_sync_page(self) -> None:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        card = QFrame()
-        card.setObjectName("Card")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(22, 20, 22, 20)
-        card_layout.setSpacing(12)
-        card_layout.addWidget(self._make_label("Локальный комплект", "CardTitle"))
-        package_path = QLabel(str(APP_ROOT / "bootstrap" / "package"))
-        package_path.setWordWrap(True)
-        package_path.setObjectName("StatusValue")
-        card_layout.addWidget(package_path)
-        text = QLabel(
-            "Локальный комплект является источником истины: его новые и изменённые файлы автоматически публикуются в GitHub. "
-            "Заменяемые версии GitHub предварительно сохраняются локально; изменения только на GitHub и удаления требуют отдельного решения."
-        )
-        text.setWordWrap(True)
-        text.setObjectName("PageSubtitle")
-        card_layout.addWidget(text)
-        self.sync_page_button = QPushButton("Проверить и синхронизировать")
-        self.sync_page_button.setProperty("primary", True)
-        self.sync_page_button.clicked.connect(self.sync_repository_package)
-        card_layout.addWidget(self.sync_page_button, 0, Qt.AlignmentFlag.AlignLeft)
-        self.sync_status_label = QLabel("Ожидание проверки.")
-        self.sync_status_label.setObjectName("PageSubtitle")
-        self.sync_status_label.setWordWrap(True)
-        card_layout.addWidget(self.sync_status_label)
-        self.sync_progress = QProgressBar()
-        self.sync_progress.setRange(0, 0)
-        self.sync_progress.setTextVisible(False)
-        self.sync_progress.setFixedHeight(7)
-        self.sync_progress.hide()
-        card_layout.addWidget(self.sync_progress)
-        layout.addWidget(card)
-        layout.addStretch(1)
-        self.pages.addWidget(page)
-
-
     def _build_instructions_page(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -1689,9 +1649,10 @@ class MainWindow(QMainWindow):
         card_layout.addLayout(buttons)
 
         note = QLabel(
-            "Обновления читаются из отдельного приватного репозитория cloud-agent-app. "
-            "Для проверки используется отдельный токен только для чтения; токен очереди заданий не используется. "
-            "Перед установкой сверяются размер и SHA-256 скачанных файлов. Настройки, ключи, задания и локальный runtime сохраняются."
+            "Приложение и центральные инструкции читаются из приватного cloud-agent-app по отдельному read-only токену. "
+            "Этот токен не связан с токенами рабочих потоков. При запуске и затем каждые 6 часов инструкции загружаются в локальный кэш; "
+            "каждый документ проверяется по размеру и SHA-256. При временной ошибке последняя проверенная копия сохраняется. "
+            "Перед установкой приложения сверяются размер и SHA-256 пакета; настройки, ключи и локальный runtime сохраняются."
         )
         note.setWordWrap(True)
         note.setObjectName("PageSubtitle")
@@ -1708,7 +1669,8 @@ class MainWindow(QMainWindow):
 
         access_note = QLabel(
             "Создай Fine-grained GitHub Token только для cloud-agent-app с разрешением Contents: Read-only. "
-            "Он нужен для чтения манифеста и загрузки файлов обновления. Токен очереди заданий здесь не используется."
+            "Этот один отдельный токен нужен для обновления приложения и загрузки централизованных инструкций. "
+            "Токены очередей заданий для этого не используются. На каждом компьютере токен сохраняется локально и зашифрованно."
         )
         access_note.setObjectName("PageSubtitle")
         access_note.setWordWrap(True)
@@ -2382,7 +2344,7 @@ class MainWindow(QMainWindow):
         self.update_install_button.setEnabled(False)
         self.update_status_label.setText("Токен удалён. Автоматическая проверка обновлений и загрузка новых инструкций отключены; последняя локальная копия инструкций сохранена.")
         self.update_latest_label.setText("Последняя доступная версия: пока не проверена")
-        self.update_notes_label.setText("Добавь read-only токен, чтобы включить проверку обновлений.")
+        self.update_notes_label.setText("Добавь отдельный read-only токен, чтобы включить обновления приложения и центральных инструкций.")
         self._latest_update_result = None
         self._refresh_update_token_state()
 

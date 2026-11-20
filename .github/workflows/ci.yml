@@ -9,6 +9,7 @@ on:
       - 'project.json'
       - 'app/**'
       - 'app/updater/**'
+      - 'bootstrap/package/CHATGPT_INSTRUCTIONS/**'
       - 'updater/**'
       - 'scripts/**'
       - 'CloudAgentUpdater.spec'
