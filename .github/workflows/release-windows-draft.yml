@@ -59,6 +59,7 @@ jobs:
           $helper = Join-Path $portable 'updates/CloudAgentUpdater.exe'
           if (!(Test-Path (Join-Path $portable 'CloudAgent.exe'))) { throw 'CloudAgent.exe is missing' }
           if (!(Test-Path (Join-Path $portable '_internal'))) { throw '_internal folder is missing' }
+          if (!(Test-Path (Join-Path $portable '_internal/app/sandbox/shared_service.py'))) { throw 'Bundled app/sandbox/shared_service.py is missing' }
           if (!(Test-Path $helper)) { throw 'CloudAgentUpdater.exe is missing' }
           if (!(Test-Path (Join-Path $portable 'VERSION'))) { throw 'VERSION file is missing from portable app' }
           $forbidden = @('config.json', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json')
