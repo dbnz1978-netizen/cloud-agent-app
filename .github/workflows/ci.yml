@@ -23,8 +23,12 @@ on:
       - 'tests/**'
       - 'requirements*.txt'
       - 'CloudAgent.spec'
+      - 'CloudAgentUpdater.spec'
       - 'build.bat'
       - 'run.py'
+      - 'scripts/**'
+      - 'updater/**'
+
 
 permissions:
   contents: read
