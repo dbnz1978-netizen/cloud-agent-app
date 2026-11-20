@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.updater import installer
+from app.updater.cli import main as updater_cli_main
 
 from app.updater.installer import InstallerError, apply_update
 from app.updater.manifest import (
@@ -305,3 +306,9 @@ def test_installer_restarts_previous_version_when_update_archive_is_rejected(tmp
     assert started[0][1] == "python"
     assert (root / "app" / "main.py").read_text(encoding="utf-8") == "old version"
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_updater_cli_self_test_is_side_effect_free(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert updater_cli_main(["--self-test"]) == 0
+    assert list(tmp_path.iterdir()) == []
