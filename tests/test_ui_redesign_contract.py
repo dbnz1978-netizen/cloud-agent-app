@@ -148,7 +148,9 @@ def test_long_running_local_jobs_publish_phases_and_show_global_spinner():
     assert "self._agent_job_busy = True" in main_source
     assert "self._agent_job_busy = False" in main_source
     assert "self._agent_job_busy or" in main_source or "or self._agent_job_busy" in main_source
-    assert "self.operation_banner.setVisible(busy)" in main_source
+    assert 'self.operation_label = QLabel("Ожидание")' in main_source
+    assert "self.operation_progress.setVisible(busy)" in main_source
+    assert "self.operation_banner.setVisible(busy)" not in main_source
 
 
 def test_poll_interval_range_is_visible_and_persisted():
