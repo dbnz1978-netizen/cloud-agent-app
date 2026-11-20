@@ -308,6 +308,8 @@ def test_progress_indicator_hide_collapses_the_complete_widget():
 
     app = QApplication.instance() or QApplication([])
     indicator = ProgressIndicator()
+    app.processEvents()
+    assert indicator.isHidden()
     indicator.show()
     app.processEvents()
     assert not indicator.isHidden()
