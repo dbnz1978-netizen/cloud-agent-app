@@ -242,3 +242,45 @@ def test_poll_slider_mapping_is_monotonic_and_reaches_both_limits():
     assert all(5 <= value <= 3600 for value in values)
     assert format_poll_seconds(60) == "1 минута"
     assert format_poll_seconds(300) == "5 минут"
+
+def test_stream_list_and_progress_value_use_both_theme_palettes():
+    for name in ("light", "dark"):
+        qss = stylesheet(name)
+        assert "QListWidget#StreamList" in qss
+        assert "QListWidget#StreamList::item:selected" in qss
+        assert "QLabel#ProgressValue" in qss
+        assert "QWidget#ProgressIndicator" in qss
+    assert "background: {p['input']}" in (Path(__file__).resolve().parents[1] / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+
+
+def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
+    root = Path(__file__).resolve().parents[1]
+    progress = (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert "class ProgressIndicator(QWidget):" in progress
+    assert "self.value_label = QLabel(self)" in progress
+    assert "self.progress_bar.setTextVisible(False)" in progress
+    assert "super().setFixedHeight(max(22, int(height) + 15))" in progress
+    assert "self.progress_bar.hide()" in progress
+    assert "from app.ui.progress import ProgressIndicator" in main
+    assert "QProgressBar()" not in main
+    assert main.count("ProgressIndicator()") >= 6
+
+
+def test_saved_updater_token_is_masked_locked_and_requires_confirmed_removal():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert 'self.update_token_input.setText("••••••••••••")' in source
+    assert "self.update_token_input.setEnabled(False)" in source
+    assert "self.update_token_save_button.setEnabled(not configured)" in source
+    assert 'self.update_token_input.text().strip() if self.update_token_input.isEnabled() else ""' in source
+    remove_method = source.split("def _remove_update_access_token", 1)[1].split("def check_for_updates", 1)[0]
+    assert "QMessageBox.question(" in remove_method
+    assert 'self.update_token_input.clear()' in remove_method
+
+
+def test_stream_selector_has_a_theme_specific_object_name():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    assert 'self.list_widget.setObjectName("StreamList")' in source
+    assert "self.list_widget.setWordWrap(True)" in source
