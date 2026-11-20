@@ -40,9 +40,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
           cache: pip
@@ -99,7 +99,7 @@ jobs:
           "$hash  CloudAgent_Windows_x64_CI.zip" | Set-Content -LiteralPath $checksums -Encoding ascii
           Get-Item -LiteralPath $archive | Select-Object Name, Length
       - name: Upload portable test build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: CloudAgent-Windows-x64-${{ github.sha }}
           path: |
