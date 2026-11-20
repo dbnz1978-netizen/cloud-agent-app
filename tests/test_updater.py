@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import runpy
 import stat
 import zipfile
 from pathlib import Path
@@ -10,6 +11,8 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from app.updater import installer
 
 from app.updater.installer import InstallerError, apply_update
 from app.updater.manifest import (
@@ -199,3 +202,61 @@ def test_installer_rejects_archive_hash_mismatch(tmp_path: Path):
             restart_mode="python",
             restart=False,
         )
+
+
+def test_inject_release_settings_embeds_only_readonly_token_and_public_key(tmp_path: Path, monkeypatch):
+    private_key = Ed25519PrivateKey.generate()
+    private_pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+    public_bytes = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    public_b64 = base64.b64encode(public_bytes).decode("ascii")
+    token = "github_pat_READONLY_TEST_TOKEN_VALUE"
+
+    (tmp_path / "app" / "updater").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLOUD_AGENT_UPDATE_READONLY_TOKEN", token)
+    monkeypatch.setenv("CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64", public_b64)
+    monkeypatch.setenv("CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM", private_pem)
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "inject_update_settings.py"
+    namespace = runpy.run_path(str(script), run_name="updater_secret_injection_test")
+    assert namespace["main"]() == 0
+
+    embedded = (tmp_path / "app" / "updater" / "embedded.py").read_text(encoding="utf-8")
+    assert token in embedded
+    assert public_b64 in embedded
+    assert private_pem not in embedded
+
+
+def test_python_runtime_requirements_use_existing_venv_interpreter(tmp_path: Path, monkeypatch):
+    python_exe = tmp_path / ".venv" / "Scripts" / "python.exe"
+    python_exe.parent.mkdir(parents=True)
+    python_exe.write_bytes(b"test interpreter marker")
+    requirements = tmp_path / "requirements-runtime.txt"
+    requirements.write_text("cryptography>=44,<47\n", encoding="utf-8")
+
+    calls = []
+    class Completed:
+        returncode = 0
+        stdout = "installed"
+        stderr = ""
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return Completed()
+
+    monkeypatch.setattr(installer.subprocess, "run", fake_run)
+    installer._install_python_runtime_requirements(tmp_path, str(python_exe))
+
+    assert calls
+    command, kwargs = calls[0]
+    assert command[:4] == [str(python_exe), "-m", "pip", "install"]
+    assert command[-2:] == ["-r", str(requirements)]
+    assert kwargs["cwd"] == str(tmp_path)
+    assert kwargs["timeout"] == 900
