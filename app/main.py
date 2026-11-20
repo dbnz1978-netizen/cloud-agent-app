@@ -794,13 +794,12 @@ class UpdateCheckThread(QThread):
 
 
 class UpdateDownloadThread(QThread):
-    downloaded = Signal(object)
-    failed = Signal(str)
-
     def __init__(self, manifest: UpdateManifest, package_kind: str, parent=None):
         super().__init__(parent)
         self.manifest = manifest
         self.package_kind = package_kind
+        self.payload: dict | None = None
+        self.error_message = ""
 
     def run(self) -> None:
         client = None
@@ -817,14 +816,14 @@ class UpdateDownloadThread(QThread):
                 helper_asset.asset_id, helper_asset.filename,
                 helper_asset.size_bytes, helper_asset.sha256, download_dir,
             )
-            self.downloaded.emit({
+            self.payload = {
                 "manifest": self.manifest,
                 "package_asset": package_asset,
                 "package_path": package_path,
                 "helper_path": helper_path,
-            })
+            }
         except Exception as exc:
-            self.failed.emit(str(exc))
+            self.error_message = str(exc)
         finally:
             if client is not None:
                 client.close()
@@ -2033,9 +2032,7 @@ class MainWindow(QMainWindow):
         self.update_progress.show()
         self.update_status_label.setText("Загружаю пакет приложения и отдельный обновлятор…")
         worker = UpdateDownloadThread(result.manifest, package_kind, self)
-        worker.downloaded.connect(self._on_update_downloaded)
-        worker.failed.connect(self._on_update_download_failed)
-        worker.finished.connect(self._on_update_download_finished)
+        worker.finished.connect(self._on_update_download_thread_finished)
         self._update_download_thread = worker
         worker.start()
 
@@ -2090,14 +2087,21 @@ class MainWindow(QMainWindow):
         self.update_progress.hide()
         QMessageBox.critical(self, "Не удалось подготовить обновление", message)
 
-    def _on_update_download_finished(self) -> None:
+    def _on_update_download_thread_finished(self) -> None:
+        worker = self._update_download_thread
         self._update_download_busy = False
         self.update_progress.hide()
         self.update_check_button.setEnabled(True)
-        self.update_install_button.setEnabled(
-            bool(self._latest_update_result and self._latest_update_result.update_available)
-        )
         self._update_download_thread = None
+        if worker is None:
+            return
+        if worker.error_message:
+            self._on_update_download_failed(worker.error_message)
+            return
+        if not worker.payload:
+            self._on_update_download_failed("Обновлятор не получил загруженные файлы.")
+            return
+        self._on_update_downloaded(worker.payload)
 
     def open_log(self) -> None:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -2187,7 +2191,7 @@ class MainWindow(QMainWindow):
     def exit_application(self) -> None:
         if self._allow_real_close:
             return
-        if self._sync_busy or self._github_busy:
+        if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy:
             QMessageBox.information(
                 self, "Операция ещё выполняется",
                 "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки или синхронизации, чтобы не прервать публикацию изменений.",
