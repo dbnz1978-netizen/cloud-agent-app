@@ -267,6 +267,47 @@ def _safe_destination(root: Path, relative: str) -> Path:
     return destination
 
 
+def _restore_installed_files(installed: list[tuple[Path, Path | None]]) -> None:
+    for destination, previous in reversed(installed):
+        try:
+            if previous is not None and previous.exists():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(previous, destination)
+            else:
+                destination.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _restore_install_receipt(
+    receipt_path: Path,
+    receipt_existed: bool,
+    receipt_backup: Path | None,
+) -> None:
+    try:
+        if receipt_existed and receipt_backup is not None and receipt_backup.is_file():
+            shutil.copy2(receipt_backup, receipt_path)
+        elif not receipt_existed:
+            receipt_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _restart_previous_version(
+    target_root: Path,
+    restart_mode: str,
+    python_executable: str | None,
+) -> str:
+    try:
+        process = _restart(target_root, restart_mode, python_executable)
+        time.sleep(4.0)
+        if process.poll() is not None:
+            raise InstallerError("Предыдущая версия тоже завершилась сразу после запуска.")
+        return "Предыдущая версия восстановлена и запущена."
+    except Exception as exc:
+        return f"Файлы предыдущей версии восстановлены, но автоматический запуск не удался: {exc}"
+
+
 def apply_update(
     archive_path: Path,
     target_root: Path,
@@ -291,19 +332,32 @@ def apply_update(
     _wait_for_parent(int(parent_pid))
     status("Проверяю архив и готовлю резервную копию…")
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup_root = target_root / "updates" / "backups" / f"{version}-{stamp}"
     updates_root = target_root / "updates"
+    if updates_root.is_symlink():
+        raise InstallerError("Папка updates не может быть символической ссылкой.")
     updates_root.mkdir(parents=True, exist_ok=True)
+    try:
+        updates_root.resolve().relative_to(target_root)
+    except ValueError as exc:
+        raise InstallerError("Папка updates выходит за пределы Cloud Agent.") from exc
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    backup_root = updates_root / "backups" / f"{version}-{stamp}"
     stage_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=updates_root))
     installed: list[tuple[Path, Path | None]] = []
+    receipt_path = updates_root / "installed_version.json"
+    if receipt_path.is_symlink():
+        shutil.rmtree(stage_root, ignore_errors=True)
+        raise InstallerError("Файл installed_version.json не может быть символической ссылкой.")
+    receipt_existed = receipt_path.is_file()
+    receipt_backup: Path | None = None
+
     try:
         staged_files = _stage_archive(archive_path, stage_root)
-
         backup_manifest: list[dict[str, object]] = []
+
         for relative, staged in staged_files:
             destination = _safe_destination(target_root, relative)
-            # Destination parents are checked for symlinks and constrained to target_root.
             previous: Path | None = None
             if destination.exists():
                 if destination.is_dir():
@@ -314,6 +368,7 @@ def apply_update(
                 backup_manifest.append({"path": relative, "previous": True})
             else:
                 backup_manifest.append({"path": relative, "previous": False})
+
             os.replace(staged, destination)
             installed.append((destination, previous))
 
@@ -322,23 +377,32 @@ def apply_update(
             json.dumps({"version": version, "files": backup_manifest}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        receipt = target_root / "updates" / "installed_version.json"
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write_text(json.dumps({
-            "version": version, "installed_at": datetime.now(timezone.utc).isoformat(),
-            "archive_sha256": digest, "backup": str(backup_root),
+
+        if receipt_existed:
+            receipt_backup = backup_root / "_previous_installed_version.json"
+            shutil.copy2(receipt_path, receipt_backup)
+
+        receipt_tmp = updates_root / f".installed_version-{stamp}.tmp"
+        receipt_tmp.write_text(json.dumps({
+            "version": version,
+            "installed_at": datetime.now(timezone.utc).isoformat(),
+            "archive_sha256": digest,
+            "backup": str(backup_root),
         }, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        for destination, previous in reversed(installed):
-            try:
-                if previous is not None and previous.exists():
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(previous, destination)
-                else:
-                    destination.unlink(missing_ok=True)
-            except OSError:
-                pass
-        raise
+        os.replace(receipt_tmp, receipt_path)
+
+    except Exception as exc:
+        _restore_installed_files(installed)
+        _restore_install_receipt(receipt_path, receipt_existed, receipt_backup)
+        status("Обновление отменено. Возвращаю прежнюю версию…")
+        shutil.rmtree(stage_root, ignore_errors=True)
+        restart_note = (
+            _restart_previous_version(target_root, restart_mode, python_executable)
+            if restart else "Перезапуск отключён тестовым режимом."
+        )
+        raise InstallerError(
+            f"Не удалось установить обновление: {exc}. {restart_note}"
+        ) from exc
     finally:
         shutil.rmtree(stage_root, ignore_errors=True)
 
@@ -347,6 +411,7 @@ def apply_update(
             if restart_mode == "python":
                 status("Обновляю зависимости Python для новой версии…")
                 _install_python_runtime_requirements(target_root, python_executable)
+
             status("Обновление установлено. Запускаю Cloud Agent…")
             process = _restart(target_root, restart_mode, python_executable)
             time.sleep(5.0)
@@ -354,20 +419,11 @@ def apply_update(
                 raise InstallerError("Обновлённый процесс Cloud Agent завершился сразу после запуска.")
         except Exception as exc:
             status("Новая версия не запустилась. Восстанавливаю предыдущие файлы…")
-            for destination, previous in reversed(installed):
-                try:
-                    if previous is not None and previous.exists():
-                        shutil.copy2(previous, destination)
-                    else:
-                        destination.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            # Remove the receipt for the failed update. Keep the backup directory
-            # for diagnosis and manual recovery.
-            try:
-                (target_root / "updates" / "installed_version.json").unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise InstallerError(f"Не удалось запустить новую версию; файлы приложения восстановлены: {exc}") from exc
+            _restore_installed_files(installed)
+            _restore_install_receipt(receipt_path, receipt_existed, receipt_backup)
+            restart_note = _restart_previous_version(target_root, restart_mode, python_executable)
+            raise InstallerError(
+                f"Новая версия не запустилась; файлы приложения восстановлены. {restart_note} Причина: {exc}"
+            ) from exc
 
     return backup_root
