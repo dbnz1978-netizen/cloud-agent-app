@@ -1392,6 +1392,68 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(page)
 
 
+    def _build_instructions_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+
+        card = QFrame()
+        card.setObjectName("Card")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(24, 22, 24, 22)
+        card_layout.setSpacing(12)
+        card_layout.addWidget(self._make_label("Единый источник инструкций ChatGPT", "CardTitle"))
+
+        self.instructions_source_label = QLabel(
+            "dbnz1978-netizen/cloud-agent-app · main · "
+            "bootstrap/package/CHATGPT_INSTRUCTIONS/"
+        )
+        self.instructions_source_label.setObjectName("StatusValue")
+        self.instructions_source_label.setWordWrap(True)
+        card_layout.addWidget(self.instructions_source_label)
+
+        explanation = QLabel(
+            "Это единственный источник истины. Приложение использует отдельный read-only токен обновлений, "
+            "скачивает манифест и документы при запуске и затем каждые 6 часов. Каждый файл проверяется по размеру и SHA-256. "
+            "Кэш хранится рядом с программой и сохраняется при временных ошибках сети."
+        )
+        explanation.setObjectName("PageSubtitle")
+        explanation.setWordWrap(True)
+        card_layout.addWidget(explanation)
+
+        self.instructions_version_label = QLabel("Версия инструкций: ещё не загружена")
+        self.instructions_version_label.setObjectName("StatusValue")
+        self.instructions_version_label.setWordWrap(True)
+        card_layout.addWidget(self.instructions_version_label)
+
+        self.instructions_status_label = QLabel("Проверка при запуске ожидает настройки токена обновлений.")
+        self.instructions_status_label.setObjectName("PageSubtitle")
+        self.instructions_status_label.setWordWrap(True)
+        card_layout.addWidget(self.instructions_status_label)
+
+        self.instructions_cache_path_label = QLabel(f"Локальный кэш: {APP_ROOT / 'instructions_cache'}")
+        self.instructions_cache_path_label.setObjectName("PageSubtitle")
+        self.instructions_cache_path_label.setWordWrap(True)
+        card_layout.addWidget(self.instructions_cache_path_label)
+
+        self.instructions_progress = QProgressBar()
+        self.instructions_progress.setRange(0, 0)
+        self.instructions_progress.setTextVisible(False)
+        self.instructions_progress.setFixedHeight(7)
+        self.instructions_progress.hide()
+        card_layout.addWidget(self.instructions_progress)
+
+        self.instructions_check_button = QPushButton("Проверить и загрузить сейчас")
+        self.instructions_check_button.setProperty("primary", True)
+        self.instructions_check_button.clicked.connect(lambda: self.sync_instructions(silent=False))
+        card_layout.addWidget(self.instructions_check_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+        layout.addWidget(card)
+        layout.addStretch(1)
+        self.pages.addWidget(page)
+        self._refresh_instruction_cache_status()
+
     def _build_voice_page(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -1683,6 +1745,101 @@ class MainWindow(QMainWindow):
 
         layout.addStretch(1)
         self.pages.addWidget(page)
+
+    def _refresh_instruction_cache_status(self, status_message: str | None = None) -> None:
+        state = get_instruction_cache_status(APP_ROOT / "instructions_cache")
+        if state:
+            version = str(state.get("instruction_version") or "неизвестна")
+            checked = str(state.get("last_checked_at") or "неизвестно")
+            cache_path = str(state.get("cache_path") or (APP_ROOT / "instructions_cache"))
+            if hasattr(self, "instructions_version_label"):
+                self.instructions_version_label.setText(f"Загруженная версия инструкций: {version}")
+            if hasattr(self, "instructions_cache_path_label"):
+                self.instructions_cache_path_label.setText(f"Проверенная локальная копия: {cache_path}")
+            if hasattr(self, "instructions_status_label"):
+                self.instructions_status_label.setText(
+                    status_message or f"Последняя успешная проверка: {checked}. Документов: {len(state.get('documents') or [])}."
+                )
+            if hasattr(self, "instructions_card"):
+                self.instructions_card.value_label.setText(version)
+                self.instructions_card.detail_label.setText("Проверенная копия · SHA-256")
+        else:
+            if hasattr(self, "instructions_version_label"):
+                self.instructions_version_label.setText("Версия инструкций: ещё не загружена")
+            if hasattr(self, "instructions_status_label"):
+                self.instructions_status_label.setText(
+                    status_message or "Проверенная копия отсутствует. Для загрузки настрой отдельный read-only токен обновлений."
+                )
+            if hasattr(self, "instructions_card"):
+                self.instructions_card.value_label.setText("Не загружены")
+                self.instructions_card.detail_label.setText("Нужен read-only токен обновлений")
+
+    def sync_instructions(self, silent: bool = True) -> None:
+        if self._instructions_sync_busy:
+            return
+        try:
+            token = self._get_saved_update_access_token()
+        except Exception as exc:
+            self._refresh_instruction_cache_status(f"Не удалось прочитать токен обновлений: {exc}")
+            return
+        if not token:
+            message = "Инструкции пока не загружаются: добавь отдельный read-only токен в разделе «Обновление»."
+            self._refresh_instruction_cache_status(message)
+            if not silent:
+                QMessageBox.information(self, "Токен не настроен", message)
+            return
+
+        self._instructions_sync_busy = True
+        if hasattr(self, "instructions_check_button"):
+            self.instructions_check_button.setEnabled(False)
+        if hasattr(self, "instructions_progress"):
+            self.instructions_progress.show()
+        self._refresh_instruction_cache_status("Получаю манифест инструкций и сверяю SHA-256…")
+
+        worker = InstructionsSyncThread(token, APP_ROOT / "instructions_cache", self)
+        worker.synced.connect(self._on_instructions_sync_succeeded)
+        worker.failed.connect(self._on_instructions_sync_failed)
+        worker.finished.connect(self._on_instructions_sync_finished)
+        self._instructions_sync_thread = worker
+        worker.start()
+
+    def _on_instructions_sync_succeeded(self, result: dict) -> None:
+        version = str(result.get("instruction_version") or "неизвестна")
+        count = int(result.get("files_count") or 0)
+        checked = str(result.get("checked_at") or "")
+        if result.get("updated"):
+            message = f"Инструкции обновлены. Загружено и проверено документов: {count}. SHA-256 всех файлов совпал."
+        else:
+            message = f"Инструкции актуальны. Проверены манифест и {count} документов; изменения не требуются."
+        if checked:
+            message += f" Проверка: {checked}."
+        self._refresh_instruction_cache_status(message)
+        if hasattr(self, "instructions_version_label"):
+            self.instructions_version_label.setText(f"Текущая версия инструкций: {version}")
+        logging.info(
+            "Central instructions verified: version=%s files=%s updated=%s",
+            version, count, bool(result.get("updated")),
+        )
+
+    def _on_instructions_sync_failed(self, message: str) -> None:
+        logging.warning("Central instruction refresh failed: %s", message)
+        state = get_instruction_cache_status(APP_ROOT / "instructions_cache")
+        if state:
+            status = (
+                f"Не удалось получить новую версию: {message} "
+                f"Используется последняя проверенная локальная копия v{state.get('instruction_version')}."
+            )
+        else:
+            status = f"Не удалось загрузить инструкции: {message}"
+        self._refresh_instruction_cache_status(status)
+
+    def _on_instructions_sync_finished(self) -> None:
+        self._instructions_sync_busy = False
+        if hasattr(self, "instructions_progress"):
+            self.instructions_progress.hide()
+        if hasattr(self, "instructions_check_button"):
+            self.instructions_check_button.setEnabled(True)
+        self._instructions_sync_thread = None
 
     def _refresh_connection_summary(self) -> None:
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
@@ -2193,6 +2350,7 @@ class MainWindow(QMainWindow):
 
     def _on_update_token_check_succeeded(self, message: str) -> None:
         self.update_token_status.setText(message)
+        QTimer.singleShot(150, lambda: self.sync_instructions(silent=True))
 
     def _on_update_token_check_failed(self, message: str) -> None:
         self.update_token_status.setText(f"Проверка не пройдена: {message}")
