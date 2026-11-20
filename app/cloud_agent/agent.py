@@ -330,7 +330,11 @@ class CloudAgent:
     def _reject_inbox_job(self, filename: str, error: Exception, github: GitHubClient | None = None, stream: dict | None = None) -> None:
         """Publish a terminal failure for jobs rejected before normal processing starts."""
         client = github or self.github
-        active_stream = stream or {"id": "main", "name": "Основной поток", "repository": self.repository, "branch": self.branch}
+        active_stream = stream or {
+            "id": "main", "name": "Основной поток",
+            "repository": getattr(self, "repository", APP_REPOSITORY),
+            "branch": getattr(self, "branch", DEFAULT_BRANCH),
+        }
         if not filename.endswith(".json"):
             return
         self._speak("receive_error", "Не удалось принять задание из облака. Проверьте журнал Cloud Agent.")
@@ -346,8 +350,8 @@ class CloudAgent:
             "job_id": job_id,
             "stream_id": str(active_stream.get("id") or "main"),
             "stream_name": str(active_stream.get("name") or "Основной поток"),
-            "repository": str(active_stream.get("repository") or self.repository),
-            "branch": str(active_stream.get("branch") or self.branch),
+            "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)),
+            "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
             "status": "failed",
             "error": f"{type(error).__name__}: {error}",
             "finished_at": finished_at,
@@ -378,7 +382,12 @@ class CloudAgent:
         self._status(f"Задание {job_id}: failed; файлов результата: 0")
 
     def _process_job(self, entry: dict, stream: dict | None = None, github: GitHubClient | None = None) -> None:
-        active_stream = stream or {"id": "main", "name": "Основной поток", "repository": self.repository, "branch": self.branch, "project_domain": "", "handler_config": {}}
+        active_stream = stream or {
+            "id": "main", "name": "Основной поток",
+            "repository": getattr(self, "repository", APP_REPOSITORY),
+            "branch": getattr(self, "branch", DEFAULT_BRANCH),
+            "project_domain": "", "handler_config": {},
+        }
         client = github or self.github
         filename = str(entry.get("name") or "")
         if not filename.endswith(".json"):
@@ -408,7 +417,7 @@ class CloudAgent:
         running_path = f"running/{filename}"
         client.write_text(running_path, json.dumps({
             "job_id": job_id, "status": "running", "started_at": _utc_now(),
-            "source_repository": str(active_stream.get("repository") or self.repository), "source_branch": str(active_stream.get("branch") or self.branch), "source_sha": source_sha,
+            "source_repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "source_branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)), "source_sha": source_sha,
             "stream_id": str(active_stream.get("id") or "main"),
         }, ensure_ascii=False, indent=2), f"Claim Cloud Agent job {job_id}")
         client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
@@ -427,7 +436,8 @@ class CloudAgent:
         phase = "receive"
         self._status(f"Выполняется задание: {job_id} — получение входных файлов…")
         try:
-            profile_dir = self.sandbox.root / "browser_profiles" / stream_id
+            sandbox_root = Path(getattr(self.sandbox, "root", JOBS_ROOT.parent / "sandbox"))
+            profile_dir = sandbox_root / "browser_profiles" / stream_id
             profile_dir.mkdir(parents=True, exist_ok=True)
             active_stream["browser_profile_dir"] = str(profile_dir.resolve())
             (output_dir / "downloads").mkdir(parents=True, exist_ok=True)
@@ -467,7 +477,7 @@ class CloudAgent:
             result = {
                 "schema": "chat-cloud-result/v2", "job_id": job_id,
                 "stream_id": stream_id, "stream_name": str(active_stream.get("name") or "Основной поток"),
-                "repository": str(active_stream.get("repository") or self.repository), "branch": str(active_stream.get("branch") or self.branch),
+                "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
                 "status": result_status, "local_sandbox_job_id": local_job_id,
                 "duration_seconds": round(time.monotonic() - started, 3),
                 "started_at": _utc_now(), "finished_at": _utc_now(),
@@ -492,7 +502,7 @@ class CloudAgent:
             result = {
                 "schema": "chat-cloud-result/v2", "job_id": job_id, "stream_id": stream_id,
                 "stream_name": str(active_stream.get("name") or "Основной поток"),
-                "repository": str(active_stream.get("repository") or self.repository), "branch": str(active_stream.get("branch") or self.branch),
+                "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
                 "status": "failed",
                 "error": f"{type(exc).__name__}: {exc}",
                 "duration_seconds": round(time.monotonic() - started, 3),
@@ -590,7 +600,7 @@ class CloudAgent:
         return available
 
     def _guard_repository_writes(self, client: GitHubClient, stream: dict):
-        key = (str(stream.get("repository") or self.repository), str(stream.get("branch") or self.branch))
+        key = (str(stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), str(stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)))
         with self._repository_lock_guard:
             lock = self._repository_write_locks.setdefault(key, threading.RLock())
         return _RepositoryWriteGuard(client, lock)

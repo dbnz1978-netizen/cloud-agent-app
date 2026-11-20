@@ -124,7 +124,8 @@ def test_corrupt_individual_token_does_not_fall_back_to_primary():
         "id": "site_bad",
         "name": "Поток с повреждённым токеном",
         "site_url": "https://bad.example",
-        "token_enc": "not-a-valid-protected-secret",
+        # Broken DPAPI payload must not silently fall back to the primary token.
+        "token_enc": "dpapi:v1:bm90LWRwYXBpLXBheWxvYWQ=",
     }])
 
     stream = next(
