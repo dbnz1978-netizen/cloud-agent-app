@@ -61,15 +61,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         logging.info("Update installed successfully; backup at %s", backup)
         _notify_user(
-            f"Cloud Agent успешно обновлён до версии {args.version}.\\n\\n"
-            f"Резервная копия предыдущих файлов сохранена в:\\n{backup}",
+            f"Cloud Agent успешно обновлён до версии {args.version}.\n\n"
+            f"Резервная копия предыдущих файлов сохранена в:\n{backup}",
             error=False,
         )
         return 0
     except Exception as exc:
         logging.exception("Update installation failed")
         _notify_user(
-            f"Не удалось установить обновление Cloud Agent.\\n\\n{exc}\\n\\n"
+            f"Не удалось установить обновление Cloud Agent.\n\n{exc}\n\n"
             f"Журнал обновления: {log_path}",
             error=True,
         )
