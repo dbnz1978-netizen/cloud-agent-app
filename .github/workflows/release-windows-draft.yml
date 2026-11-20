@@ -188,12 +188,13 @@ jobs:
           }
           $ref = "refs/tags/$env:RELEASE_TAG"
           $refsUri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/git/refs"
-          $refUri = "$refsUri/$ref"
+          $getUri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/git/ref/$ref"
+          $updateUri = "$refsUri/$ref"
           $body = @{ sha = $env:GITHUB_SHA; force = $true } | ConvertTo-Json -Compress
           try {
-            $existing = Invoke-RestMethod -Method Get -Uri $refUri -Headers $headers
+            $existing = Invoke-RestMethod -Method Get -Uri $getUri -Headers $headers
             if ($existing.object.sha -ne $env:GITHUB_SHA) {
-              Invoke-RestMethod -Method Patch -Uri $refUri -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
+              Invoke-RestMethod -Method Patch -Uri $updateUri -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
             }
           } catch {
             $statusCode = 0
