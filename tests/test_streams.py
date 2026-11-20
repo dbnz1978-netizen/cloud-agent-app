@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import base64
+import threading
+import time
+
+import pytest
+
+from app.cloud_agent.agent import _RepositoryWriteGuard, CloudAgent
+from app.cloud_agent.streams import normalize_stream_records, resolve_runtime_streams, route_stream
+from app.core.config import ConfigStore
+from app.core.secret_store import protect_secret
+
+
+def _cloud_config(streams=None):
+    return {
+        "repository": "owner/main-queue",
+        "branch": "main",
+        "token_enc": protect_secret("ghp_" + "p" * 35),
+        "streams": list(streams or []),
+    }
+
+
+def test_stream_without_token_inherits_primary_cloud_token():
+    config = _cloud_config([{
+        "id": "site_shop",
+        "name": "Магазин",
+        "site_url": "https://shop.example",
+        "repository": "",
+        "branch": "",
+        "token_enc": "",
+        "enabled": True,
+    }])
+    primary = "ghp_" + "p" * 35
+
+    streams = resolve_runtime_streams(config, primary)
+
+    shop = next(item for item in streams if item["id"] == "site_shop")
+    assert shop["repository"] == "owner/main-queue"
+    assert shop["branch"] == "main"
+    assert shop["token"] == primary
+    assert shop["token_source"] == "primary"
+    assert shop["handler_config"] == {}
+
+
+def test_stream_can_override_repository_branch_and_token():
+    individual = "github_pat_" + "i" * 40
+    config = _cloud_config([{
+        "id": "site_stroyka",
+        "name": "Стройка",
+        "site_url": "https://stroyka.example",
+        "repository": "owner/stroyka-queue",
+        "branch": "worker/production",
+        "token_enc": protect_secret(individual),
+        "enabled": True,
+    }])
+
+    streams = resolve_runtime_streams(config, "ghp_" + "p" * 35)
+    stream = next(item for item in streams if item["id"] == "site_stroyka")
+
+    assert stream["repository"] == "owner/stroyka-queue"
+    assert stream["branch"] == "worker/production"
+    assert stream["token"] == individual
+    assert stream["token_source"] == "individual"
+
+
+def test_secondary_repository_blank_branch_is_resolved_by_its_default_branch():
+    config = _cloud_config([{
+        "id": "site_taxi",
+        "name": "Такси",
+        "site_url": "https://taxi.example",
+        "repository": "owner/taxi-queue",
+        "branch": "",
+        "token_enc": "",
+    }])
+
+    streams = resolve_runtime_streams(config, "ghp_" + "p" * 35)
+    taxi = next(item for item in streams if item["id"] == "site_taxi")
+    assert taxi["repository"] == "owner/taxi-queue"
+    assert taxi["branch"] == ""
+
+
+def test_handler_key_is_local_and_bound_to_site_domain():
+    domain = "site.example"
+    encoded = base64.b64encode(domain.encode()).decode().rstrip("=")
+    key = f"header.{encoded}.signature"
+    config = _cloud_config([{
+        "id": "site_one",
+        "name": "Сайт 1",
+        "site_url": "https://site.example",
+        "handler_key_enc": protect_secret(key),
+    }])
+
+    stream = next(
+        item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
+        if item["id"] == "site_one"
+    )
+    assert stream["handler_config"]["api_key"] == key
+    assert stream["handler_config"]["domain"] == domain
+    assert stream["project_domain"] == domain
+
+
+def test_mismatched_handler_key_is_not_passed_to_sandbox():
+    other = "other.example"
+    encoded = base64.b64encode(other.encode()).decode().rstrip("=")
+    key = f"header.{encoded}.signature"
+    config = _cloud_config([{
+        "id": "site_one",
+        "name": "Сайт 1",
+        "site_url": "https://site.example",
+        "handler_key_enc": protect_secret(key),
+    }])
+
+    stream = next(
+        item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
+        if item["id"] == "site_one"
+    )
+    assert stream["handler_config"] == {}
+    assert stream["handler_config_error"]
+
+
+def test_corrupt_individual_token_does_not_fall_back_to_primary():
+    config = _cloud_config([{
+        "id": "site_bad",
+        "name": "Поток с повреждённым токеном",
+        "site_url": "https://bad.example",
+        "token_enc": "not-a-valid-protected-secret",
+    }])
+
+    stream = next(
+        item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
+        if item["id"] == "site_bad"
+    )
+    assert stream["token"] == ""
+    assert stream["credential_error"]
+
+
+def test_legacy_job_without_stream_id_routes_to_main_when_present():
+    streams = [
+        {"id": "main", "name": "Основной"},
+        {"id": "site_shop", "name": "Магазин"},
+    ]
+    assert route_stream(streams, None)["id"] == "main"
+
+
+def test_single_stream_legacy_job_routes_to_the_only_stream():
+    streams = [{"id": "site_shop", "name": "Магазин"}]
+    assert route_stream(streams, "")["id"] == "site_shop"
+
+
+def test_same_repository_requires_stream_id_when_no_main_stream_exists():
+    streams = [
+        {"id": "site_shop", "name": "Магазин"},
+        {"id": "site_blog", "name": "Блог"},
+    ]
+    with pytest.raises(ValueError, match="stream_id"):
+        route_stream(streams, None)
+    assert route_stream(streams, "site_blog")["id"] == "site_blog"
+
+
+def test_stream_id_must_match_repository_group():
+    with pytest.raises(ValueError, match="не подключён"):
+        route_stream([{"id": "site_shop"}], "site_other")
+
+
+def test_stream_validation_rejects_duplicates_and_reserved_main_id():
+    config = _cloud_config([
+        {"id": "site_one", "name": "Первый"},
+        {"id": "site_one", "name": "Дубликат"},
+    ])
+    with pytest.raises(ValueError, match="повторяется"):
+        normalize_stream_records(config)
+
+    config = _cloud_config([{"id": "main", "name": "Нельзя"}])
+    with pytest.raises(ValueError, match="зарезервирован"):
+        normalize_stream_records(config)
+
+
+def test_disabled_stream_is_not_started():
+    config = _cloud_config([{
+        "id": "site_off",
+        "name": "Отключённый",
+        "enabled": False,
+    }])
+    streams = resolve_runtime_streams(config, "ghp_" + "p" * 35)
+    assert [item["id"] for item in streams] == ["main"]
+
+
+def test_stream_settings_save_does_not_change_update_token(tmp_path):
+    store = ConfigStore(tmp_path / "config.json")
+    updater_token = protect_secret("updater-token-stays-separate")
+    store.save({"updates": {"access_token_enc": updater_token}})
+    store.save({"cloud_agent": {
+        "streams": [{"id": "site_one", "name": "Сайт 1"}],
+        "max_concurrent_jobs": 3,
+    }})
+
+    loaded = store.snapshot()
+    assert loaded["updates"]["access_token_enc"] == updater_token
+    assert loaded["cloud_agent"]["max_concurrent_jobs"] == 3
+    assert loaded["cloud_agent"]["streams"][0]["id"] == "site_one"
+
+
+
+def test_stream_environment_contains_independent_browser_profile_and_download_paths(tmp_path):
+    wrapped = CloudAgent._add_job_environment(
+        "print('ok')",
+        "job123",
+        tmp_path / "input",
+        tmp_path / "output",
+        {
+            "id": "site_shop",
+            "name": "Магазин",
+            "repository": "owner/shop",
+            "branch": "production",
+            "browser_profile_dir": str(tmp_path / "browser_profiles" / "site_shop"),
+            "site_url": "https://shop.example",
+            "project_domain": "shop.example",
+        },
+    )
+
+    assert "CLOUD_AGENT_STREAM_ID" in wrapped
+    assert "CLOUD_AGENT_REPOSITORY" in wrapped
+    assert "CLOUD_AGENT_BRANCH" in wrapped
+    assert "CLOUD_AGENT_BROWSER_PROFILE_DIR" in wrapped
+    assert "CLOUD_AGENT_BROWSER_DOWNLOAD_DIR" in wrapped
+    assert "CLOUD_AGENT_SITE_URL" in wrapped
+    assert "CLOUD_AGENT_PROJECT_DOMAIN" in wrapped
+
+
+def test_repository_write_guard_serializes_git_ref_mutations():
+    class FakeGitHub:
+        def __init__(self):
+            self.active = 0
+            self.max_active = 0
+            self.lock = threading.Lock()
+
+        def write_text(self, _path, _content, _message):
+            with self.lock:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            time.sleep(0.025)
+            with self.lock:
+                self.active -= 1
+
+    fake = FakeGitHub()
+    guard_lock = threading.RLock()
+    guarded = _RepositoryWriteGuard(fake, guard_lock)
+    barrier = threading.Barrier(4)
+
+    def write(index):
+        barrier.wait()
+        guarded.write_text(f"results/{index}.json", "{}", "result")
+
+    threads = [threading.Thread(target=write, args=(index,)) for index in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert fake.max_active == 1

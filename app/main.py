@@ -33,6 +33,7 @@ from app.core.secret_store import protect_secret, unprotect_secret
 from app.core.speech import SpeechNotifier
 from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
+from app.ui.streams import StreamsPage
 from app.updater.client import UpdateClient, UpdateError
 from app.updater.models import UpdateCheckResult, UpdateManifest
 from app.updater.version import get_current_version
@@ -859,6 +860,7 @@ class MainWindow(QMainWindow):
     NAV_ITEMS = [
         ("Обзор", "overview"),
         ("GitHub", "github"),
+        ("Потоки", "streams"),
         ("Синхронизация", "sync"),
         ("Голос", "voice"),
         ("Журналы", "logs"),
@@ -1016,6 +1018,7 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(self.pages, 1)
         self._build_overview_page()
         self._build_github_page()
+        self._build_streams_page()
         self._build_sync_page()
         self._build_voice_page()
         self._build_logs_page()
@@ -1253,6 +1256,13 @@ class MainWindow(QMainWindow):
         self.poll_interval_input.sliderReleased.connect(self._save_poll_interval)
         form.addRow("Интервал получения заданий", self.poll_interval_input)
         card_layout.addLayout(form)
+        inheritance_note = QLabel(
+            "Этот основной токен используется потоками по умолчанию, если для них не задан индивидуальный токен. "
+            "Токен обновления приложения хранится отдельно и никогда не используется для очередей."
+        )
+        inheritance_note.setWordWrap(True)
+        inheritance_note.setObjectName("PageSubtitle")
+        card_layout.addWidget(inheritance_note)
 
         token_options = QHBoxLayout()
         self.github_show_token = QCheckBox("Показать секреты")
@@ -1287,6 +1297,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(card)
         layout.addStretch(1)
         self.pages.addWidget(page)
+
+    def _build_streams_page(self) -> None:
+        self.streams_page = StreamsPage(self.config, self)
+        self.streams_page.streamsChanged.connect(self._on_streams_changed)
+        self.pages.addWidget(self.streams_page)
+
+    def _on_streams_changed(self) -> None:
+        self._request_agent_restart()
+        self.status_label.setText("Настройки потоков сохранены. Перезапускаю обработчик очередей…")
+        self.overview_activity.setText(self.status_label.text())
 
     def _build_sync_page(self) -> None:
         page = QWidget()
@@ -1637,7 +1657,8 @@ class MainWindow(QMainWindow):
         title, _glyph = self.NAV_ITEMS[index]
         subtitles = [
             "Состояние подключений и локальной среды выполнения",
-            "Параметры репозитория, ветки и безопасного подключения",
+            "Параметры основного репозитория и безопасного подключения",
+            "Отдельные сайты, репозитории, токены и параллельные задания",
             "Промпты, инструкции, контроль версий и конфликты",
             "Голосовые события, громкость и скорость произношения",
             "Журналы работы и диагностика",
@@ -1975,6 +1996,8 @@ class MainWindow(QMainWindow):
         self.github_repository_input.setText(repository)
         self.github_branch_input.setText(branch)
         self._refresh_connection_summary()
+        if hasattr(self, "streams_page"):
+            self.streams_page.refresh()
         self.github_status_label.setText(
             f"Подключение подтверждено: {identity.get('full_name') or repository} / {branch}. "
             f"GitHub Token и ключ хостинга сохранены локально ({pending['host_domain']})."
@@ -2297,7 +2320,7 @@ class MainWindow(QMainWindow):
 
     def open_settings(self, voice_tab: bool = False) -> None:
         # Settings are now directly visible in their own navigation pages.
-        self._navigate(3 if voice_tab else 1)
+        self._navigate(4 if voice_tab else 1)
 
     def _request_agent_restart(self) -> None:
         worker = self.agent_thread

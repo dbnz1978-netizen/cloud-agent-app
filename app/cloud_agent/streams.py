@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import re
+from urllib.parse import urlsplit
+
+from app.core.secret_store import unprotect_secret
+from app.sandbox.bootstrap import extract_domain
+
+STREAM_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
+REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_BRANCH_FORBIDDEN = set(" ~^:?*[\\")
+
+
+def validate_stream_id(value: object) -> str:
+    value = str(value or "").strip().lower()
+    if not STREAM_ID_RE.fullmatch(value) or value == "main":
+        raise ValueError("ID потока должен содержать 1–48 символов; ID main зарезервирован.")
+    return value
+
+
+def validate_repository(value: object, *, allow_empty: bool = False) -> str:
+    value = str(value or "").strip()
+    if not value and allow_empty:
+        return ""
+    if not REPOSITORY_RE.fullmatch(value):
+        raise ValueError("Репозиторий должен быть в формате owner/repository.")
+    return value
+
+
+def validate_branch(value: object, *, allow_empty: bool = True) -> str:
+    value = str(value or "").strip()
+    if not value and allow_empty:
+        return ""
+    if (len(value) > 255 or value.startswith("/") or value.endswith("/")
+            or "//" in value or ".." in value or "@{" in value or value.endswith(".")
+            or value.endswith(".lock") or any(c in _BRANCH_FORBIDDEN or ord(c) < 32 for c in value)):
+        raise ValueError("Указано недопустимое имя ветки Git.")
+    return value
+
+
+def site_hostname(value: object) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if len(raw) > 2048:
+        raise ValueError("Адрес сайта слишком длинный.")
+    parsed = urlsplit(raw if "://" in raw else "https://" + raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Адрес сайта должен быть корректным HTTP(S)-адресом.")
+    try:
+        return parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+    except UnicodeError as exc:
+        raise ValueError("Некорректное доменное имя сайта.") from exc
+
+
+def normalize_stream_records(cloud_cfg: dict) -> list[dict]:
+    primary_repo = validate_repository(cloud_cfg.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
+    primary_branch = validate_branch(cloud_cfg.get("branch") or "main", allow_empty=False)
+    raw_streams = cloud_cfg.get("streams") or []
+    if not isinstance(raw_streams, list):
+        raise ValueError("Список потоков должен быть массивом.")
+    result: list[dict] = []
+    seen = {"main"}
+    for index, item in enumerate(raw_streams, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"Параметры потока №{index} имеют неверный формат.")
+        stream_id = validate_stream_id(item.get("id"))
+        if stream_id in seen:
+            raise ValueError(f"ID потока {stream_id} повторяется.")
+        seen.add(stream_id)
+        name = str(item.get("name") or "").strip()
+        if not name or len(name) > 100:
+            raise ValueError(f"Для потока {stream_id} нужно указать название длиной до 100 символов.")
+        site_url = str(item.get("site_url") or "").strip()
+        hostname = site_hostname(site_url)
+        repo_override = validate_repository(item.get("repository"), allow_empty=True)
+        repository = repo_override or primary_repo
+        branch_override = validate_branch(item.get("branch"), allow_empty=True)
+        branch = branch_override or (primary_branch if repository == primary_repo else "")
+        result.append({
+            "id": stream_id, "name": name, "site_url": site_url, "site_hostname": hostname,
+            "repository": repository, "branch": branch,
+            "token_enc": str(item.get("token_enc") or "").strip(),
+            "handler_key_enc": str(item.get("handler_key_enc") or "").strip(),
+            "enabled": bool(item.get("enabled", True)),
+        })
+    return result
+
+
+def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
+                            main_handler: tuple[str, str] | None = None) -> list[dict]:
+    primary_repo = validate_repository(cloud_cfg.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
+    primary_branch = validate_branch(cloud_cfg.get("branch") or "main", allow_empty=False)
+    main_key, main_domain = main_handler or ("", "")
+    result = [{
+        "id": "main", "name": "Основной поток", "site_url": "",
+        "site_hostname": str(main_domain or "").lower(),
+        "repository": primary_repo, "branch": primary_branch,
+        "token": str(primary_token or "").strip(), "token_source": "primary",
+        "project_domain": str(main_domain or "").lower(),
+        "handler_config": (
+            {"api_key": main_key, "domain": main_domain, "url": f"https://{main_domain}/handler.php"}
+            if main_key and main_domain else {}
+        ),
+        "enabled": True,
+    }]
+    for record in normalize_stream_records(cloud_cfg):
+        token_error = ""
+        try:
+            token = (
+                unprotect_secret(record["token_enc"]).strip()
+                if record["token_enc"] else str(primary_token or "").strip()
+            )
+        except Exception:
+            token = ""
+            token_error = "Не удалось расшифровать индивидуальный GitHub Token этого потока."
+        handler_error = ""
+        try:
+            key = unprotect_secret(record["handler_key_enc"]).strip() if record["handler_key_enc"] else ""
+            domain = extract_domain(key) if key else ""
+            if domain and record["site_hostname"] and domain != record["site_hostname"]:
+                raise ValueError("Домен ключа не совпадает с адресом сайта.")
+        except Exception:
+            key = ""
+            domain = ""
+            handler_error = "Индивидуальный ключ PHP-обработчика не удалось проверить. Серверные операции для этого потока недоступны."
+        project_domain = domain or record["site_hostname"]
+        result.append({
+            **record,
+            "token": token,
+            "token_source": "individual" if record["token_enc"] else "primary",
+            "credential_error": token_error,
+            "handler_config_error": handler_error,
+            "project_domain": project_domain,
+            "handler_config": (
+                {"api_key": key, "domain": domain, "url": f"https://{domain}/handler.php"} if key else {}
+            ),
+        })
+    return [stream for stream in result if stream.get("enabled", True)]
+
+
+def route_stream(streams_in_source: list[dict], requested_stream_id: object) -> dict:
+    requested = str(requested_stream_id or "").strip()
+    if requested:
+        for stream in streams_in_source:
+            if stream["id"] == requested:
+                return stream
+        raise ValueError(f"Поток {requested} не подключён к этому репозиторию и ветке.")
+    if len(streams_in_source) == 1:
+        return streams_in_source[0]
+    for stream in streams_in_source:
+        if stream["id"] == "main":
+            return stream
+    raise ValueError("Для этого репозитория необходимо указать stream_id в JSON задания.")

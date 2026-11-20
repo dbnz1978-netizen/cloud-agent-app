@@ -22,6 +22,8 @@ DEFAULT_CONFIG = {
         "poll_seconds": 15,
         "poll_min_seconds": 5,
         "poll_max_seconds": 3600,
+        "max_concurrent_jobs": 2,
+        "streams": [],
     },
     "updates": {
         "access_token_enc": "",

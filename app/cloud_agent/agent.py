@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import logging.handlers
 import os
@@ -16,13 +17,15 @@ from typing import Callable
 
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.github_client import GitHubClient, GitHubError
+from app.cloud_agent.streams import resolve_runtime_streams, route_stream
 from app.core.config import ConfigStore, normalize_poll_seconds
-from app.core.paths import APP_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH
+from app.core.paths import APP_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH, SANDBOX_ROOT
 from app.core.statistics import AgentStatistics
 from app.core.process_lifecycle import ChildProcessSupervisor
 from app.core.secret_store import unprotect_secret
 from app.core.speech import SpeechNotifier
 from app.sandbox.controller import SandboxController
+from app.sandbox.bootstrap import read_saved_key
 
 LOG = logging.getLogger("cloud_agent")
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
@@ -117,6 +120,28 @@ def _safe_output_files(root: Path) -> tuple[list[tuple[str, Path, int]], list[st
     return files, skipped
 
 
+class _RepositoryWriteGuard:
+    """Serialize Git ref mutations from concurrent streams sharing one repo/branch."""
+    def __init__(self, client, lock):
+        self._client = client
+        self._lock = lock
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def write_text(self, *args, **kwargs):
+        with self._lock:
+            return self._client.write_text(*args, **kwargs)
+
+    def write_files(self, *args, **kwargs):
+        with self._lock:
+            return self._client.write_files(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        with self._lock:
+            return self._client.delete(*args, **kwargs)
+
+
 class CloudAgent:
     """Long-running GitHub queue consumer which executes Python in the local sandbox."""
 
@@ -132,8 +157,17 @@ class CloudAgent:
         self.branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH).strip() or DEFAULT_BRANCH
         token = unprotect_secret(str(cloud_cfg.get("token_enc") or ""))
         if not token:
-            raise RuntimeError("Не задан GitHub Token. Открой настройки Cloud Agent.")
+            raise RuntimeError("Не задан основной GitHub Token подключения к облаку. Открой настройки Cloud Agent.")
+        self.primary_token = token
         self.github = GitHubClient(token, self.repository, self.branch)
+        self._stream_clients: list[GitHubClient] = [self.github]
+        self._repository_lock_guard = threading.Lock()
+        self._repository_write_locks: dict[tuple[str, str], threading.RLock] = {}
+        self.streams: list[dict] = []
+        try:
+            self.max_concurrent_jobs = max(1, min(8, int(cloud_cfg.get("max_concurrent_jobs", 2))))
+        except (TypeError, ValueError, OverflowError):
+            self.max_concurrent_jobs = 2
         self.process_supervisor = process_supervisor
         self.speech = speech
         self.sandbox = SandboxController(
@@ -168,17 +202,19 @@ class CloudAgent:
     def _is_stopped(self) -> bool:
         return self.stop_event.is_set() or bool(self._control().get("stop", False))
 
-    def _ensure_layout(self) -> None:
+    def _ensure_layout(self, github: GitHubClient | None = None) -> None:
+        client = github or self.github
         for folder in ("inbox", "running", "completed", "results", "uploads", "artifacts"):
             marker = f"{folder}/.gitkeep"
             try:
-                self.github.read_text(marker)
+                client.read_text(marker)
             except GitHubError as exc:
                 if "not found" not in str(exc).lower():
                     raise
-                self.github.write_text(marker, "Cloud Agent managed directory.\n", f"Initialize {folder} directory")
+                client.write_text(marker, "Cloud Agent managed directory.\n", f"Initialize {folder} directory")
 
-    def _publish(self, path: str, data: dict) -> None:
+    def _publish(self, path: str, data: dict, github: GitHubClient | None = None) -> None:
+        client = github or self.github
         payload = json.dumps(data, ensure_ascii=False, indent=2)
         if len(payload.encode("utf-8")) > MAX_RESULT_BYTES:
             report = data.get("report") if isinstance(data.get("report"), dict) else {}
@@ -190,12 +226,13 @@ class CloudAgent:
             compact["result_truncated"] = True
             payload = json.dumps(compact, ensure_ascii=False, indent=2)
         try:
-            self.github.write_text(path, payload, f"Cloud Agent result: {Path(path).name}")
+            client.write_text(path, payload, f"Cloud Agent result: {Path(path).name}")
         except GitHubError:
-            old_text, sha = self.github.read_text(path)
-            self.github.write_text(path, payload, f"Cloud Agent update: {Path(path).name}", sha=sha)
+            _old_text, sha = client.read_text(path)
+            client.write_text(path, payload, f"Cloud Agent update: {Path(path).name}", sha=sha)
 
-    def _read_input_files(self, job_id: str, declarations: object, input_dir: Path) -> list[dict]:
+    def _read_input_files(self, job_id: str, declarations: object, input_dir: Path, github: GitHubClient | None = None) -> list[dict]:
+        client = github or self.github
         if declarations is None:
             return []
         if not isinstance(declarations, list) or len(declarations) > MAX_OUTPUT_FILES:
@@ -212,7 +249,7 @@ class CloudAgent:
             if name.casefold() in used_names:
                 raise ValueError(f"Duplicate input file name: {name}")
             used_names.add(name.casefold())
-            data = self.github.read_bytes(repo_path, max_bytes=MAX_INPUT_FILE_BYTES)
+            data = client.read_bytes(repo_path, max_bytes=MAX_INPUT_FILE_BYTES)
             total += len(data)
             if total > MAX_INPUT_TOTAL_BYTES:
                 raise ValueError("Total input files exceed 100 MiB")
@@ -226,11 +263,20 @@ class CloudAgent:
         return saved
 
     @staticmethod
-    def _add_job_environment(code: str, job_id: str, input_dir: Path, output_dir: Path) -> str:
+    def _add_job_environment(code: str, job_id: str, input_dir: Path, output_dir: Path, stream: dict | None = None) -> str:
+        active_stream = stream or {}
         env = {
             "CLOUD_AGENT_JOB_ID": job_id,
             "CLOUD_AGENT_INPUT_DIR": str(input_dir.resolve()),
             "CLOUD_AGENT_OUTPUT_DIR": str(output_dir.resolve()),
+            "CLOUD_AGENT_STREAM_ID": str(active_stream.get("id") or "main"),
+            "CLOUD_AGENT_STREAM_NAME": str(active_stream.get("name") or "Основной поток"),
+            "CLOUD_AGENT_REPOSITORY": str(active_stream.get("repository") or ""),
+            "CLOUD_AGENT_BRANCH": str(active_stream.get("branch") or ""),
+            "CLOUD_AGENT_BROWSER_PROFILE_DIR": str(active_stream.get("browser_profile_dir") or ""),
+            "CLOUD_AGENT_SITE_URL": str(active_stream.get("site_url") or ""),
+            "CLOUD_AGENT_PROJECT_DOMAIN": str(active_stream.get("project_domain") or ""),
+            "CLOUD_AGENT_BROWSER_DOWNLOAD_DIR": str((output_dir / "downloads").resolve()),
         }
         lines = ["import os as _cloud_agent_os"]
         for key, value in env.items():
@@ -258,7 +304,8 @@ class CloudAgent:
                 warnings.append(f"{relative}: перенос из песочницы не удался: {type(exc).__name__}: {exc}")
         return warnings
 
-    def _collect_and_upload_outputs(self, job_id: str, output_dir: Path) -> tuple[list[dict], list[str]]:
+    def _collect_and_upload_outputs(self, job_id: str, output_dir: Path, github: GitHubClient | None = None) -> tuple[list[dict], list[str]]:
+        client = github or self.github
         candidates, skipped = _safe_output_files(output_dir)
         blobs: dict[str, bytes] = {}
         metadata: list[dict] = []
@@ -277,11 +324,13 @@ class CloudAgent:
                 "sha256": hashlib.sha256(data).hexdigest(),
             })
         if blobs:
-            self.github.write_files(blobs, f"Cloud Agent artifacts for {job_id}")
+            client.write_files(blobs, f"Cloud Agent artifacts for {job_id}")
         return metadata, skipped
 
-    def _reject_inbox_job(self, filename: str, error: Exception) -> None:
+    def _reject_inbox_job(self, filename: str, error: Exception, github: GitHubClient | None = None, stream: dict | None = None) -> None:
         """Publish a terminal failure for jobs rejected before normal processing starts."""
+        client = github or self.github
+        active_stream = stream or {"id": "main", "name": "Основной поток", "repository": self.repository, "branch": self.branch}
         if not filename.endswith(".json"):
             return
         self._speak("receive_error", "Не удалось принять задание из облака. Проверьте журнал Cloud Agent.")
@@ -295,6 +344,10 @@ class CloudAgent:
         result = {
             "schema": "chat-cloud-result/v2",
             "job_id": job_id,
+            "stream_id": str(active_stream.get("id") or "main"),
+            "stream_name": str(active_stream.get("name") or "Основной поток"),
+            "repository": str(active_stream.get("repository") or self.repository),
+            "branch": str(active_stream.get("branch") or self.branch),
             "status": "failed",
             "error": f"{type(error).__name__}: {error}",
             "finished_at": finished_at,
@@ -302,20 +355,21 @@ class CloudAgent:
         }
         # Publish both records before deleting queue markers. If GitHub is unavailable,
         # leave the marker so a later polling cycle can retry rather than lose the job.
-        self._publish(f"results/{job_id}.json", result)
+        self._publish(f"results/{job_id}.json", result, github=client)
         self._publish(f"completed/{job_id}.json", {
             "job_id": job_id,
             "status": "failed",
             "result_path": f"results/{job_id}.json",
             "output_files": 0,
             "finished_at": finished_at,
-        })
+            "stream_id": str(active_stream.get("id") or "main"),
+        }, github=client)
         self.statistics.increment(sent=1, errors=1)
         for folder in ("running", "inbox"):
             path = f"{folder}/{filename}"
             try:
-                _raw, sha = self.github.read_text(path)
-                self.github.delete(path, sha, f"Reject Cloud Agent job {job_id}")
+                _raw, sha = client.read_text(path)
+                client.delete(path, sha, f"Reject Cloud Agent job {job_id}")
             except GitHubError as exc:
                 if "not found" not in str(exc).lower():
                     LOG.warning("Could not remove rejected job marker %s", path, exc_info=True)
@@ -323,16 +377,21 @@ class CloudAgent:
                 LOG.warning("Could not remove rejected job marker %s", path, exc_info=True)
         self._status(f"Задание {job_id}: failed; файлов результата: 0")
 
-    def _process_job(self, entry: dict) -> None:
+    def _process_job(self, entry: dict, stream: dict | None = None, github: GitHubClient | None = None) -> None:
+        active_stream = stream or {"id": "main", "name": "Основной поток", "repository": self.repository, "branch": self.branch, "project_domain": "", "handler_config": {}}
+        client = github or self.github
         filename = str(entry.get("name") or "")
         if not filename.endswith(".json"):
             return
         job_id = _safe_job_id(filename[:-5])
         source_path = f"inbox/{filename}"
-        raw, source_sha = self.github.read_text(source_path)
+        raw, source_sha = client.read_text(source_path)
         if len(raw.encode("utf-8")) > MAX_JOB_BYTES:
             raise ValueError("Job JSON is larger than 900 KB")
         job = json.loads(raw)
+        requested_stream_id = str(job.get("stream_id") or "").strip() if isinstance(job, dict) else ""
+        if requested_stream_id and requested_stream_id != str(active_stream.get("id") or "main"):
+            raise ValueError("stream_id в задании не совпадает с выбранным потоком.")
         if not isinstance(job, dict) or job.get("schema") not in {"chat-cloud-job/v1", "chat-cloud-job/v2"}:
             raise ValueError("Unsupported schema; expected chat-cloud-job/v1 or chat-cloud-job/v2")
         if str(job.get("job_id") or "") != job_id:
@@ -347,14 +406,16 @@ class CloudAgent:
 
         timeout = max(10, min(86400, int(job.get("timeout_seconds", 1800))))
         running_path = f"running/{filename}"
-        self.github.write_text(running_path, json.dumps({
+        client.write_text(running_path, json.dumps({
             "job_id": job_id, "status": "running", "started_at": _utc_now(),
-            "source_repository": self.repository, "source_sha": source_sha,
+            "source_repository": str(active_stream.get("repository") or self.repository), "source_branch": str(active_stream.get("branch") or self.branch), "source_sha": source_sha,
+            "stream_id": str(active_stream.get("id") or "main"),
         }, ensure_ascii=False, indent=2), f"Claim Cloud Agent job {job_id}")
-        self.github.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
+        client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
         self.statistics.increment(accepted=1)
 
-        workspace = JOBS_ROOT / job_id
+        stream_id = str(active_stream.get("id") or "main")
+        workspace = JOBS_ROOT / "streams" / stream_id / job_id
         if workspace.exists():
             shutil.rmtree(workspace, ignore_errors=True)
         input_dir = workspace / "input"
@@ -366,26 +427,33 @@ class CloudAgent:
         phase = "receive"
         self._status(f"Выполняется задание: {job_id} — получение входных файлов…")
         try:
-            input_files = self._read_input_files(job_id, job.get("input_files", []), input_dir)
+            profile_dir = self.sandbox.root / "browser_profiles" / stream_id
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            active_stream["browser_profile_dir"] = str(profile_dir.resolve())
+            (output_dir / "downloads").mkdir(parents=True, exist_ok=True)
+            input_files = self._read_input_files(job_id, job.get("input_files", []), input_dir, github=client)
             if input_files:
                 self._speak("receive", f"Получено новое задание. Входных файлов: {len(input_files)}. Начинаю обработку.")
             else:
                 self._speak("receive", "Получено новое задание из облака. Начинаю обработку.")
             phase = "processing"
             self._status(f"Выполняется задание: {job_id} — запуск Python в локальной песочнице…")
-            wrapped_code = self._add_job_environment(code, job_id, input_dir, output_dir)
+            wrapped_code = self._add_job_environment(code, job_id, input_dir, output_dir, active_stream)
             report, local_job_id = self.sandbox.run_code(
                 wrapped_code,
                 filename=str(job.get("filename") or f"{job_id}.py"),
                 timeout_seconds=timeout,
                 output_policy="artifacts",
                 stop_event=self.stop_event,
+                project_domain=str(active_stream.get("project_domain") or ""),
+                handler_config=dict(active_stream.get("handler_config") or {}),
+                handler_config_error=str(active_stream.get("handler_config_error") or ""),
             )
             local_sandbox_job_id = local_job_id
             stage_warnings = self._stage_sandbox_artifacts(self.sandbox.result_dir(local_job_id), output_dir)
             phase = "send"
             self._status(f"Выполняется задание: {job_id} — сбор и отправка результатов в GitHub…")
-            output_files, output_warnings = self._collect_and_upload_outputs(job_id, output_dir)
+            output_files, output_warnings = self._collect_and_upload_outputs(job_id, output_dir, github=client)
             output_warnings = stage_warnings + output_warnings
             if isinstance(report, dict) and output_warnings:
                 report_skipped = report.get("files_skipped")
@@ -398,6 +466,8 @@ class CloudAgent:
                 self._speak("processing_error", "Задание завершилось с ошибкой в песочнице.")
             result = {
                 "schema": "chat-cloud-result/v2", "job_id": job_id,
+                "stream_id": stream_id, "stream_name": str(active_stream.get("name") or "Основной поток"),
+                "repository": str(active_stream.get("repository") or self.repository), "branch": str(active_stream.get("branch") or self.branch),
                 "status": result_status, "local_sandbox_job_id": local_job_id,
                 "duration_seconds": round(time.monotonic() - started, 3),
                 "started_at": _utc_now(), "finished_at": _utc_now(),
@@ -416,11 +486,14 @@ class CloudAgent:
             output_files: list[dict] = []
             output_warnings: list[str] = []
             try:
-                output_files, output_warnings = self._collect_and_upload_outputs(job_id, output_dir)
+                output_files, output_warnings = self._collect_and_upload_outputs(job_id, output_dir, github=client)
             except Exception:
                 LOG.exception("Could not upload partial output files for %s", job_id)
             result = {
-                "schema": "chat-cloud-result/v2", "job_id": job_id, "status": "failed",
+                "schema": "chat-cloud-result/v2", "job_id": job_id, "stream_id": stream_id,
+                "stream_name": str(active_stream.get("name") or "Основной поток"),
+                "repository": str(active_stream.get("repository") or self.repository), "branch": str(active_stream.get("branch") or self.branch),
+                "status": "failed",
                 "error": f"{type(exc).__name__}: {exc}",
                 "duration_seconds": round(time.monotonic() - started, 3),
                 "finished_at": _utc_now(), "output_files": output_files,
@@ -439,20 +512,20 @@ class CloudAgent:
 
         try:
             self._status(f"Выполняется задание: {job_id} — публикация отчёта и подтверждения завершения…")
-            self._publish(f"results/{job_id}.json", result)
+            self._publish(f"results/{job_id}.json", result, github=client)
             self._publish(f"completed/{job_id}.json", {
-                "job_id": job_id, "status": result["status"],
+                "job_id": job_id, "stream_id": stream_id, "status": result["status"],
                 "result_path": f"results/{job_id}.json",
                 "output_files": len(result.get("output_files") or []),
                 "finished_at": _utc_now(),
-            })
+            }, github=client)
             self.statistics.increment(sent=1, errors=1 if result.get("status") != "completed" else 0)
         except Exception:
             self._speak("send_error", "Не удалось отправить отчёт о выполнении задания в облако.")
             raise
         try:
-            _running, running_sha = self.github.read_text(running_path)
-            self.github.delete(running_path, running_sha, f"Complete Cloud Agent job {job_id}")
+            _running, running_sha = client.read_text(running_path)
+            client.delete(running_path, running_sha, f"Complete Cloud Agent job {job_id}")
         except Exception:
             LOG.warning("Could not remove running marker for %s", job_id, exc_info=True)
         if result.get("status") == "completed" and not result.get("output_warnings"):
@@ -461,44 +534,216 @@ class CloudAgent:
             self._speak("send", "Отчёт о выполнении отправлен в облако. Проверьте статус и замечания.")
         self._status(f"Задание {job_id}: {result['status']}; файлов результата: {len(result.get('output_files') or [])}")
 
-    def run_forever(self) -> None:
-        identity = self.github.verify()
-        if not identity.get("can_write"):
-            raise RuntimeError("GitHub Token must have Contents: Read and write permission")
-        self._ensure_layout()
-        self.sandbox.start()
-        self._status(f"Подключено к приватному репозиторию {self.repository}. Ожидаю задания.")
-        connection_lost = False
-        while not self._is_stopped():
-            if self._is_paused():
-                self.stop_event.wait(1)
-                continue
+    def _prepare_streams(self) -> list[dict]:
+        cloud_cfg = self.config.snapshot().get("cloud_agent", {})
+        main_handler = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
+        runtime_streams = resolve_runtime_streams(cloud_cfg, self.primary_token, main_handler)
+        available: list[dict] = []
+        for stream in runtime_streams:
+            client = self.github if stream["id"] == "main" else None
             try:
-                entries = self.github.list_dir("inbox")
-                if connection_lost:
-                    self._speak("connection_restored", "Соединение с облаком восстановлено.")
-                    connection_lost = False
-                for entry in sorted(entries, key=lambda item: str(item.get("name") or "").casefold()):
-                    if self._is_stopped() or self._is_paused():
-                        break
+                if stream.get("credential_error"):
+                    raise RuntimeError(str(stream["credential_error"]))
+                if not str(stream.get("token") or "").strip():
+                    raise RuntimeError("Для этого потока не задан основной или индивидуальный GitHub Token.")
+                if client is None:
+                    client = GitHubClient(
+                        stream["token"], stream["repository"],
+                        str(stream.get("branch") or DEFAULT_BRANCH),
+                    )
+                identity = client.verify()
+                if not identity.get("private"):
+                    raise RuntimeError("Репозиторий потока должен быть приватным.")
+                if not identity.get("can_write"):
+                    raise RuntimeError("Токен потока должен иметь Contents: Read and write.")
+                if not stream.get("branch"):
+                    stream["branch"] = str(identity.get("default_branch") or DEFAULT_BRANCH)
+                    if client.branch != stream["branch"]:
+                        client.close()
+                        client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
+                        identity = client.verify()
+                client.get_branch_head()
+                self._ensure_layout(client)
+                stream["client"] = client
+                stream["identity"] = identity
+                available.append(stream)
+                if stream["id"] != "main":
+                    self._stream_clients.append(client)
+                self._status(
+                    f"Поток «{stream['name']}» подключён: "
+                    f"{stream['repository']} / {stream['branch']}."
+                )
+            except Exception as exc:
+                if client is not None and client is not self.github:
                     try:
-                        self._process_job(entry)
-                    except Exception as exc:
-                        LOG.exception("Could not process inbox item %s", entry.get("name"))
-                        name = str(entry.get("name") or "")
-                        try:
-                            self._reject_inbox_job(name, exc)
-                        except Exception:
-                            self.statistics.increment(errors=1)
-                            LOG.exception("Could not publish terminal failure for inbox item %s", name)
+                        client.close()
+                    except Exception:
+                        pass
+                LOG.exception("Stream %s could not connect", stream.get("id"))
+                self._status(
+                    f"Поток «{stream.get('name') or stream.get('id')}» недоступен: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+        if not available:
+            raise RuntimeError("Нет ни одного доступного рабочего потока. Проверь GitHub-токены, репозитории и ветки.")
+        self.streams = available
+        return available
+
+    def _guard_repository_writes(self, client: GitHubClient, stream: dict):
+        key = (str(stream.get("repository") or self.repository), str(stream.get("branch") or self.branch))
+        with self._repository_lock_guard:
+            lock = self._repository_write_locks.setdefault(key, threading.RLock())
+        return _RepositoryWriteGuard(client, lock)
+
+    def _run_stream_job(self, entry: dict, stream: dict) -> None:
+        client = None
+        filename = str(entry.get("name") or "")
+        try:
+            client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
+            guarded = self._guard_repository_writes(client, stream)
+            self._process_job(entry, stream=stream, github=guarded)
+        except Exception as exc:
+            LOG.exception("Could not process inbox item %s for stream %s", filename, stream.get("id"))
+            try:
+                if client is None:
+                    client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
+                guarded = self._guard_repository_writes(client, stream)
+                self._reject_inbox_job(filename, exc, github=guarded, stream=stream)
             except Exception:
-                LOG.exception("Cloud polling failed; will retry")
-                if not connection_lost:
-                    self._speak("connection_error", "Потеряно соединение с облаком. Повторяю подключение.")
-                    self.statistics.increment(errors=1)
-                    connection_lost = True
-                self._status("Ошибка соединения с облаком. Повторная попытка после паузы.")
-            self.stop_event.wait(self.poll_seconds)
+                self.statistics.increment(errors=1)
+                LOG.exception("Could not publish terminal failure for inbox item %s", filename)
+        finally:
+            if client is not None:
+                client.close()
+
+    def _run_rejected_stream_job(self, entry: dict, error: Exception, stream: dict) -> None:
+        client = None
+        try:
+            client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
+            guarded = self._guard_repository_writes(client, stream)
+            self._reject_inbox_job(str(entry.get("name") or ""), error, github=guarded, stream=stream)
+        except Exception:
+            self.statistics.increment(errors=1)
+            LOG.exception("Could not reject invalid queue item %s", entry.get("name"))
+        finally:
+            if client is not None:
+                client.close()
+
+    def run_forever(self) -> None:
+        self._prepare_streams()
+        self.sandbox.start()
+        self._status(
+            f"Cloud Agent подключён: потоков {len(self.streams)}, "
+            f"одновременно выполняется до {self.max_concurrent_jobs} заданий."
+        )
+        grouped: dict[tuple[str, str], list[dict]] = {}
+        for stream in self.streams:
+            grouped.setdefault((stream["repository"], stream["branch"]), []).append(stream)
+        source_groups = list(grouped.items())
+        source_cursor = 0
+        active: dict[object, tuple[str, str, str, str]] = {};
+        active_keys: set[tuple[str, str, str]] = set()
+        active_stream_ids: set[str] = set()
+        connection_lost: set[tuple[str, str]] = set()
+        executor = ThreadPoolExecutor(
+            max_workers=self.max_concurrent_jobs, thread_name_prefix="CloudAgentStream"
+        )
+        try:
+            while not self._is_stopped():
+                for future, key in list(active.items()):
+                    if future.done():
+                        try:
+                            future.result()
+                        except Exception:
+                            LOG.exception("Stream worker ended unexpectedly: %s", key)
+                        active.pop(future, None)
+                        active_keys.discard(key[:3])
+                        active_stream_ids.discard(key[3])
+                if self._is_paused():
+                    self.stop_event.wait(1)
+                    continue
+                ordered_sources = source_groups[source_cursor:] + source_groups[:source_cursor]
+                for source_key, source_streams in ordered_sources:
+                    if self._is_stopped() or self._is_paused() or len(active) >= self.max_concurrent_jobs:
+                        break
+                    poll_stream = None
+                    entries = None
+                    last_error = None
+                    for candidate in source_streams:
+                        try:
+                            entries = candidate["client"].list_dir("inbox")
+                            poll_stream = candidate
+                            break
+                        except Exception as exc:
+                            last_error = exc
+                    if poll_stream is None:
+                        if source_key not in connection_lost:
+                            LOG.warning(
+                                "Queue connection failed for %s/%s: %s",
+                                source_key[0], source_key[1], last_error,
+                            )
+                            self.statistics.increment(errors=1)
+                            connection_lost.add(source_key)
+                        self._status(
+                            f"Очередь {source_key[0]} / {source_key[1]} временно недоступна."
+                        )
+                        continue
+                    if source_key in connection_lost:
+                        self._speak("connection_restored", "Соединение с облаком восстановлено.")
+                        connection_lost.discard(source_key)
+                    for entry in sorted(
+                        entries or [], key=lambda item: str(item.get("name") or "").casefold()
+                    ):
+                        if len(active) >= self.max_concurrent_jobs or self._is_stopped() or self._is_paused():
+                            break
+                        filename = str(entry.get("name") or "")
+                        if not filename.endswith(".json"):
+                            continue
+                        key = (source_key[0], source_key[1], filename)
+                        if key in active_keys:
+                            continue
+                        try:
+                            raw, _sha = poll_stream["client"].read_text(f"inbox/{filename}")
+                        except Exception:
+                            LOG.exception(
+                                "Could not inspect queue item %s in %s", filename, source_key[0]
+                            )
+                            continue
+                        try:
+                            queue_job = json.loads(raw)
+                            requested_id = queue_job.get("stream_id") if isinstance(queue_job, dict) else ""
+                            selected_stream = route_stream(source_streams, requested_id)
+                            route_error = None
+                        except Exception as exc:
+                            selected_stream = poll_stream
+                            route_error = exc
+                        stream_id = str(selected_stream["id"])
+                        if stream_id in active_stream_ids:
+                            continue
+                        if route_error is not None:
+                            future = executor.submit(
+                                self._run_rejected_stream_job, entry, route_error, selected_stream
+                            )
+                        else:
+                            future = executor.submit(self._run_stream_job, entry, selected_stream)
+                        active[future] = (*key, stream_id)
+                        active_keys.add(key)
+                        active_stream_ids.add(stream_id)
+                        self._status(
+                            f"Задание {filename[:-5]} поставлено в поток «{selected_stream['name']}» "
+                            f"({len(active)}/{self.max_concurrent_jobs} активных)."
+                        )
+                        # Schedule at most one job from this repository in this round;
+                        # the next pass starts from the following repository.
+                        break
+                if source_groups:
+                    source_cursor = (source_cursor + 1) % len(source_groups)
+                if active:
+                    self.stop_event.wait(min(self.poll_seconds, 1))
+                else:
+                    self.stop_event.wait(self.poll_seconds)
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
         self._status("Cloud Agent остановлен.")
 
     def close(self) -> None:
@@ -514,10 +759,12 @@ class CloudAgent:
                     self.process_supervisor.terminate_all(recreate=True)
                 except Exception:
                     LOG.exception("Could not terminate sandbox process tree")
-        try:
-            self.github.close()
-        except Exception:
-            LOG.debug("Could not close GitHub session", exc_info=True)
+        for client in list(getattr(self, "_stream_clients", []) or [self.github]):
+            try:
+                client.close()
+            except Exception:
+                LOG.debug("Could not close GitHub session", exc_info=True)
+        self._stream_clients = []
 
 
 def configure_logging(*, clear_existing: bool = False) -> None:

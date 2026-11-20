@@ -1,0 +1,289 @@
+from __future__ import annotations
+
+import uuid
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+    QSlider, QVBoxLayout, QWidget,
+)
+
+from app.cloud_agent.streams import site_hostname, validate_branch, validate_repository, validate_stream_id
+from app.core.secret_store import protect_secret, unprotect_secret
+
+
+class StreamEditDialog(QDialog):
+    def __init__(self, primary_repository: str, primary_branch: str, stream: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.stream = dict(stream or {})
+        self.setWindowTitle("Изменение рабочего потока" if stream else "Добавление рабочего потока")
+        self.setMinimumWidth(620)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+        intro = QLabel(
+            "Поток связывает задания ChatGPT с отдельным сайтом и очередью GitHub. "
+            "Пустой репозиторий использует основной репозиторий, пустая ветка — ветку по умолчанию."
+        )
+        intro.setWordWrap(True)
+        root.addWidget(intro)
+
+        group = QGroupBox("Параметры потока")
+        form = QFormLayout(group)
+        form.setContentsMargins(15, 16, 15, 16)
+        self.name_input = QLineEdit(str(self.stream.get("name") or ""))
+        self.name_input.setPlaceholderText("Например: Сайт строительной компании")
+        form.addRow("Название", self.name_input)
+        self.site_input = QLineEdit(str(self.stream.get("site_url") or ""))
+        self.site_input.setPlaceholderText("https://example.ru")
+        form.addRow("Адрес сайта", self.site_input)
+        self.repository_input = QLineEdit(str(self.stream.get("repository") or ""))
+        self.repository_input.setPlaceholderText(f"Пусто — {primary_repository}")
+        form.addRow("GitHub-репозиторий", self.repository_input)
+        self.branch_input = QLineEdit(str(self.stream.get("branch") or ""))
+        self.branch_input.setPlaceholderText(f"Пусто — основная ветка ({primary_branch})")
+        form.addRow("Ветка", self.branch_input)
+        root.addWidget(group)
+
+        access = QGroupBox("Доступы")
+        access_form = QFormLayout(access)
+        access_form.setContentsMargins(15, 16, 15, 16)
+        self.inherit_token = QCheckBox("Использовать основной токен подключения к облаку")
+        self.inherit_token.setChecked(not bool(self.stream.get("token_enc")))
+        access_form.addRow("GitHub Token", self.inherit_token)
+        self.token_input = QLineEdit()
+        self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token_input.setPlaceholderText("Необязательно — индивидуальный Fine-grained Token")
+        if self.stream.get("token_enc"):
+            try:
+                self.token_input.setText(unprotect_secret(self.stream["token_enc"]))
+            except Exception:
+                pass
+        self.token_input.setEnabled(not self.inherit_token.isChecked())
+        self.inherit_token.toggled.connect(lambda enabled: self.token_input.setEnabled(not enabled))
+        access_form.addRow("Индивидуальный токен", self.token_input)
+        self.handler_input = QLineEdit()
+        self.handler_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.handler_input.setPlaceholderText("Необязательно — ключ PHP-обработчика этого сайта")
+        if self.stream.get("handler_key_enc"):
+            try:
+                self.handler_input.setText(unprotect_secret(self.stream["handler_key_enc"]))
+            except Exception:
+                pass
+        access_form.addRow("Ключ обработчика", self.handler_input)
+        self.enabled_input = QCheckBox("Поток включён")
+        self.enabled_input.setChecked(bool(self.stream.get("enabled", True)))
+        access_form.addRow("Состояние", self.enabled_input)
+        root.addWidget(access)
+
+        stream_id = self.stream.get("id") or ("stream_" + uuid.uuid4().hex[:10])
+        self.id_label = QLabel(f"ID потока: {stream_id}")
+        self.id_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.id_label.setObjectName("PageSubtitle")
+        root.addWidget(self.id_label)
+        note = QLabel(
+            "Основной токен обновления приложения здесь не используется. "
+            "Ключ PHP-обработчика каждого дополнительного сайта задаётся отдельно."
+        )
+        note.setWordWrap(True)
+        note.setObjectName("PageSubtitle")
+        root.addWidget(note)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText("Сохранить поток")
+        buttons.accepted.connect(self._validate_and_accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    def _validate_and_accept(self) -> None:
+        name = self.name_input.text().strip()
+        if not name or len(name) > 100:
+            QMessageBox.warning(self, "Название потока", "Укажи название длиной до 100 символов.")
+            return
+        try:
+            site_hostname(self.site_input.text())
+            repository = validate_repository(self.repository_input.text(), allow_empty=True)
+            branch = validate_branch(self.branch_input.text(), allow_empty=True)
+            stream_id = validate_stream_id(self.stream.get("id") or self.id_label.text().split(": ", 1)[-1])
+        except ValueError as exc:
+            QMessageBox.warning(self, "Проверь параметры потока", str(exc))
+            return
+        token = "" if self.inherit_token.isChecked() else self.token_input.text().strip()
+        if token and len(token) < 20:
+            QMessageBox.warning(self, "GitHub Token", "Индивидуальный токен слишком короткий.")
+            return
+        handler_key = self.handler_input.text().strip()
+        self.stream_data = {
+            "id": stream_id, "name": name, "site_url": self.site_input.text().strip(),
+            "repository": repository, "branch": branch,
+            "token_enc": protect_secret(token) if token else "",
+            "handler_key_enc": protect_secret(handler_key) if handler_key else "",
+            "enabled": self.enabled_input.isChecked(),
+        }
+        self.accept()
+
+
+class StreamsPage(QWidget):
+    streamsChanged = Signal()
+
+    def __init__(self, config, parent=None):
+        super().__init__(parent)
+        self.config = config
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
+
+        defaults = self.config.snapshot().get("cloud_agent", {})
+        pool_group = QGroupBox("Одновременное выполнение")
+        pool_layout = QVBoxLayout(pool_group)
+        pool_layout.setContentsMargins(16, 14, 16, 14)
+        self.worker_slider = QSlider(Qt.Orientation.Horizontal)
+        self.worker_slider.setRange(1, 8)
+        try:
+            workers = max(1, min(8, int(defaults.get("max_concurrent_jobs", 2))))
+        except (TypeError, ValueError):
+            workers = 2
+        self.worker_slider.setValue(workers)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Максимум одновременных заданий"))
+        self.worker_value = QLabel(str(workers))
+        self.worker_value.setMinimumWidth(24)
+        row.addWidget(self.worker_slider, 1)
+        row.addWidget(self.worker_value)
+        pool_layout.addLayout(row)
+        self.worker_slider.valueChanged.connect(lambda value: self.worker_value.setText(str(value)))
+        self.worker_save_button = QPushButton("Сохранить число исполнителей")
+        self.worker_save_button.clicked.connect(self._save_workers)
+        pool_layout.addWidget(self.worker_save_button, 0, Qt.AlignmentFlag.AlignLeft)
+        root.addWidget(pool_group)
+
+        info = QGroupBox("Рабочие потоки и репозитории")
+        info_layout = QVBoxLayout(info)
+        info_layout.setContentsMargins(16, 14, 16, 14)
+        label = QLabel(
+            "У каждого потока свои сайт, репозиторий и ветка. Индивидуальный GitHub Token необязателен: "
+            "при пустом поле используется основной токен подключения к облаку. "
+            "Токен обновления Cloud Agent полностью отделён."
+        )
+        label.setWordWrap(True)
+        info_layout.addWidget(label)
+        root.addWidget(info)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setMinimumHeight(220)
+        self.list_widget.currentRowChanged.connect(self._update_actions)
+        root.addWidget(self.list_widget, 1)
+        actions = QHBoxLayout()
+        self.add_button = QPushButton("Добавить поток")
+        self.add_button.setProperty("primary", True)
+        self.add_button.clicked.connect(self._add)
+        self.edit_button = QPushButton("Изменить")
+        self.edit_button.clicked.connect(self._edit)
+        self.remove_button = QPushButton("Удалить")
+        self.remove_button.clicked.connect(self._remove)
+        actions.addWidget(self.add_button)
+        actions.addWidget(self.edit_button)
+        actions.addWidget(self.remove_button)
+        actions.addStretch(1)
+        root.addLayout(actions)
+        self.status = QLabel()
+        self.status.setObjectName("PageSubtitle")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+        self.refresh()
+
+    def _records(self) -> list[dict]:
+        return list(self.config.snapshot().get("cloud_agent", {}).get("streams") or [])
+
+    def refresh(self) -> None:
+        self.list_widget.clear()
+        records = self._records()
+        cloud = self.config.snapshot().get("cloud_agent", {})
+        main_repo = str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
+        main_branch = str(cloud.get("branch") or "main")
+        self.list_widget.addItem(f"Основной поток  ·  {main_repo} / {main_branch}")
+        for record in records:
+            repo = str(record.get("repository") or main_repo)
+            branch = str(record.get("branch") or (main_branch if repo == main_repo else "default"))
+            token_label = "индивидуальный токен" if record.get("token_enc") else "основной токен"
+            state = "включён" if record.get("enabled", True) else "отключён"
+            self.list_widget.addItem(
+                f"{record.get('name') or record.get('id')}  ·  ID: {record.get('id')}  ·  "
+                f"{repo} / {branch}  ·  {token_label}  ·  {state}"
+            )
+        self.list_widget.setCurrentRow(0)
+        self.status.setText(
+            f"Дополнительных потоков: {len(records)}. Репозиторий и ветку можно оставить пустыми, "
+            "чтобы унаследовать основные настройки."
+        )
+
+    def _update_actions(self, row: int) -> None:
+        self.edit_button.setEnabled(row > 0)
+        self.remove_button.setEnabled(row > 0)
+
+    def _save_workers(self) -> None:
+        try:
+            self.config.save({"cloud_agent": {"max_concurrent_jobs": self.worker_slider.value()}})
+        except Exception as exc:
+            QMessageBox.critical(self, "Не удалось сохранить", str(exc))
+            return
+        self.streamsChanged.emit()
+        self.status.setText(
+            f"Сохранено: одновременно будет выполняться до {self.worker_slider.value()} заданий."
+        )
+
+    def _save_records(self, records: list[dict]) -> None:
+        self.config.save({"cloud_agent": {"streams": records}})
+        self.refresh()
+        self.streamsChanged.emit()
+
+    def _dialog(self, stream: dict | None = None):
+        cloud = self.config.snapshot().get("cloud_agent", {})
+        return StreamEditDialog(
+            str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent"),
+            str(cloud.get("branch") or "main"), stream=stream, parent=self,
+        )
+
+    def _add(self) -> None:
+        dialog = self._dialog()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            records = self._records()
+            records.append(dialog.stream_data)
+            try:
+                self._save_records(records)
+            except Exception as exc:
+                QMessageBox.critical(self, "Не удалось сохранить поток", str(exc))
+
+    def _edit(self) -> None:
+        row = self.list_widget.currentRow()
+        if row <= 0:
+            return
+        records = self._records()
+        dialog = self._dialog(records[row - 1])
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            records[row - 1] = dialog.stream_data
+            try:
+                self._save_records(records)
+            except Exception as exc:
+                QMessageBox.critical(self, "Не удалось сохранить поток", str(exc))
+
+    def _remove(self) -> None:
+        row = self.list_widget.currentRow()
+        if row <= 0:
+            return
+        records = self._records()
+        record = records[row - 1]
+        answer = QMessageBox.question(
+            self, "Удалить рабочий поток",
+            f"Удалить поток «{record.get('name') or record.get('id')}»?\n"
+            "Сам GitHub-репозиторий и его файлы останутся нетронутыми.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            del records[row - 1]
+            try:
+                self._save_records(records)
+            except Exception as exc:
+                QMessageBox.critical(self, "Не удалось удалить поток", str(exc))

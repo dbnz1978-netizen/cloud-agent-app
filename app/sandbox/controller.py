@@ -216,7 +216,28 @@ class SandboxController:
 
     def _settings(self) -> dict:
         self.root = resolve_sandbox_path(self.config)
-        return read_settings(self.root)
+        settings = read_settings(self.root)
+        cloud_cfg = self.config.snapshot().get("cloud_agent", {})
+        try:
+            requested_workers = max(1, min(8, int(cloud_cfg.get("max_concurrent_jobs", 2))))
+        except (TypeError, ValueError, OverflowError):
+            requested_workers = 2
+        # Keep the sandbox service pool at least as large as Cloud Agent's
+        # dispatcher limit. Never lower a manually configured larger pool.
+        desired_workers = max(int(settings.get("max_workers", 4)), requested_workers)
+        if desired_workers != int(settings.get("max_workers", 4)):
+            settings["max_workers"] = desired_workers
+            path = self.root / ".deepseekchat_service.json"
+            if _is_link_or_junction(path):
+                raise RuntimeError("Файл настроек общего сервиса является ссылкой; изменение числа исполнителей отменено.")
+            temporary = path.with_name(path.name + f".{uuid.uuid4().hex}.tmp")
+            try:
+                temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(temporary, path)
+            except OSError as exc:
+                temporary.unlink(missing_ok=True)
+                raise RuntimeError(f"Не удалось сохранить число исполнителей песочницы: {exc}") from exc
+        return settings
 
     def _health(self, timeout: float = 0.7) -> dict | None:
         settings = self._settings()
@@ -471,6 +492,34 @@ class SandboxController:
             if health:
                 if not _same_path(health.get("root", ""), self.root):
                     raise RuntimeError("Порт общего сервиса уже занят сервисом другой папки sandbox. Все приложения должны использовать одну общую папку.")
+
+                # Parallel Cloud Agent jobs share one service process and its worker pool.
+                # Reuse only the process launched and supervised by this controller; a
+                # service started by another application is still stopped below so its
+                # child processes remain inside this app's crash-safe Job Object.
+                own_process = self._service_proc
+                if own_process is not None and own_process.poll() is None:
+                    try:
+                        running_version = int(health.get("version", 1))
+                        running_workers = int(health.get("workers", 0) or 0)
+                    except (TypeError, ValueError):
+                        running_version = 1
+                        running_workers = 0
+                    if running_version >= SERVICE_VERSION and running_workers >= int(settings["max_workers"]):
+                        try:
+                            self._ensure_client_session()
+                            self._log(
+                                f"Используется общий сервис песочницы: http://127.0.0.1:{settings['port']}; "
+                                f"исполнителей: {running_workers}"
+                            )
+                            return
+                        except Exception:
+                            _LOG.debug("Existing sandbox service is draining; restart it safely", exc_info=True)
+                    elif running_version >= SERVICE_VERSION:
+                        _LOG.info(
+                            "Restarting shared sandbox to apply worker pool size: %s -> %s",
+                            running_workers, settings["max_workers"],
+                        )
 
                 # Cloud Agent owns this dedicated portable sandbox. Never attach to a
                 # pre-existing service: its already-running children would not be added
