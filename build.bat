@@ -40,6 +40,13 @@ if not exist "%TEMP_DIST%\CloudAgent_Portable\CloudAgent.exe" (
     goto :error
 )
 
+%PY% -m PyInstaller --noconfirm --clean --onefile --distpath "%TEMP_DIST%\Updater" --workpath "%TEMP_WORK%\Updater" CloudAgentUpdater.spec
+if errorlevel 1 goto :error
+if not exist "%TEMP_DIST%\Updater\CloudAgentUpdater.exe" (
+    echo ERROR: CloudAgentUpdater.exe was not created.
+    goto :error
+)
+
 
 echo [5/6] Publishing application beside the source folder...
 rem Replace only application binaries. Preserve local config, sandbox runtime, logs and jobs.
@@ -61,6 +68,10 @@ copy /y "bootstrap\README_RU.md" "%OUT_DIR%\bootstrap\README_RU.md" >nul
 if not exist "%OUT_DIR%\bootstrap\package" mkdir "%OUT_DIR%\bootstrap\package"
 xcopy /e /i /y "bootstrap\package" "%OUT_DIR%\bootstrap\package" >nul
 copy /y "docs\RESTORE_RUNTIME_RU.md" "%OUT_DIR%\ИНСТРУКЦИЯ_ПЕРЕНОСИМОСТЬ_RU.md" >nul
+copy /y "VERSION" "%OUT_DIR%\VERSION" >nul
+if not exist "%OUT_DIR%\updates" mkdir "%OUT_DIR%\updates"
+copy /y "%TEMP_DIST%\Updater\CloudAgentUpdater.exe" "%OUT_DIR%\updates\CloudAgentUpdater.exe" >nul
+if errorlevel 1 goto :error
 
 rem Bootstrap a fresh portable folder with existing local settings and runtime, but never overwrite output-side user data.
 if not defined CI (
