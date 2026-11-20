@@ -65,6 +65,7 @@ class ProgressIndicator(QWidget):
 
     def show(self) -> None:
         self._active = True
+        super().show()
         self.progress_bar.show()
         self._sync_value_visibility()
 
