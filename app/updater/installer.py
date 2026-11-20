@@ -238,6 +238,35 @@ def _install_python_runtime_requirements(root: Path, python_executable: str | No
             + detail[-1500:]
         )
 
+def _safe_destination(root: Path, relative: str) -> Path:
+    """Create parent folders without following links outside the install root."""
+    root_real = Path(root).resolve()
+    current = root_real
+    parts = PurePosixPath(relative).parts
+    for component in parts[:-1]:
+        current = current / component
+        if current.is_symlink():
+            raise InstallerError(f"Символическая ссылка внутри папки приложения запрещена: {relative}")
+        if current.exists() and not current.is_dir():
+            raise InstallerError(f"Ожидался каталог, но найден файл: {current}")
+        current.mkdir(exist_ok=True)
+        resolved = current.resolve()
+        try:
+            resolved.relative_to(root_real)
+        except ValueError as exc:
+            raise InstallerError(f"Путь обновления выходит за пределы папки Cloud Agent: {relative}") from exc
+        current = resolved
+
+    destination = current / parts[-1]
+    if destination.is_symlink():
+        raise InstallerError(f"Нельзя заменять символическую ссылку в папке приложения: {relative}")
+    try:
+        destination.parent.resolve().relative_to(root_real)
+    except ValueError as exc:
+        raise InstallerError(f"Путь обновления выходит за пределы папки Cloud Agent: {relative}") from exc
+    return destination
+
+
 def apply_update(
     archive_path: Path,
     target_root: Path,
@@ -264,16 +293,17 @@ def apply_update(
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_root = target_root / "updates" / "backups" / f"{version}-{stamp}"
-    stage_root = Path(tempfile.mkdtemp(prefix="cloud-agent-stage-"))
+    updates_root = target_root / "updates"
+    updates_root.mkdir(parents=True, exist_ok=True)
+    stage_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=updates_root))
     installed: list[tuple[Path, Path | None]] = []
     try:
         staged_files = _stage_archive(archive_path, stage_root)
 
         backup_manifest: list[dict[str, object]] = []
         for relative, staged in staged_files:
-            destination = target_root.joinpath(*PurePosixPath(relative).parts)
-            # The safe ZIP path check above prevents traversal outside target_root.
-            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination = _safe_destination(target_root, relative)
+            # Destination parents are checked for symlinks and constrained to target_root.
             previous: Path | None = None
             if destination.exists():
                 if destination.is_dir():
