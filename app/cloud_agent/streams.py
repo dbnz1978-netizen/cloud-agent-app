@@ -115,15 +115,36 @@ def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
             token = ""
             token_error = "Не удалось расшифровать индивидуальный GitHub Token этого потока."
         handler_error = ""
+        key = ""
+        domain = ""
         try:
-            key = unprotect_secret(record["handler_key_enc"]).strip() if record["handler_key_enc"] else ""
-            domain = extract_domain(key) if key else ""
-            if domain and record["site_hostname"] and domain != record["site_hostname"]:
-                raise ValueError("Домен ключа не совпадает с адресом сайта.")
+            if record["handler_key_enc"]:
+                key = unprotect_secret(record["handler_key_enc"]).strip()
+                if not key:
+                    raise ValueError("Индивидуальный ключ PHP-обработчика пуст.")
+                domain = extract_domain(key)
+                if record["site_hostname"] and domain != record["site_hostname"]:
+                    raise ValueError("Домен ключа не совпадает с адресом сайта.")
+            elif (
+                main_key and main_domain and record["site_hostname"]
+                and record["site_hostname"] == str(main_domain).lower()
+            ):
+                # Reuse the main handler key only when the configured site hostname
+                # is an exact match. Never send another site's key to a different host.
+                key = main_key
+                domain = str(main_domain).lower()
+            else:
+                handler_error = (
+                    "Для этого потока не настроен отдельный ключ PHP-обработчика. "
+                    "Ключ основного сайта не используется для другого домена."
+                )
         except Exception:
             key = ""
             domain = ""
-            handler_error = "Индивидуальный ключ PHP-обработчика не удалось проверить. Серверные операции для этого потока недоступны."
+            handler_error = (
+                "Индивидуальный ключ PHP-обработчика не удалось проверить. "
+                "Серверные операции для этого потока отключены."
+            )
         project_domain = domain or record["site_hostname"]
         result.append({
             **record,

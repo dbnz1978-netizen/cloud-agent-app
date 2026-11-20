@@ -298,3 +298,64 @@ def test_copyable_chat_context_resolves_primary_defaults():
     assert "stream_id: main" in context
     assert "owner/main-queue" in context
     assert "Ветка очереди: work" in context
+
+
+
+def test_additional_site_never_inherits_main_handler_key_for_a_different_domain():
+    main_domain = "main.example"
+    encoded = base64.b64encode(main_domain.encode()).decode().rstrip("=")
+    main_key = f"header.{encoded}.signature"
+    config = _cloud_config([{
+        "id": "site_other",
+        "name": "Другой сайт",
+        "site_url": "https://other.example",
+        "handler_key_enc": "",
+    }])
+
+    other = next(
+        item for item in resolve_runtime_streams(
+            config, "ghp_" + "p" * 35, (main_key, main_domain)
+        )
+        if item["id"] == "site_other"
+    )
+    assert other["handler_config"] == {}
+    assert other["handler_config_error"]
+    assert main_key not in str(other["handler_config"])
+
+
+def test_additional_stream_may_reuse_main_handler_only_for_exact_same_domain():
+    main_domain = "shared.example"
+    encoded = base64.b64encode(main_domain.encode()).decode().rstrip("=")
+    main_key = f"header.{encoded}.signature"
+    config = _cloud_config([{
+        "id": "site_same",
+        "name": "Дополнительная очередь того же сайта",
+        "site_url": "https://shared.example",
+        "handler_key_enc": "",
+    }])
+
+    same = next(
+        item for item in resolve_runtime_streams(
+            config, "ghp_" + "p" * 35, (main_key, main_domain)
+        )
+        if item["id"] == "site_same"
+    )
+    assert same["handler_config"]["api_key"] == main_key
+    assert same["handler_config"]["domain"] == main_domain
+    assert same["handler_config_error"] == ""
+
+
+def test_additional_site_without_any_handler_key_is_explicitly_blocked():
+    config = _cloud_config([{
+        "id": "site_without_key",
+        "name": "Сайт без ключа",
+        "site_url": "https://site-without-key.example",
+        "handler_key_enc": "",
+    }])
+
+    stream = next(
+        item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
+        if item["id"] == "site_without_key"
+    )
+    assert stream["handler_config"] == {}
+    assert "не настроен" in stream["handler_config_error"]
