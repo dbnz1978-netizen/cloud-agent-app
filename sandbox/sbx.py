@@ -332,23 +332,76 @@ class _SiteFilesV2:
     def hash(self, path):
         return self._data(self._call({"op":"hash","path":self._legacy._path(path)}))
 
+    @staticmethod
+    def _save_resume_state(path, value):
+        state_path = pathlib.Path(path)
+        temporary = state_path.with_name(state_path.name + ".tmp")
+        temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(state_path)
+
+    @staticmethod
+    def _load_resume_state(path):
+        state_path = pathlib.Path(path)
+        try:
+            value = json.loads(state_path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else None
+        except (OSError, ValueError, TypeError):
+            return None
+
     def read_to_file(self, path, destination, chunk_size=1024*1024):
+        """Download to a .part file and resume after interruption; verify final SHA-256."""
         import hashlib
         chunk_size=max(1,min(1024*1024,int(chunk_size)))
-        target=pathlib.Path(destination); target.parent.mkdir(parents=True,exist_ok=True)
-        offset=0; expected_size=None; digest=hashlib.sha256()
-        with target.open("wb") as out:
-            while True:
-                resp=self._call({"op":"read","path":self._legacy._path(path),"offset":offset,"limit":chunk_size})
-                meta=self._data(resp); raw=base64.b64decode(meta.get("content_base64",""),validate=True)
-                if expected_size is None: expected_size=int(meta.get("size",0))
-                if raw: out.write(raw); digest.update(raw); offset+=len(raw)
-                if meta.get("eof"): break
-                if not raw: raise SbxError("files.read made no progress before EOF.")
-        if expected_size is not None and offset!=expected_size: raise SbxError("Downloaded file size mismatch.")
+        target=pathlib.Path(destination)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        remote_path=self._legacy._path(path)
         remote=self.hash(path)
-        if remote.get("sha256") and remote["sha256"]!=digest.hexdigest(): raise SbxError("Remote SHA-256 mismatch.")
-        return {"path":str(target),"bytes":offset,"sha256":digest.hexdigest()}
+        expected_size=int(remote.get("size",-1))
+        expected_hash=str(remote.get("sha256") or "")
+        if expected_size<0 or len(expected_hash)!=64:
+            raise SbxError("Remote hash response did not include a valid size and SHA-256.")
+        partial=target.with_name(target.name+".cloudagent-part")
+        state_path=target.with_name(target.name+".cloudagent-download.json")
+        state=self._load_resume_state(state_path)
+        resume_ok=(state is not None and state.get("path")==remote_path
+                   and state.get("size")==expected_size and state.get("sha256")==expected_hash
+                   and partial.is_file() and partial.stat().st_size<=expected_size)
+        if not resume_ok:
+            partial.unlink(missing_ok=True)
+            state={"path":remote_path,"size":expected_size,"sha256":expected_hash}
+            self._save_resume_state(state_path,state)
+        offset=partial.stat().st_size if partial.exists() else 0
+        digest=hashlib.sha256()
+        if offset:
+            with partial.open("rb") as existing:
+                for block in iter(lambda:existing.read(1024*1024),b""):
+                    digest.update(block)
+        try:
+            with partial.open("ab" if offset else "wb") as out:
+                while offset<expected_size:
+                    response=self._call({"op":"read","path":remote_path,"offset":offset,"limit":chunk_size})
+                    meta=self._data(response)
+                    raw=base64.b64decode(meta.get("content_base64",""),validate=True)
+                    if not raw:
+                        if meta.get("eof") and offset==expected_size: break
+                        raise SbxError("files.read made no progress before EOF.")
+                    if offset+len(raw)>expected_size:
+                        raise SbxError("Remote file grew during download; refusing to append beyond initial size.")
+                    out.write(raw); out.flush()
+                    digest.update(raw); offset+=len(raw)
+                    self._save_resume_state(state_path,{"path":remote_path,"size":expected_size,
+                        "sha256":expected_hash,"received_bytes":offset})
+            if offset!=expected_size or digest.hexdigest()!=expected_hash:
+                raise SbxError("Downloaded file size or SHA-256 does not match the remote snapshot.")
+            # Confirm the source did not change while the transfer was in progress.
+            current=self.hash(path)
+            if current.get("sha256")!=expected_hash or int(current.get("size",-1))!=expected_size:
+                raise SbxError("Remote file changed during download; partial file retained for diagnosis.")
+            partial.replace(target)
+            state_path.unlink(missing_ok=True)
+            return {"path":str(target),"bytes":offset,"sha256":digest.hexdigest(),"resumed":bool(offset and state.get("received_bytes"))}
+        except Exception as exc:
+            raise SbxError(f"Download interrupted; verified partial data is retained at {partial}: {exc}") from exc
 
     def upload_status(self, upload_id):
         return self._data(self._call({"op":"upload_status","upload_id":str(upload_id)}))
@@ -357,19 +410,37 @@ class _SiteFilesV2:
         return self._data(self._call({"op":"upload_abort","upload_id":str(upload_id)}))
 
     def write_file(self, path, source, overwrite=False, upload_id=None, chunk_size=1024*1024):
+        """Upload with a persistent resume manifest and SHA-256 verification."""
         import hashlib
         src=pathlib.Path(source)
         if not src.is_file(): raise SbxError(f"Upload source does not exist: {src}")
-        total=src.stat().st_size; chunk_size=max(1,min(1024*1024,int(chunk_size)))
+        total=src.stat().st_size
+        chunk_size=max(1,min(1024*1024,int(chunk_size)))
         digest=hashlib.sha256()
-        with src.open("rb") as f:
-            for block in iter(lambda:f.read(1024*1024),b""): digest.update(block)
-        sha=digest.hexdigest(); remote_path=self._legacy._path(path)
+        with src.open("rb") as stream:
+            for block in iter(lambda:stream.read(1024*1024),b""): digest.update(block)
+        sha=digest.hexdigest()
+        remote_path=self._legacy._path(path)
+        state_path=src.with_name(src.name+".cloudagent-upload.json")
+        state=self._load_resume_state(state_path)
+        if upload_id is None and state is not None:
+            if (state.get("source")==str(src.resolve()) and state.get("path")==remote_path
+                and state.get("total_bytes")==total and state.get("sha256")==sha):
+                upload_id=str(state.get("upload_id") or "") or None
+            else:
+                previous=str(state.get("upload_id") or "")
+                if previous:
+                    try: self.upload_abort(previous)
+                    except Exception: pass
+                state_path.unlink(missing_ok=True)
+                state=None
+
         if upload_id:
-            state=self.upload_status(upload_id)
-            if state.get("path")!=remote_path or int(state.get("total_bytes",-1))!=total or state.get("sha256") not in ("",sha):
+            remote_state=self.upload_status(upload_id)
+            if (remote_state.get("path")!=remote_path or int(remote_state.get("total_bytes",-1))!=total
+                or remote_state.get("sha256") not in ("",sha)):
                 raise SbxError("Upload resume session does not match the source file.")
-            offset=int(state.get("received_bytes",0))
+            offset=int(remote_state.get("received_bytes",0))
         else:
             expected=""
             if overwrite:
@@ -378,28 +449,57 @@ class _SiteFilesV2:
             begin={"op":"upload_begin","path":remote_path,"total_bytes":total,"sha256":sha,
                    "create_parents":True,"overwrite":bool(overwrite)}
             if expected: begin["expected_target_sha256"]=expected
-            state=self._data(self._call(begin)); upload_id=state["upload_id"]; offset=int(state.get("next_offset",0))
-        with src.open("rb") as f:
+            created=self._data(self._call(begin))
+            upload_id=str(created["upload_id"])
+            offset=int(created.get("next_offset",0))
+        state={"upload_id":upload_id,"source":str(src.resolve()),"path":remote_path,
+               "total_bytes":total,"sha256":sha}
+        self._save_resume_state(state_path,state)
+        with src.open("rb") as stream:
             while offset<total:
-                f.seek(offset); chunk=f.read(min(chunk_size,total-offset))
+                stream.seek(offset)
+                chunk=stream.read(min(chunk_size,total-offset))
                 if not chunk: raise SbxError("Upload source ended before the announced size.")
-                retries=0
-                while True:
+                sent=False
+                for attempt in range(3):
                     try:
-                        state=self._data(self._call({"op":"upload_chunk","upload_id":upload_id,
+                        chunk_state=self._data(self._call({"op":"upload_chunk","upload_id":upload_id,
                             "offset":offset,"content_base64":base64.b64encode(chunk).decode("ascii")}))
-                        offset=int(state.get("received_bytes",offset+len(chunk)))
+                        next_offset=int(chunk_state.get("received_bytes",offset+len(chunk)))
+                        if next_offset!=offset+len(chunk):
+                            raise SbxError("Server acknowledged an unexpected upload offset.")
+                        offset=next_offset
+                        sent=True
                         break
-                    except Exception:
-                        retries+=1
-                        if retries>=3: raise
-                        remote=self.upload_status(upload_id); remote_offset=int(remote.get("received_bytes",offset))
-                        if remote_offset==offset+len(chunk): offset=remote_offset; break
-                        if remote_offset<0 or remote_offset>total: raise SbxError("Invalid remote upload offset.")
+                    except Exception as exc:
+                        try:
+                            remote_state=self.upload_status(upload_id)
+                            remote_offset=int(remote_state.get("received_bytes",offset))
+                        except Exception:
+                            if attempt==2: raise SbxError(f"Upload interrupted; resume ID {upload_id} retained: {exc}") from exc
+                            continue
+                        if remote_offset==offset+len(chunk):
+                            offset=remote_offset
+                            sent=True
+                            break
+                        if remote_offset==offset:
+                            if attempt==2:
+                                raise SbxError(f"Upload interrupted; resume ID {upload_id} retained: {exc}") from exc
+                            continue
+                        if remote_offset<0 or remote_offset>total:
+                            raise SbxError("Server returned an invalid upload offset.")
+                        # The server session is authoritative; resume at its exact byte boundary.
                         offset=remote_offset
+                        sent=True
                         break
+                if not sent:
+                    raise SbxError(f"Upload interrupted; resume ID {upload_id} retained.")
+                state["received_bytes"]=offset
+                self._save_resume_state(state_path,state)
         result=self._data(self._call({"op":"upload_commit","upload_id":upload_id}))
-        if result.get("sha256") and result["sha256"]!=sha: raise SbxError("Committed file SHA-256 mismatch.")
+        if int(result.get("bytes",-1))!=total or result.get("sha256")!=sha:
+            raise SbxError("Committed file size or SHA-256 does not match the source; resume state retained.")
+        state_path.unlink(missing_ok=True)
         return result
 
     def backup_list(self, limit=100, cursor=0):
@@ -442,28 +542,61 @@ class _SiteFilesV2:
         return self._data(self._call({"op":"db_export_create"}))
 
     def db_export_to_file(self, destination, export_id=None):
+        """Download SQL export resumably; keep export ID/partial bytes in sidecar state."""
         import hashlib
-        target=pathlib.Path(destination); target.parent.mkdir(parents=True,exist_ok=True)
-        if not export_id: export_id=self.db_export_create()["export_id"]
-        offset=target.stat().st_size if target.exists() else 0
+        target=pathlib.Path(destination)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        partial=target.with_name(target.name+".cloudagent-part")
+        state_path=target.with_name(target.name+".cloudagent-db-export.json")
+        state=self._load_resume_state(state_path)
+        if export_id is None and state is not None:
+            export_id=str(state.get("export_id") or "") or None
+        if export_id is None:
+            created=self.db_export_create()
+            export_id=str(created["export_id"])
+            state={"export_id":export_id,"size_bytes":int(created.get("size_bytes",0)),
+                   "sha256":str(created.get("sha256") or "")}
+            self._save_resume_state(state_path,state)
+        else:
+            state=state or {"export_id":export_id}
+            state["export_id"]=export_id
+            self._save_resume_state(state_path,state)
+        offset=partial.stat().st_size if partial.exists() else 0
         digest=hashlib.sha256()
         if offset:
-            with target.open("rb") as existing:
+            with partial.open("rb") as existing:
                 for block in iter(lambda:existing.read(1024*1024),b""): digest.update(block)
-        total=None; expected=None
-        with target.open("ab" if offset else "wb") as out:
-            while total is None or offset<total:
-                data=self._data(self._call({"op":"db_export_read","export_id":export_id,
-                    "offset":offset,"limit":1024*1024}))
-                total=int(data.get("size_bytes",0)); expected=data.get("sha256")
-                chunk=base64.b64decode(data.get("content_base64",""),validate=True)
-                if chunk: out.write(chunk); digest.update(chunk); offset+=len(chunk)
-                if data.get("eof"): break
-                if not chunk: raise SbxError("Database export download made no progress.")
-        if total is not None and offset!=total: raise SbxError("Database export size mismatch.")
-        if expected and digest.hexdigest()!=expected: raise SbxError("Database export SHA-256 mismatch.")
-        self._call({"op":"db_export_delete","export_id":export_id})
-        return {"path":str(target),"export_id":export_id,"bytes":offset,"sha256":digest.hexdigest()}
+        expected=str(state.get("sha256") or "")
+        total=int(state.get("size_bytes",0) or 0)
+        if total and offset>total:
+            partial.unlink(missing_ok=True); offset=0; digest=hashlib.sha256()
+        try:
+            with partial.open("ab" if offset else "wb") as out:
+                while not total or offset<total:
+                    data=self._data(self._call({"op":"db_export_read","export_id":export_id,
+                        "offset":offset,"limit":1024*1024}))
+                    total=int(data.get("size_bytes",total))
+                    expected=str(data.get("sha256") or expected)
+                    chunk=base64.b64decode(data.get("content_base64",""),validate=True)
+                    if chunk:
+                        out.write(chunk); out.flush()
+                        digest.update(chunk); offset+=len(chunk)
+                    if data.get("eof"): break
+                    if not chunk: raise SbxError("Database export download made no progress.")
+                    self._save_resume_state(state_path,{"export_id":export_id,"size_bytes":total,
+                        "sha256":expected,"received_bytes":offset})
+            if offset!=total or (expected and digest.hexdigest()!=expected):
+                raise SbxError("Database export size or SHA-256 mismatch.")
+            partial.replace(target)
+            cleanup_warning=""
+            try: self._call({"op":"db_export_delete","export_id":export_id})
+            except Exception as exc: cleanup_warning=str(exc)
+            state_path.unlink(missing_ok=True)
+            return {"path":str(target),"export_id":export_id,"bytes":offset,
+                    "sha256":digest.hexdigest(),"cleanup_warning":cleanup_warning}
+        except Exception as exc:
+            raise SbxError(f"Database export interrupted; resume ID {export_id} retained: {exc}") from exc
+
 
 
 

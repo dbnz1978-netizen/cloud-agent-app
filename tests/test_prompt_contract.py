@@ -35,3 +35,10 @@ def test_security_rules_reserve_runtime_queue_repository():
     security = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SECURITY_RULES_RU.md")
     assert "dbnz1978-netizen/chatgpt-cloud-agent" in security
     assert "runtime-репозитори" in security
+
+
+def test_php_handler_prompt_requires_the_injected_site_root_contract():
+    prompt = read("bootstrap/package/CHATGPT_INSTRUCTIONS/CHATGPT_CLOUD_AGENT_PROMPT_RU.md")
+    assert "DCH_SITE_ROOT" in prompt
+    assert "не используй `dirname(__DIR__)`" in prompt
+    assert "sbx.files_v2.capabilities()" in prompt
