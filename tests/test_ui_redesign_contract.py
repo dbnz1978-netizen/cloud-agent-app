@@ -94,7 +94,7 @@ def test_sync_runs_in_background_and_guards_duplicate_or_exit_during_upload():
         "self._sync_preview_thread.start()",
         "self._sync_apply_thread.start()",
         "if self._sync_busy or self._github_busy:",
-        "if self._sync_busy or self._github_busy:\n            QMessageBox.information(",
+        "if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy:\\n            QMessageBox.information(",
         "self.sync_progress.setVisible(busy)",
     ]:
         assert item in source
