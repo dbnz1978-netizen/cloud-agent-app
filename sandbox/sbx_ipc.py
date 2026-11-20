@@ -18,7 +18,7 @@ from ctypes import wintypes
 from typing import Any
 
 BROKER_VERSION = 1
-MAX_MESSAGE_BYTES = 256 * 1024
+MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 SUPPORTED_OPERATIONS = frozenset({"ping", "site", "php", "http", "fs"})
 _FORBIDDEN_FIELDS = frozenset({
     "api_key", "apikey", "secret", "password", "token", "authorization",
@@ -65,7 +65,7 @@ def _win32_error(operation: str) -> BrokerError:
 
 def _encode_frame(message: bytes) -> bytes:
     if not isinstance(message, bytes) or not message or len(message) > MAX_MESSAGE_BYTES:
-        raise BrokerError("Broker message is empty or exceeds the 256 KB limit.")
+        raise BrokerError("Broker message is empty or exceeds the 2 MB limit.")
     return struct.pack("<I", len(message)) + message
 
 
@@ -204,7 +204,7 @@ def request(operation: str, payload: dict[str, Any] | None = None,
         "payload": payload,
     }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if not message or len(message) > MAX_MESSAGE_BYTES:
-        raise BrokerError("Broker request exceeds the 256 KB message limit.")
+        raise BrokerError("Broker request exceeds the 2 MB message limit.")
     frame = _encode_frame(message)
 
     with _LOCK:

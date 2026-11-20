@@ -263,7 +263,212 @@ class _SiteFiles:
                            "create_parents": bool(create_parents)})
 
 
+
+
+class _SiteFilesV2:
+    """Additive API-v2 helpers; legacy sbx.files keeps its old method signatures."""
+    def __init__(self, legacy):
+        self._legacy = legacy
+
+    def _call(self, payload):
+        return self._legacy._call(payload)
+
+    @staticmethod
+    def _data(response):
+        if not isinstance(response, dict):
+            raise SbxError("Site Files API returned a non-object response.")
+        body = response.get("json")
+        if not isinstance(body, dict) and isinstance(response.get("text"), str):
+            try: body = json.loads(response["text"])
+            except Exception: body = None
+        if not isinstance(body, dict):
+            raise SbxError(response.get("text") or "Site Files API returned an unreadable response.")
+        if not response.get("ok", False) or not body.get("ok", False):
+            raise SbxError(str(body.get("message") or response.get("text") or "Site Files API request failed."))
+        fs = body.get("fs")
+        if not isinstance(fs, dict):
+            raise SbxError("Site Files API response does not contain fs data.")
+        return fs
+
+    def capabilities(self):
+        return self._data(self._call({"op":"capabilities"}))
+
+    def list_all(self, path="", limit=1000):
+        items, cursor = [], 0
+        for _ in range(100000):
+            page = self._data(self._call({"op":"list","path":self._legacy._path(path,True),"limit":int(limit),"cursor":cursor}))
+            items.extend(page.get("items") or [])
+            if not page.get("has_more"): return items
+            nxt=page.get("next_cursor")
+            if type(nxt) is not int or nxt<=cursor: raise SbxError("files.list returned an invalid next_cursor.")
+            cursor=nxt
+        raise SbxError("files.list_all exceeded its page ceiling.")
+
+    def walk_all(self, path="", limit=500, max_depth=64, max_entries=500000, include_hidden=True):
+        normalized=self._legacy._path(path,True)
+        first=self._data(self._call({"op":"walk","path":normalized,"limit":int(limit),"cursor":0,
+            "max_depth":int(max_depth),"max_entries":int(max_entries),"include_hidden":bool(include_hidden)}))
+        items=list(first.get("items") or []); scan_id=first.get("scan_id")
+        if not scan_id: return items
+        if not first.get("has_more"):
+            try: self._call({"op":"walk_close","scan_id":scan_id})
+            except Exception: pass
+            return items
+        cursor=first.get("next_cursor")
+        try:
+            while True:
+                page=self._data(self._call({"op":"walk","path":normalized,"limit":int(limit),"cursor":cursor,
+                    "scan_id":scan_id,"max_depth":int(max_depth),"max_entries":int(max_entries),
+                    "include_hidden":bool(include_hidden)}))
+                items.extend(page.get("items") or [])
+                if not page.get("has_more"): return items
+                nxt=page.get("next_cursor")
+                if type(nxt) is not int or nxt<=cursor: raise SbxError("files.walk returned an invalid next_cursor.")
+                cursor=nxt
+        finally:
+            try: self._call({"op":"walk_close","scan_id":scan_id})
+            except Exception: pass
+
+    def hash(self, path):
+        return self._data(self._call({"op":"hash","path":self._legacy._path(path)}))
+
+    def read_to_file(self, path, destination, chunk_size=1024*1024):
+        import hashlib
+        chunk_size=max(1,min(1024*1024,int(chunk_size)))
+        target=pathlib.Path(destination); target.parent.mkdir(parents=True,exist_ok=True)
+        offset=0; expected_size=None; digest=hashlib.sha256()
+        with target.open("wb") as out:
+            while True:
+                resp=self._call({"op":"read","path":self._legacy._path(path),"offset":offset,"limit":chunk_size})
+                meta=self._data(resp); raw=base64.b64decode(meta.get("content_base64",""),validate=True)
+                if expected_size is None: expected_size=int(meta.get("size",0))
+                if raw: out.write(raw); digest.update(raw); offset+=len(raw)
+                if meta.get("eof"): break
+                if not raw: raise SbxError("files.read made no progress before EOF.")
+        if expected_size is not None and offset!=expected_size: raise SbxError("Downloaded file size mismatch.")
+        remote=self.hash(path)
+        if remote.get("sha256") and remote["sha256"]!=digest.hexdigest(): raise SbxError("Remote SHA-256 mismatch.")
+        return {"path":str(target),"bytes":offset,"sha256":digest.hexdigest()}
+
+    def upload_status(self, upload_id):
+        return self._data(self._call({"op":"upload_status","upload_id":str(upload_id)}))
+
+    def upload_abort(self, upload_id):
+        return self._data(self._call({"op":"upload_abort","upload_id":str(upload_id)}))
+
+    def write_file(self, path, source, overwrite=False, upload_id=None, chunk_size=1024*1024):
+        import hashlib
+        src=pathlib.Path(source)
+        if not src.is_file(): raise SbxError(f"Upload source does not exist: {src}")
+        total=src.stat().st_size; chunk_size=max(1,min(1024*1024,int(chunk_size)))
+        digest=hashlib.sha256()
+        with src.open("rb") as f:
+            for block in iter(lambda:f.read(1024*1024),b""): digest.update(block)
+        sha=digest.hexdigest(); remote_path=self._legacy._path(path)
+        if upload_id:
+            state=self.upload_status(upload_id)
+            if state.get("path")!=remote_path or int(state.get("total_bytes",-1))!=total or state.get("sha256") not in ("",sha):
+                raise SbxError("Upload resume session does not match the source file.")
+            offset=int(state.get("received_bytes",0))
+        else:
+            expected=""
+            if overwrite:
+                try: expected=self.hash(path).get("sha256","")
+                except SbxError: expected=""
+            begin={"op":"upload_begin","path":remote_path,"total_bytes":total,"sha256":sha,
+                   "create_parents":True,"overwrite":bool(overwrite)}
+            if expected: begin["expected_target_sha256"]=expected
+            state=self._data(self._call(begin)); upload_id=state["upload_id"]; offset=int(state.get("next_offset",0))
+        with src.open("rb") as f:
+            while offset<total:
+                f.seek(offset); chunk=f.read(min(chunk_size,total-offset))
+                if not chunk: raise SbxError("Upload source ended before the announced size.")
+                retries=0
+                while True:
+                    try:
+                        state=self._data(self._call({"op":"upload_chunk","upload_id":upload_id,
+                            "offset":offset,"content_base64":base64.b64encode(chunk).decode("ascii")}))
+                        offset=int(state.get("received_bytes",offset+len(chunk)))
+                        break
+                    except Exception:
+                        retries+=1
+                        if retries>=3: raise
+                        remote=self.upload_status(upload_id); remote_offset=int(remote.get("received_bytes",offset))
+                        if remote_offset==offset+len(chunk): offset=remote_offset; break
+                        if remote_offset<0 or remote_offset>total: raise SbxError("Invalid remote upload offset.")
+                        offset=remote_offset
+                        break
+        result=self._data(self._call({"op":"upload_commit","upload_id":upload_id}))
+        if result.get("sha256") and result["sha256"]!=sha: raise SbxError("Committed file SHA-256 mismatch.")
+        return result
+
+    def backup_list(self, limit=100, cursor=0):
+        return self._data(self._call({"op":"backup_list","limit":int(limit),"cursor":int(cursor)}))
+
+    def backup_restore(self, backup_id, destination, expected_target_sha256=None):
+        payload={"op":"backup_restore","backup_id":str(backup_id),"destination":self._legacy._path(destination)}
+        if expected_target_sha256: payload["expected_target_sha256"]=str(expected_target_sha256)
+        return self._data(self._call(payload))
+
+    def zip_create(self, path, destination, overwrite=False, include_hidden=True, exclude=None):
+        return self._data(self._call({"op":"zip_create","path":self._legacy._path(path,True),
+            "destination":self._legacy._path(destination),"overwrite":bool(overwrite),
+            "include_hidden":bool(include_hidden),"exclude":list(exclude or [])}))
+
+    def zip_list(self, path, limit=500, cursor=0):
+        return self._data(self._call({"op":"zip_list","path":self._legacy._path(path),"limit":int(limit),"cursor":int(cursor)}))
+
+    def zip_test(self, path):
+        return self._data(self._call({"op":"zip_test","path":self._legacy._path(path)}))
+
+    def zip_extract(self, path, destination, overwrite=False):
+        return self._data(self._call({"op":"zip_extract","path":self._legacy._path(path),
+            "destination":self._legacy._path(destination),"overwrite":bool(overwrite)}))
+
+    def db_ping(self):
+        return self._data(self._call({"op":"db_ping"}))
+
+    def db_schema(self, limit=100, cursor=0):
+        return self._data(self._call({"op":"db_schema","limit":int(limit),"cursor":int(cursor)}))
+
+    def db_query(self, sql, params=None, max_rows=100, offset=0, max_bytes=128*1024):
+        return self._data(self._call({"op":"db_query","sql":str(sql),"params":params or [],
+            "max_rows":int(max_rows),"offset":int(offset),"max_bytes":int(max_bytes)}))
+
+    def db_execute(self, statements):
+        return self._data(self._call({"op":"db_execute","statements":statements}))
+
+    def db_export_create(self):
+        return self._data(self._call({"op":"db_export_create"}))
+
+    def db_export_to_file(self, destination, export_id=None):
+        import hashlib
+        target=pathlib.Path(destination); target.parent.mkdir(parents=True,exist_ok=True)
+        if not export_id: export_id=self.db_export_create()["export_id"]
+        offset=target.stat().st_size if target.exists() else 0
+        digest=hashlib.sha256()
+        if offset:
+            with target.open("rb") as existing:
+                for block in iter(lambda:existing.read(1024*1024),b""): digest.update(block)
+        total=None; expected=None
+        with target.open("ab" if offset else "wb") as out:
+            while total is None or offset<total:
+                data=self._data(self._call({"op":"db_export_read","export_id":export_id,
+                    "offset":offset,"limit":1024*1024}))
+                total=int(data.get("size_bytes",0)); expected=data.get("sha256")
+                chunk=base64.b64decode(data.get("content_base64",""),validate=True)
+                if chunk: out.write(chunk); digest.update(chunk); offset+=len(chunk)
+                if data.get("eof"): break
+                if not chunk: raise SbxError("Database export download made no progress.")
+        if total is not None and offset!=total: raise SbxError("Database export size mismatch.")
+        if expected and digest.hexdigest()!=expected: raise SbxError("Database export SHA-256 mismatch.")
+        self._call({"op":"db_export_delete","export_id":export_id})
+        return {"path":str(target),"export_id":export_id,"bytes":offset,"sha256":digest.hexdigest()}
+
+
+
 files = _SiteFiles()
+files_v2 = _SiteFilesV2(files)
 
 def php(filename, code, run=False, timeout=120, raw=False):
     """Отправить PHP-файл обработчику сайта (handler.php). Ключ подставляется сам.

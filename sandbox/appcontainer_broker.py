@@ -27,8 +27,8 @@ from ctypes import wintypes
 from typing import Any, Callable
 
 BROKER_VERSION = 1
-MAX_FRAME_BYTES = 256 * 1024
-MAX_REQUESTS_PER_JOB = 32
+MAX_FRAME_BYTES = 2 * 1024 * 1024
+MAX_REQUESTS_PER_JOB = 4096
 MAX_REJECTED_CONNECTIONS = 3
 PIPE_PREFIX = r"\\.\pipe\DeepSeekChat_Broker_"
 _PIPE_NAME_RE = re.compile(r"^\\\\\.\\pipe\\DeepSeekChat_Broker_[a-f0-9]{32}$")
@@ -288,7 +288,7 @@ class PerJobNamedPipeBroker:
         self.expected_pid = int(expected_pid)
         self.task_id = str(task_id)[:64]
         self.dispatcher = dispatcher or self._default_dispatch
-        self.lifetime_seconds = max(2.0, min(3600.0, float(lifetime_seconds)))
+        self.lifetime_seconds = max(2.0, min(86400.0, float(lifetime_seconds)))
         self.io_timeout_ms = max(250, min(10_000, int(io_timeout_ms)))
         self.ready = threading.Event()
         self.stop_event = threading.Event()
