@@ -1,21 +1,40 @@
-name: Windows Draft Release
+name: Windows Stable Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    paths:
+      - '.github/workflows/release-windows-draft.yml'
+      - 'VERSION'
+      - 'project.json'
+      - 'CloudAgent.spec'
+      - 'CloudAgentUpdater.spec'
+      - 'build.bat'
+      - 'app/**'
+      - 'sandbox/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'requirements*.txt'
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild the current version and refresh its manifest (recovery only)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
-  test-and-build:
+  stable-release:
     runs-on: windows-latest
     steps:
-      - name: Checkout tagged source
+      - name: Checkout main source
         uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+
       - name: Set up Python
         uses: actions/setup-python@v7.1.0
         with:
@@ -25,36 +44,87 @@ jobs:
             requirements.txt
             requirements-runtime.txt
             requirements-dev.txt
-      - name: Verify tag matches VERSION
+
+      - name: Read and validate release version
+        id: meta
         shell: pwsh
         run: |
-          $tagVersion = "${{ github.ref_name }}".TrimStart('v')
-          $fileVersion = (Get-Content VERSION -Raw).Trim()
-          if ($tagVersion -ne $fileVersion) {
-            throw "Tag version $tagVersion does not match VERSION file $fileVersion"
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "VERSION must use X.Y.Z format, got: $version"
           }
           $project = Get-Content project.json -Raw | ConvertFrom-Json
-          if ($project.version -ne $fileVersion) {
-            throw "project.json version $($project.version) does not match VERSION $fileVersion"
+          if ($project.version -ne $version) {
+            throw "project.json version $($project.version) does not match VERSION $version"
           }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+
+      - name: Skip versions that are already published
+        id: guard
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: \${{ github.api_url }}
+          GITHUB_REPOSITORY: \${{ github.repository }}
+          RELEASE_TAG: \${{ steps.meta.outputs.tag }}
+          FORCE_REBUILD: \${{ github.event.inputs.rebuild }}
+        run: |
+          $headers = @{
+            Authorization = "Bearer $env:GITHUB_TOKEN"
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/$env:RELEASE_TAG"
+          $release = $null
+          try {
+            $release = Invoke-RestMethod -Method Get -Uri $uri -Headers $headers
+          } catch {
+            $statusCode = 0
+            if ($_.Exception.Response) {
+              try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
+            }
+            if ($statusCode -ne 404) { throw }
+          }
+          $force = "$env:FORCE_REBUILD" -eq "true"
+          $skip = ($null -ne $release) -and (-not $release.draft) -and (-not $force)
+          if ($skip) {
+            Write-Host "Stable release $env:RELEASE_TAG is already published. Nothing to rebuild."
+          } else {
+            Write-Host "Release $env:RELEASE_TAG is missing or still a draft. Build and publish it."
+          }
+          "skip=$($skip.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Report skipped release
+        if: steps.guard.outputs.skip == 'true'
+        shell: pwsh
+        run: Write-Host "The current VERSION is already published. Increase VERSION and project.json for the next release."
+
       - name: Install dependencies
+        if: steps.guard.outputs.skip != 'true'
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-dev.txt
+
       - name: Run tests on Windows
+        if: steps.guard.outputs.skip != 'true'
         shell: pwsh
         run: python -m pytest -q
+
       - name: Build portable app and independent updater
+        if: steps.guard.outputs.skip != 'true'
         shell: cmd
         env:
           CI: '1'
-          CLOUD_AGENT_BUILD_OUTPUT_DIR: ${{ github.workspace }}\dist\CloudAgent_Portable
+          CLOUD_AGENT_BUILD_OUTPUT_DIR: \${{ github.workspace }}\dist\CloudAgent_Portable
         run: build.bat
+
       - name: Package source, EXE and checksums
+        if: steps.guard.outputs.skip != 'true'
         shell: pwsh
         run: |
-          $version = (Get-Content VERSION -Raw).Trim()
+          $version = "\${{ steps.meta.outputs.version }}"
           $portable = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable'
           $helper = Join-Path $portable 'updates/CloudAgentUpdater.exe'
           if (!(Test-Path (Join-Path $portable 'CloudAgent.exe'))) { throw 'CloudAgent.exe is missing' }
@@ -62,6 +132,7 @@ jobs:
           if (!(Test-Path (Join-Path $portable '_internal/app/sandbox/shared_service.py'))) { throw 'Bundled app/sandbox/shared_service.py is missing' }
           if (!(Test-Path $helper)) { throw 'CloudAgentUpdater.exe is missing' }
           if (!(Test-Path (Join-Path $portable 'VERSION'))) { throw 'VERSION file is missing from portable app' }
+
           $forbidden = @('config.json', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json')
           foreach ($relative in $forbidden) {
             if (Test-Path (Join-Path $portable $relative)) { throw "Forbidden user data found: $relative" }
@@ -69,31 +140,95 @@ jobs:
           foreach ($relative in @('sandbox/python', 'sandbox/libs', 'sandbox/browser', 'sandbox/.deepseekchat_service')) {
             if (Test-Path (Join-Path $portable $relative)) { throw "Downloaded runtime or service state must not be bundled: $relative" }
           }
+
           $sourceZip = Join-Path $env:GITHUB_WORKSPACE "dist/CloudAgent_Python_Source_v$version.zip"
           $portableZip = Join-Path $env:GITHUB_WORKSPACE "dist/CloudAgent_Windows_x64_v$version.zip"
           $helperAsset = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgentUpdater.exe'
           python scripts/build_source_package.py --output $sourceZip
           Copy-Item -LiteralPath $helper -Destination $helperAsset -Force
           Compress-Archive -Path (Join-Path $portable '*') -DestinationPath $portableZip -CompressionLevel Optimal
+
           $sumFile = Join-Path $env:GITHUB_WORKSPACE 'dist/SHA256SUMS.txt'
           Get-ChildItem -Path $sourceZip, $portableZip, $helperAsset | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
             "$hash  $($_.Name)" | Add-Content -LiteralPath $sumFile -Encoding utf8
           }
+          foreach ($required in @($sourceZip, $portableZip, $helperAsset, $sumFile)) {
+            if (!(Test-Path $required) -or (Get-Item $required).Length -le 0) {
+              throw "Required release asset is missing or empty: $required"
+            }
+          }
+
       - name: Upload build artifacts
+        if: steps.guard.outputs.skip != 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: CloudAgent-${{ github.ref_name }}-Windows
-          path: dist/*
-          if-no-files-found: error
-      - name: Create draft GitHub Release for owner review
-        uses: softprops/action-gh-release@v3.0.4
-        with:
-          draft: true
-          prerelease: false
-          generate_release_notes: true
-          files: |
-            dist/CloudAgent_Python_Source_v${{ github.ref_name }}.zip
-            dist/CloudAgent_Windows_x64_v${{ github.ref_name }}.zip
+          name: CloudAgent-\${{ steps.meta.outputs.tag }}-Windows
+          path: |
+            dist/CloudAgent_Python_Source_v\${{ steps.meta.outputs.version }}.zip
+            dist/CloudAgent_Windows_x64_v\${{ steps.meta.outputs.version }}.zip
             dist/CloudAgentUpdater.exe
             dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Create or update version tag
+        if: steps.guard.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: \${{ github.api_url }}
+          GITHUB_REPOSITORY: \${{ github.repository }}
+          GITHUB_SHA: \${{ github.sha }}
+          RELEASE_TAG: \${{ steps.meta.outputs.tag }}
+        run: |
+          $headers = @{
+            Authorization = "Bearer $env:GITHUB_TOKEN"
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+          $ref = "refs/tags/$env:RELEASE_TAG"
+          $refsUri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/git/refs"
+          $refUri = "$refsUri/$ref"
+          $body = @{ sha = $env:GITHUB_SHA; force = $true } | ConvertTo-Json -Compress
+          try {
+            $existing = Invoke-RestMethod -Method Get -Uri $refUri -Headers $headers
+            if ($existing.object.sha -ne $env:GITHUB_SHA) {
+              Invoke-RestMethod -Method Patch -Uri $refUri -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
+            }
+          } catch {
+            $statusCode = 0
+            if ($_.Exception.Response) {
+              try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
+            }
+            if ($statusCode -ne 404) { throw }
+            $createBody = @{ ref = $ref; sha = $env:GITHUB_SHA } | ConvertTo-Json -Compress
+            Invoke-RestMethod -Method Post -Uri $refsUri -Headers $headers -ContentType 'application/json' -Body $createBody | Out-Null
+          }
+          Write-Host "Release tag $ref now points to $env:GITHUB_SHA."
+
+      - name: Publish stable GitHub Release
+        if: steps.guard.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v3.0.4
+        with:
+          tag_name: \${{ steps.meta.outputs.tag }}
+          target_commitish: \${{ github.sha }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/CloudAgent_Python_Source_v\${{ steps.meta.outputs.version }}.zip
+            dist/CloudAgent_Windows_x64_v\${{ steps.meta.outputs.version }}.zip
+            dist/CloudAgentUpdater.exe
+            dist/SHA256SUMS.txt
+
+      - name: Publish and verify stable update manifest
+        if: steps.guard.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: \${{ github.api_url }}
+          GITHUB_REPOSITORY: \${{ github.repository }}
+          RELEASE_TAG: \${{ steps.meta.outputs.tag }}
+        run: python scripts/publish_update_manifest.py
