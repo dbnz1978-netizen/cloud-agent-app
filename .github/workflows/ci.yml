@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '.github/workflows/**'
       - 'app/**'
       - 'app/updater/**'
       - 'updater/**'
@@ -18,6 +19,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - '.github/workflows/**'
       - 'app/**'
       - 'sandbox/**'
       - 'tests/**'
@@ -28,7 +30,7 @@ on:
       - 'run.py'
       - 'scripts/**'
       - 'updater/**'
-
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -78,3 +80,30 @@ jobs:
               throw "User data or downloaded runtime leaked into CI package: $relative"
             }
           }
+      - name: Package portable build and calculate SHA-256
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $portable = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable'
+          $archive = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Windows_x64_CI.zip'
+          $checksums = Join-Path $env:GITHUB_WORKSPACE 'dist/SHA256SUMS.txt'
+          if (!(Test-Path $portable)) { throw 'Portable build directory is missing' }
+          if (Test-Path $archive) { Remove-Item -LiteralPath $archive -Force }
+          [IO.Compression.ZipFile]::CreateFromDirectory(
+            $portable,
+            $archive,
+            [IO.Compression.CompressionLevel]::Optimal,
+            $false
+          )
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          "$hash  CloudAgent_Windows_x64_CI.zip" | Set-Content -LiteralPath $checksums -Encoding ascii
+          Get-Item -LiteralPath $archive | Select-Object Name, Length
+      - name: Upload portable test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: CloudAgent-Windows-x64-${{ github.sha }}
+          path: |
+            dist/CloudAgent_Windows_x64_CI.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
