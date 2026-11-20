@@ -36,7 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    # A side-effect-free probe used by CI to verify the windowed one-file EXE starts.
+    if arguments == ["--self-test"]:
+        return 0
+    args = build_parser().parse_args(arguments)
     log_path = args.target / "updates" / "updater.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
