@@ -42,3 +42,27 @@ def test_php_handler_prompt_requires_the_injected_site_root_contract():
     assert "DCH_SITE_ROOT" in prompt
     assert "dirname(__DIR__)" in prompt
     assert "sbx.files_v2.capabilities()" in prompt
+
+
+def test_prompt_defines_safe_two_attempt_fallback_to_local_sandbox():
+    prompt = read("bootstrap/package/CHATGPT_INSTRUCTIONS/CHATGPT_CLOUD_AGENT_PROMPT_RU.md")
+    assert "Правило двух попыток" in prompt
+    assert "одну исправленную повторную попытку" in prompt
+    assert "не пытайся выполнить то же самое через Cloud Agent" in prompt
+    assert "HTTP 401/403" in prompt
+
+
+def test_site_context_keeps_explicit_auth_path_scope_and_db_config_excluded():
+    context = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SITE_PROJECT_CONTEXT_RU.md")
+    assert "assets/auth-original/**" in context
+    assert "lib/auth/**" in context
+    assert "templates/auth-original-page.php" in context
+    assert "config/db.php" in context
+    assert "не включай его в копирование" in context
+
+
+def test_sandbox_capabilities_does_not_claim_universal_execution():
+    capabilities = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SANDBOX_CAPABILITIES_RU.md")
+    assert "умеет абсолютно всё" in capabilities
+    assert "importlib.util.find_spec" in capabilities
+    assert "не полноценным рабочим столом" not in capabilities.lower() or "полноценный удалённый рабочий стол" in capabilities.lower()
