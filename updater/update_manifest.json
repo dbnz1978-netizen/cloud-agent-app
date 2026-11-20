@@ -1,30 +1,30 @@
 {
   "channel": "stable",
-  "latest_version": "1.3.3",
+  "latest_version": "1.4.0",
   "minimum_updater_version": "1.0.0",
   "packages": {
     "python": {
-      "asset_id": 771981564,
-      "filename": "CloudAgent_Python_Source_v1.3.3.zip",
-      "sha256": "637ecadcb5e7c3163afd01d5ffc9e7d8c742c6772b64172fcbbebd3139df88dd",
-      "size_bytes": 292336
+      "asset_id": 772207676,
+      "filename": "CloudAgent_Python_Source_v1.4.0.zip",
+      "sha256": "404e25cb1679571e9cfa0fb58921760276b339380c2c0efa3bafa5791645dc0c",
+      "size_bytes": 310680
     },
     "updater": {
-      "asset_id": 771981562,
+      "asset_id": 772207674,
       "filename": "CloudAgentUpdater.exe",
-      "sha256": "e5ff75ef88d23bf733685ed3211f4cb11baf14590dc6d14da94bc9d9594228de",
-      "size_bytes": 8693860
+      "sha256": "d5a958b9c721db3ec4bb80339ee114b9d7a02f5111560cbab1efab22c87fdb85",
+      "size_bytes": 8693985
     },
     "windows-x64": {
-      "asset_id": 771981563,
-      "filename": "CloudAgent_Windows_x64_v1.3.3.zip",
-      "sha256": "f389c48627b57ab14047328a56f92f399afeccc8a865fc1252344a05ce5989bf",
-      "size_bytes": 63680034
+      "asset_id": 772207678,
+      "filename": "CloudAgent_Windows_x64_v1.4.0.zip",
+      "sha256": "5fab822001a7860bfb8c0154abe125f270bb4b9c41842dab392e4a7467761397",
+      "size_bytes": 63708677
     }
   },
   "product": "CloudAgent",
-  "published_at": "2026-11-20T13:44:42Z",
-  "release_notes": "**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.3.2...v1.3.3",
-  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.3.3",
+  "published_at": "2026-11-20T14:53:05Z",
+  "release_notes": "**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.3.3...v1.4.0",
+  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.4.0",
   "schema": "cloud-agent-update-manifest/v2"
 }
