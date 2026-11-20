@@ -70,11 +70,13 @@ class ProgressIndicator(QWidget):
         self._sync_value_visibility()
 
     def hide(self) -> None:
-        # Hide the contents, not the fixed-height host widget: the page layout
-        # remains stable when progress appears or disappears.
+        # Collapse the complete row when it is inactive. Keeping only the
+        # empty fixed-height host visible created blank progress placeholders
+        # on every page using this shared component.
         self._active = False
         self.progress_bar.hide()
         self.value_label.hide()
+        super().hide()
 
     def setVisible(self, visible: bool) -> None:
         if visible:

@@ -35,6 +35,19 @@ def test_site_files_v2_accepts_database_and_backup_restore_requests():
         "params": [], "max_rows": 50, "offset": 0, "max_bytes": 8192,
     })
     assert query["sql"].startswith("SELECT")
+    write = _validate_site_files_payload({
+        "op": "db_execute",
+        "statements": [{"sql": "UPDATE products SET price = ? WHERE id = ?", "params": [1200, 7]}],
+    })
+    assert write["statements"][0]["sql"].startswith("UPDATE")
+    backup_list = _validate_site_files_payload({"op": "db_backup_list", "limit": 20, "cursor": 0})
+    assert backup_list["limit"] == 20
+    backup_restore = _validate_site_files_payload({
+        "op": "db_backup_restore", "backup_id": "a" * 32,
+    })
+    assert backup_restore["backup_id"] == "a" * 32
+    backup_delete = _validate_site_files_payload({"op": "db_backup_delete", "backup_id": "b" * 32})
+    assert backup_delete["backup_id"] == "b" * 32
     restore = _validate_site_files_payload({
         "op": "backup_restore", "backup_id": "private-backups/app/file.bak",
         "destination": "app/file.php",
@@ -50,6 +63,9 @@ def test_site_files_v2_accepts_database_and_backup_restore_requests():
     {"op": "upload_chunk", "upload_id": "x", "offset": 0, "content_base64": "YQ=="},
     {"op": "backup_restore", "backup_id": "private-backups/../secret", "destination": "app/a.php"},
     {"op": "db_execute", "statements": []},
+    {"op": "db_execute", "statements": ["DROP TABLE products"]},
+    {"op": "db_backup_restore", "backup_id": "../not-a-backup"},
+    {"op": "db_backup_delete", "backup_id": "invalid"},
     {"op": "zip_extract", "path": "backup.zip", "destination": "../outside"},
 ])
 def test_site_files_v2_rejects_malformed_or_escaping_requests(payload):
