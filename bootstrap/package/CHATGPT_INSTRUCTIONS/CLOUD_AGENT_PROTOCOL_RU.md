@@ -1,5 +1,7 @@
 # Протокол Cloud Agent v2
 
+Единый источник всех инструкций ChatGPT: приватный `dbnz1978-netizen/cloud-agent-app`, ветка `main`, каталог `bootstrap/package/CHATGPT_INSTRUCTIONS/`. Перед задачей проверяй `manifest.json` и читай текущие версии документов только там. Репозиторий ниже — только рабочая очередь.
+
 Репозиторий: `dbnz1978-netizen/chatgpt-cloud-agent`, ветка `main`. Локальный агент опрашивает `inbox/` примерно каждые 15 секунд.
 
 ## Каталоги

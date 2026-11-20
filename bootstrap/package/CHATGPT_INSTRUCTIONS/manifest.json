@@ -1,0 +1,44 @@
+{
+  "schema": "cloud-agent-instructions/v1",
+  "instruction_version": "1.0.0",
+  "published_at": "2026-11-21T00:00:00Z",
+  "source_repository": "dbnz1978-netizen/cloud-agent-app",
+  "source_branch": "main",
+  "documents": [
+    {
+      "path": "CHATGPT_CLOUD_AGENT_PROMPT_RU.md",
+      "sha256": "7fe3983e9cc4660a68de03112c7fd7a82bd29af3a6cf336e4628103577fdef82",
+      "size_bytes": 38099
+    },
+    {
+      "path": "CLOUD_AGENT_PROTOCOL_RU.md",
+      "sha256": "3f0fddca1506cd56fc92c0681e55bf1388eff2397de7dd014e6774b19c48fba1",
+      "size_bytes": 9331
+    },
+    {
+      "path": "LARGE_BACKUP_WORKFLOW_RU.md",
+      "sha256": "30be66677f9e8a76d1b2879ea70c8a2165b4c3af75dc80767b45d0c6c333b6d7",
+      "size_bytes": 14649
+    },
+    {
+      "path": "SANDBOX_CAPABILITIES_RU.md",
+      "sha256": "3991c5fa967466e87388d301227fee6f7c3984e87c7061d48fae1d41192530b5",
+      "size_bytes": 10062
+    },
+    {
+      "path": "SECURITY_RULES_RU.md",
+      "sha256": "e05dc5cd1fd87159c0da6b769b8547345b976918360698717d1d1fe6b8a8869a",
+      "size_bytes": 6095
+    },
+    {
+      "path": "SITE_PROJECT_CONTEXT_RU.md",
+      "sha256": "6490264fd5a2ece1f481c1037fd7434b199b4568afbd2db8dfaf7f231b323e04",
+      "size_bytes": 20544
+    },
+    {
+      "path": "START_HERE.md",
+      "sha256": "4b76536f0b270024797e2696fcbe8f2066122fcb9892817807706e836fce1758",
+      "size_bytes": 5733
+    }
+  ]
+}
