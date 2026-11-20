@@ -33,6 +33,10 @@ jobs:
           if ($tagVersion -ne $fileVersion) {
             throw "Tag version $tagVersion does not match VERSION file $fileVersion"
           }
+          $project = Get-Content project.json -Raw | ConvertFrom-Json
+          if ($project.version -ne $fileVersion) {
+            throw "project.json version $($project.version) does not match VERSION $fileVersion"
+          }
       - name: Install dependencies
         shell: pwsh
         run: |
