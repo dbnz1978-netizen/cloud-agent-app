@@ -1,30 +1,30 @@
 {
   "channel": "stable",
-  "latest_version": "1.3.1",
+  "latest_version": "1.3.2",
   "minimum_updater_version": "1.0.0",
   "packages": {
     "python": {
-      "asset_id": 771210321,
-      "filename": "CloudAgent_Python_Source_v1.3.1.zip",
-      "sha256": "d853d7226d56f19a089d645d21d592c50145f1d277a10eecc3fbe513ef8314bd",
-      "size_bytes": 281683
+      "asset_id": 771297155,
+      "filename": "CloudAgent_Python_Source_v1.3.2.zip",
+      "sha256": "f55f5ea2f528a047e60696bcdca86acfc517644ebc307d2175540a7234bdd5bf",
+      "size_bytes": 283938
     },
     "updater": {
-      "asset_id": 771210350,
+      "asset_id": 771297156,
       "filename": "CloudAgentUpdater.exe",
-      "sha256": "f1280cc97ec8bdc367434b6bf3aa98208abc7a81afe4f580abf51c4051c5041d",
-      "size_bytes": 8690858
+      "sha256": "1cc08a3f5d070ed1aab96a9686a2d286221de142aecaae011c9b9c3f744d9f20",
+      "size_bytes": 8694890
     },
     "windows-x64": {
-      "asset_id": 771210325,
-      "filename": "CloudAgent_Windows_x64_v1.3.1.zip",
-      "sha256": "fff2eab840f3a5e6ca80cc5bac5daf8af35fd91c54ac96a855ebd5a9434395f4",
-      "size_bytes": 63670146
+      "asset_id": 771297157,
+      "filename": "CloudAgent_Windows_x64_v1.3.2.zip",
+      "sha256": "acc091ffc4d81a925154a2aa87b1500e37b4c779d0a5d91a37bf2fd399afea49",
+      "size_bytes": 63675512
     }
   },
   "product": "CloudAgent",
-  "published_at": "2026-11-20T09:26:52Z",
-  "release_notes": "**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/commits/v1.3.1\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/commits/v1.3.1",
-  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.3.1",
+  "published_at": "2026-11-20T09:56:46Z",
+  "release_notes": "**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.3.1...v1.3.2",
+  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.3.2",
   "schema": "cloud-agent-update-manifest/v2"
 }
