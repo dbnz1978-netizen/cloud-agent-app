@@ -80,6 +80,22 @@ jobs:
               throw "User data or downloaded runtime leaked into CI package: $relative"
             }
           }
+      - name: Smoke-test independent updater executable
+        shell: pwsh
+        run: |
+          $updater = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable/updates/CloudAgentUpdater.exe'
+          if (!(Test-Path $updater)) { throw 'Independent updater executable is missing' }
+          $helpOutput = & $updater --help 2>&1
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            throw "Updater --help failed with exit code $exitCode. Output: $($helpOutput | Out-String)"
+          }
+          $helpText = $helpOutput | Out-String
+          foreach ($option in @('--apply', '--archive', '--target', '--sha256', '--parent-pid', '--restart-mode')) {
+            if ($helpText -notmatch [regex]::Escape($option)) {
+              throw "Updater CLI help does not list required option: $option"
+            }
+          }
       - name: Package portable build and calculate SHA-256
         shell: pwsh
         run: |
