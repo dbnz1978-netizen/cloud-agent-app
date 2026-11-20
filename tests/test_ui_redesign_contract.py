@@ -99,6 +99,20 @@ def test_sync_runs_in_background_and_guards_duplicate_or_exit_during_upload():
     ]:
         assert item in source
 
+def test_updater_page_uses_dedicated_readonly_credentials_and_manual_install_confirmation():
+    root = Path(__file__).resolve().parents[1]
+    main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    updater_settings = (root / "app" / "updater" / "settings.py").read_text(encoding="utf-8")
+    assert '("Обновление", "update")' in main_source
+    assert "QTimer.singleShot(3500, lambda: self.check_for_updates(silent=True))" in main_source
+    assert "self.update_auto_timer.setInterval(updater_settings.UPDATE_CHECK_INTERVAL_MS)" in main_source
+    assert "QMessageBox.question(" in main_source
+    assert "self._update_download_thread.finished.connect(self._on_update_download_thread_finished)" not in main_source
+    assert "self._on_update_download_thread_finished" in main_source
+    assert "UPDATE_REPOSITORY = \"dbnz1978-netizen/cloud-agent-app\"" in updater_settings
+    assert "from .embedded import UPDATE_ACCESS_TOKEN, TRUSTED_ED25519_PUBLIC_KEY_B64" in updater_settings
+    assert "token_enc" not in updater_settings
+
 
 def test_event_log_is_cleared_only_after_single_instance_lock_is_owned():
     root = Path(__file__).resolve().parents[1]
