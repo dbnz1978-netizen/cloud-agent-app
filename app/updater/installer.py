@@ -49,6 +49,12 @@ _REQUIRED_EXE_UPDATE_FILES = {
     "version",
     "_internal/app/sandbox/shared_service.py",
     "_internal/sandbox/handler.py",
+    "_internal/sandbox/shared_client.py",
+    "_internal/sandbox/sbx.py",
+    "_internal/sandbox/sbx_ipc.py",
+    "_internal/sandbox/appcontainer_runner.py",
+    "_internal/sandbox/appcontainer_broker.py",
+    "_internal/sandbox/network_gateway.py",
 }
 _REQUIRED_PYTHON_UPDATE_FILES = {
     "version",
