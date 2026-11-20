@@ -64,23 +64,19 @@ class ProgressIndicator(QWidget):
         show_value = self._active and self._show_value and bool(self.value_label.text())
         self.value_label.setVisible(show_value)
 
-    def show(self) -> None:
-        self._active = True
-        super().show()
-        self.progress_bar.show()
+    def _set_active_visibility(self, visible: bool) -> None:
+        self._active = bool(visible)
+        # Call the QWidget base implementation directly. Calling super().hide()
+        # here would re-enter this class's setVisible override through Qt.
+        QWidget.setVisible(self, self._active)
+        self.progress_bar.setVisible(self._active)
         self._sync_value_visibility()
 
+    def show(self) -> None:
+        self._set_active_visibility(True)
+
     def hide(self) -> None:
-        # Collapse the complete row when it is inactive. Keeping only the
-        # empty fixed-height host visible created blank progress placeholders
-        # on every page using this shared component.
-        self._active = False
-        self.progress_bar.hide()
-        self.value_label.hide()
-        super().hide()
+        self._set_active_visibility(False)
 
     def setVisible(self, visible: bool) -> None:
-        if visible:
-            self.show()
-        else:
-            self.hide()
+        self._set_active_visibility(bool(visible))
