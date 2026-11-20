@@ -172,7 +172,11 @@ class StreamsPage(QWidget):
         root.addWidget(info)
 
         self.list_widget = QListWidget()
+        self.list_widget.setObjectName("StreamList")
         self.list_widget.setMinimumHeight(220)
+        self.list_widget.setSpacing(2)
+        self.list_widget.setWordWrap(True)
+        self.list_widget.setUniformItemSizes(False)
         self.list_widget.currentRowChanged.connect(self._update_actions)
         root.addWidget(self.list_widget, 1)
         actions = QHBoxLayout()
