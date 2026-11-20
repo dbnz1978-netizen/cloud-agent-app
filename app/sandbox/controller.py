@@ -275,19 +275,63 @@ class SandboxController:
 
     def _service_script(self) -> Path:
         target = self.root / ".deepseekchat_shared_service.py"
-        source = Path(__file__).with_name("shared_service.py")
-        if not source.is_file():
-            raise RuntimeError("В приложении отсутствует shared_service.py. Переустанови исходники/сборку.")
+        candidates = [Path(__file__).with_name("shared_service.py")]
+
+        # In PyInstaller builds, data files are extracted under _MEIPASS/_internal.
+        # Use the explicit bundle path if the module's __file__ is not materialized.
+        bundle_root = getattr(sys, "_MEIPASS", None)
+        if bundle_root:
+            candidates.append(Path(bundle_root) / "app" / "sandbox" / "shared_service.py")
+        candidates.append(Path(APP_ROOT) / "app" / "sandbox" / "shared_service.py")
+
+        source = None
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    source = candidate
+                    break
+            except OSError:
+                continue
+
+        if source is None:
+            searched = "; ".join(str(candidate) for candidate in candidates)
+            _LOG.error(
+                "Bundled shared_service.py is missing; module_file=%s; bundle_root=%s; searched=%s",
+                __file__, bundle_root, searched,
+            )
+            raise RuntimeError(
+                "В приложении не найден обязательный файл shared_service.py. "
+                f"Проверены пути: {searched}. "
+                "Пакет приложения неполный; переустанови последнюю полную сборку."
+            )
+
         # Refresh the on-disk entry point atomically. If an older process is already loaded,
         # start() detects its version, waits for it to become idle, and stops it before relaunch.
+        tmp = None
         try:
-            if target.is_file() and target.read_bytes() == source.read_bytes():
+            if _is_link_or_junction(target):
+                raise RuntimeError("Файл общего сервиса является ссылкой/junction; запуск отменён.")
+            source_bytes = source.read_bytes()
+            if not source_bytes:
+                raise RuntimeError(f"Файл общего сервиса пуст: {source}")
+            if target.is_file() and target.read_bytes() == source_bytes:
                 return target
             tmp = target.with_name(target.name + f".{uuid.uuid4().hex}.tmp")
-            shutil.copy2(source, tmp)
+            tmp.write_bytes(source_bytes)
             os.replace(tmp, target)
+            tmp = None
+        except RuntimeError:
+            raise
         except OSError as exc:
-            raise RuntimeError(f"Не удалось подготовить общий сервис в папке sandbox: {exc}") from exc
+            raise RuntimeError(
+                f"Не удалось подготовить общий сервис в папке sandbox из {source}: {exc}"
+            ) from exc
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    _LOG.debug("Could not remove temporary shared-service file %s", tmp, exc_info=True)
         return target
 
     def _install_shared_client(self) -> None:
