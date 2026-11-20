@@ -186,10 +186,11 @@ jobs:
             Accept = "application/vnd.github+json"
             "X-GitHub-Api-Version" = "2022-11-28"
           }
-          $ref = "refs/tags/$env:RELEASE_TAG"
+          $refPath = "tags/$env:RELEASE_TAG"
+          $fullRef = "refs/$refPath"
           $refsUri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/git/refs"
-          $getUri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/git/ref/$ref"
-          $updateUri = "$refsUri/$ref"
+          $getUri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/git/ref/$refPath"
+          $updateUri = "$refsUri/$refPath"
           $body = @{ sha = $env:GITHUB_SHA; force = $true } | ConvertTo-Json -Compress
           try {
             $existing = Invoke-RestMethod -Method Get -Uri $getUri -Headers $headers
@@ -202,10 +203,10 @@ jobs:
               try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
             }
             if ($statusCode -ne 404) { throw }
-            $createBody = @{ ref = $ref; sha = $env:GITHUB_SHA } | ConvertTo-Json -Compress
+            $createBody = @{ ref = $fullRef; sha = $env:GITHUB_SHA } | ConvertTo-Json -Compress
             Invoke-RestMethod -Method Post -Uri $refsUri -Headers $headers -ContentType 'application/json' -Body $createBody | Out-Null
           }
-          Write-Host "Release tag $ref now points to $env:GITHUB_SHA."
+          Write-Host "Release tag $fullRef now points to $env:GITHUB_SHA."
 
       - name: Publish stable GitHub Release
         if: steps.guard.outputs.skip != 'true'
