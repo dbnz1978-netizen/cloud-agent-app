@@ -106,11 +106,14 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
     root = tmp_path / "CloudAgent"
     (root / "app").mkdir(parents=True)
     (root / "sandbox" / "python").mkdir(parents=True)
+    (root / "bootstrap" / "package").mkdir(parents=True)
     (root / "app" / "main.py").write_text("old app", encoding="utf-8")
     (root / "config.json").write_text('{"user":"keep"}', encoding="utf-8")
     (root / "sandbox" / "sbx_config.json").write_text('{"hosting_key":"keep"}', encoding="utf-8")
     (root / "cloud_agent_stats.json").write_text('{"accepted":7}', encoding="utf-8")
     (root / "sandbox" / "python" / "python.exe").write_bytes(b"local runtime")
+    local_prompt = root / "bootstrap" / "package" / "custom_instructions.md"
+    local_prompt.write_text("local user instructions", encoding="utf-8")
 
     archive = tmp_path / "update.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
@@ -119,6 +122,7 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
         bundle.writestr("CloudAgent_Portable/sandbox/sbx_config.json", '{"replace":true}')
         bundle.writestr("CloudAgent_Portable/cloud_agent_stats.json", '{"accepted":0}')
         bundle.writestr("CloudAgent_Portable/sandbox/python/python.exe", b"new runtime")
+        bundle.writestr("CloudAgent_Portable/bootstrap/package/custom_instructions.md", "release defaults must not overwrite local copy")
         bundle.writestr("CloudAgent_Portable/CloudAgent.exe", b"fake test executable")
 
     import hashlib
@@ -137,7 +141,10 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
     assert (root / "sandbox" / "sbx_config.json").read_text(encoding="utf-8") == '{"hosting_key":"keep"}'
     assert (root / "cloud_agent_stats.json").read_text(encoding="utf-8") == '{"accepted":7}'
     assert (root / "sandbox" / "python" / "python.exe").read_bytes() == b"local runtime"
+    assert local_prompt.read_text(encoding="utf-8") == "local user instructions"
     assert (backup / "app" / "main.py").read_text(encoding="utf-8") == "old app"
+    backup_manifest = json.loads((backup / "backup_manifest.json").read_text(encoding="utf-8"))
+    assert all(not entry["path"].startswith("bootstrap/package/") for entry in backup_manifest["files"])
     receipt = json.loads((root / "updates" / "installed_version.json").read_text(encoding="utf-8"))
     assert receipt["version"] == "1.3.0"
 
