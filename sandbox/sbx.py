@@ -421,7 +421,8 @@ class _SiteFilesV2:
             for block in iter(lambda:stream.read(1024*1024),b""): digest.update(block)
         sha=digest.hexdigest()
         remote_path=self._legacy._path(path)
-        state_path=src.with_name(src.name+".cloudagent-upload.json")
+        remote_tag=hashlib.sha256(remote_path.encode("utf-8")).hexdigest()[:12]
+        state_path=src.with_name(src.name+".cloudagent-upload-"+remote_tag+".json")
         state=self._load_resume_state(state_path)
         if upload_id is None and state is not None:
             if (state.get("source")==str(src.resolve()) and state.get("path")==remote_path
@@ -551,6 +552,9 @@ class _SiteFilesV2:
         state=self._load_resume_state(state_path)
         if export_id is None and state is not None:
             export_id=str(state.get("export_id") or "") or None
+        if export_id is not None and state is not None and state.get("export_id") not in (None,export_id):
+            partial.unlink(missing_ok=True)
+            state=None
         if export_id is None:
             created=self.db_export_create()
             export_id=str(created["export_id"])
