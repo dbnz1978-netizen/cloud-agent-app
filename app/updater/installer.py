@@ -184,20 +184,59 @@ def _stage_archive(archive_path: Path, stage_root: Path) -> list[tuple[str, Path
 
 def _restart(root: Path, mode: str, python_executable: str | None) -> subprocess.Popen:
     flags = 0
+    environment = os.environ.copy()
     if os.name == "nt":
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        )
     if mode == "exe":
         executable = root / "CloudAgent.exe"
         if not executable.is_file():
             raise InstallerError("После обновления отсутствует CloudAgent.exe.")
         return subprocess.Popen([str(executable)], cwd=str(root), creationflags=flags)
+
     if mode == "python":
         executable = str(python_executable or "").strip()
         if not executable or not Path(executable).is_file():
             raise InstallerError("Не найден Python, используемый исходной версией Cloud Agent.")
-        return subprocess.Popen([executable, "-m", "app.main"], cwd=str(root), creationflags=flags)
+        environment["PYTHONPATH"] = str(root)
+        environment["PYTHONUNBUFFERED"] = "1"
+        environment["PYTHONFAULTHANDLER"] = "1"
+        environment["CLOUD_AGENT_CONSOLE"] = "0"
+        return subprocess.Popen(
+            [executable, "-X", "faulthandler", "-u", "-m", "app.main"],
+            cwd=str(root), env=environment, creationflags=flags,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
     raise InstallerError("Неизвестный способ запуска Cloud Agent.")
 
+
+def _install_python_runtime_requirements(root: Path, python_executable: str | None) -> None:
+    executable = str(python_executable or "").strip()
+    if not executable or not Path(executable).is_file():
+        raise InstallerError("Не найден Python для обновления зависимостей Python-версии.")
+    requirements = root / "requirements-runtime.txt"
+    if not requirements.is_file():
+        raise InstallerError("В исходном пакете отсутствует requirements-runtime.txt.")
+    try:
+        result = subprocess.run(
+            [
+                executable, "-m", "pip", "install",
+                "--disable-pip-version-check", "-r", str(requirements),
+            ],
+            cwd=str(root), capture_output=True, text=True, timeout=900, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise InstallerError(f"Не удалось обновить зависимости Python: {exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise InstallerError(
+            "Не удалось установить новые зависимости Python. "
+            "Обновление приложения будет отменено. "
+            + detail[-1500:]
+        )
 
 def apply_update(
     archive_path: Path,
@@ -274,12 +313,15 @@ def apply_update(
         shutil.rmtree(stage_root, ignore_errors=True)
 
     if restart:
-        status("Обновление установлено. Запускаю Cloud Agent…")
         try:
+            if restart_mode == "python":
+                status("Обновляю зависимости Python для новой версии…")
+                _install_python_runtime_requirements(target_root, python_executable)
+            status("Обновление установлено. Запускаю Cloud Agent…")
             process = _restart(target_root, restart_mode, python_executable)
-            time.sleep(4.0)
+            time.sleep(5.0)
             if process.poll() is not None:
-                raise InstallerError("Обновлённое приложение завершилось сразу после запуска.")
+                raise InstallerError("Обновлённый процесс Cloud Agent завершился сразу после запуска.")
         except Exception as exc:
             status("Новая версия не запустилась. Восстанавливаю предыдущие файлы…")
             for destination, previous in reversed(installed):
@@ -290,6 +332,12 @@ def apply_update(
                         destination.unlink(missing_ok=True)
                 except OSError:
                     pass
-            raise InstallerError(f"Не удалось запустить новую версию; файлы восстановлены: {exc}") from exc
+            # Remove the receipt for the failed update. Keep the backup directory
+            # for diagnosis and manual recovery.
+            try:
+                (target_root / "updates" / "installed_version.json").unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise InstallerError(f"Не удалось запустить новую версию; файлы приложения восстановлены: {exc}") from exc
 
     return backup_root
