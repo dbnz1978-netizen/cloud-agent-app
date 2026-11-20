@@ -2,10 +2,24 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
 from app.updater.installer import InstallerError, apply_update
+
+
+def _notify_user(message: str, error: bool = False) -> None:
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        flags = 0x10 if error else 0x40  # MB_ICONERROR / MB_ICONINFORMATION
+        ctypes.WinDLL("user32", use_last_error=True).MessageBoxW(
+            None, message, "Cloud Agent — обновление", flags | 0x00040000,
+        )
+    except Exception:
+        pass
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,9 +60,19 @@ def main(argv: list[str] | None = None) -> int:
             restart=True,
         )
         logging.info("Update installed successfully; backup at %s", backup)
+        _notify_user(
+            f"Cloud Agent успешно обновлён до версии {args.version}.\\n\\n"
+            f"Резервная копия предыдущих файлов сохранена в:\\n{backup}",
+            error=False,
+        )
         return 0
-    except (InstallerError, OSError, ValueError) as exc:
+    except Exception as exc:
         logging.exception("Update installation failed")
+        _notify_user(
+            f"Не удалось установить обновление Cloud Agent.\\n\\n{exc}\\n\\n"
+            f"Журнал обновления: {log_path}",
+            error=True,
+        )
         return 1
 
 
