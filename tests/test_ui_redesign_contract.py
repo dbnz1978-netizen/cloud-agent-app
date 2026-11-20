@@ -303,7 +303,6 @@ def test_operation_progress_stays_in_the_fixed_header_without_pushing_pages():
 def test_progress_indicator_hide_collapses_the_complete_widget():
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
     from app.ui.progress import ProgressIndicator
 
