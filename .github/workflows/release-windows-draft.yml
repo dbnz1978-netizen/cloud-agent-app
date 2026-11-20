@@ -127,11 +127,25 @@ jobs:
           $version = "${{ steps.meta.outputs.version }}"
           $portable = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable'
           $helper = Join-Path $portable 'updates/CloudAgentUpdater.exe'
-          if (!(Test-Path (Join-Path $portable 'CloudAgent.exe'))) { throw 'CloudAgent.exe is missing' }
-          if (!(Test-Path (Join-Path $portable '_internal'))) { throw '_internal folder is missing' }
-          if (!(Test-Path (Join-Path $portable '_internal/app/sandbox/shared_service.py'))) { throw 'Bundled app/sandbox/shared_service.py is missing' }
-          if (!(Test-Path $helper)) { throw 'CloudAgentUpdater.exe is missing' }
-          if (!(Test-Path (Join-Path $portable 'VERSION'))) { throw 'VERSION file is missing from portable app' }
+          $required = @(
+            'CloudAgent.exe',
+            '_internal',
+            'VERSION',
+            '_internal/app/sandbox/shared_service.py',
+            '_internal/sandbox/handler.py',
+            '_internal/sandbox/shared_client.py',
+            '_internal/sandbox/sbx.py',
+            '_internal/sandbox/sbx_ipc.py',
+            '_internal/sandbox/appcontainer_runner.py',
+            '_internal/sandbox/appcontainer_broker.py',
+            '_internal/sandbox/network_gateway.py',
+            'updates/CloudAgentUpdater.exe'
+          )
+          foreach ($relative in $required) {
+            if (!(Test-Path (Join-Path $portable $relative))) {
+              throw "Required portable component is missing: $relative"
+            }
+          }
 
           $forbidden = @('config.json', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json')
           foreach ($relative in $forbidden) {
