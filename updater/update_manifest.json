@@ -1,30 +1,30 @@
 {
   "channel": "stable",
-  "latest_version": "1.6.2",
+  "latest_version": "1.6.3",
   "minimum_updater_version": "1.0.0",
   "packages": {
     "python": {
-      "asset_id": 773549892,
-      "filename": "CloudAgent_Python_Source_v1.6.2.zip",
-      "sha256": "e21eefa5b1808f9fd803bb7d7a372d7b02a67ad4592e6dfaeaa18ebfd5a07d5a",
-      "size_bytes": 354737
+      "asset_id": 773734035,
+      "filename": "CloudAgent_Python_Source_v1.6.3.zip",
+      "sha256": "7da9f4cc3916c31cdefb697cb46d6f3654ab69a223cebb5769f8a77dcd93ee04",
+      "size_bytes": 357851
     },
     "updater": {
-      "asset_id": 773549885,
+      "asset_id": 773734040,
       "filename": "CloudAgentUpdater.exe",
-      "sha256": "76d8da81c73e91d23875bb72c729468f225d7fec2ab22dd605404b5b412124e1",
-      "size_bytes": 8693009
+      "sha256": "f240c1ac43832f4ec87c82d067e249036e9bc4b207ec9d903522f6d10b300a94",
+      "size_bytes": 8693300
     },
     "windows-x64": {
-      "asset_id": 773549887,
-      "filename": "CloudAgent_Windows_x64_v1.6.2.zip",
-      "sha256": "3c06a2c069c7414c57186585e9a8ba8352f949783f5ee9818592b37e7de25c6f",
-      "size_bytes": 63760354
+      "asset_id": 773734037,
+      "filename": "CloudAgent_Windows_x64_v1.6.3.zip",
+      "sha256": "5ac01bc5c5ed7890e53ee509981855ce9e7505308d73961120bb601af445f9e6",
+      "size_bytes": 63765011
     }
   },
   "product": "CloudAgent",
-  "published_at": "2026-11-20T22:22:23Z",
-  "release_notes": "**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.6.1...v1.6.2\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.6.1...v1.6.2",
-  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.6.2",
+  "published_at": "2026-11-20T23:34:14Z",
+  "release_notes": "## What's Changed\n* Cloud Agent 1.6.3 — убрать пустые индикаторы и добавить DB backup API by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/2\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.6.2...v1.6.3",
+  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.6.3",
   "schema": "cloud-agent-update-manifest/v2"
 }
