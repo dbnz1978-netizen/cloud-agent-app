@@ -9,21 +9,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 def main() -> int:
-    token = os.environ.get("CLOUD_AGENT_UPDATE_READONLY_TOKEN", "").strip()
     public_b64 = os.environ.get("CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64", "").strip()
     private_pem = os.environ.get("CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM", "")
 
     missing = [
         name for name, value in (
-            ("CLOUD_AGENT_UPDATE_READONLY_TOKEN", token),
             ("CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64", public_b64),
             ("CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM", private_pem),
         ) if not value
     ]
     if missing:
         raise SystemExit("Release signing secrets are not configured: " + ", ".join(missing))
-    if "\n" in token or "\r" in token:
-        raise SystemExit("The read-only update token must be a single line.")
 
     try:
         public_bytes = base64.b64decode(public_b64, validate=True)
@@ -44,11 +40,10 @@ def main() -> int:
     target = Path("app/updater/embedded.py")
     target.write_text(
         '"""Generated at release-build time. Do not commit populated values.\n"""\n'
-        f"UPDATE_ACCESS_TOKEN = {token!r}\n"
         f"TRUSTED_ED25519_PUBLIC_KEY_B64 = {public_b64!r}\n",
         encoding="utf-8",
     )
-    print("Dedicated read-only token and matching public key injected into release build.")
+    print("The public Ed25519 verification key was validated and pinned for the release build.")
     return 0
 
 

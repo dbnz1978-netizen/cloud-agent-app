@@ -32,7 +32,7 @@ class UpdateClient:
         branch: str = settings.UPDATE_BRANCH,
         timeout: tuple[int, int] = (settings.UPDATE_CONNECT_TIMEOUT, settings.UPDATE_READ_TIMEOUT),
     ):
-        self.token = str(settings.UPDATE_ACCESS_TOKEN if token is None else token).strip()
+        self.token = str(token or "").strip()
         self.repository = repository
         self.branch = branch
         self.timeout = timeout
@@ -47,6 +47,34 @@ class UpdateClient:
 
     def close(self) -> None:
         self.session.close()
+
+    def validate_access(self) -> None:
+        """Confirm that the supplied token can read the private update manifest."""
+        if not self.token:
+            raise UpdateError("Вставь отдельный Fine-grained token для обновлений.")
+
+        url = f"{API_ROOT}/repos/{self.repository}/contents/{settings.UPDATE_MANIFEST_PATH}"
+        try:
+            response = self.session.get(
+                url, params={"ref": self.branch}, timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise UpdateError(f"Не удалось подключиться к GitHub: {exc}") from exc
+
+        try:
+            if response.status_code == 200:
+                return
+            if response.status_code == 401:
+                raise UpdateError("GitHub не принял токен. Проверь, не отозван ли он и не истёк ли срок действия.")
+            if response.status_code == 403:
+                raise UpdateError("GitHub отказал в чтении. Проверь разрешение Contents: Read-only.")
+            if response.status_code == 404:
+                raise UpdateError(
+                    "GitHub не открыл файл в cloud-agent-app. Проверь, что токену разрешён именно этот приватный репозиторий."
+                )
+            raise UpdateError(f"GitHub вернул HTTP {response.status_code} при проверке токена.")
+        finally:
+            response.close()
 
     def _require_ready(self) -> None:
         if not self.token:

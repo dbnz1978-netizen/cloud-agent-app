@@ -9,11 +9,13 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from unittest.mock import Mock
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.updater import installer
 from app.updater.cli import main as updater_cli_main
+from app.updater.client import UpdateClient, UpdateError
 
 from app.updater.installer import InstallerError, apply_update
 from app.updater.manifest import (
@@ -212,7 +214,7 @@ def test_installer_rejects_archive_hash_mismatch(tmp_path: Path):
         )
 
 
-def test_inject_release_settings_embeds_only_readonly_token_and_public_key(tmp_path: Path, monkeypatch):
+def test_inject_release_settings_embeds_public_key_but_never_the_readonly_token(tmp_path: Path, monkeypatch):
     private_key = Ed25519PrivateKey.generate()
     private_pem = private_key.private_bytes(
         encoding=serialization.Encoding.PEM,
@@ -237,9 +239,44 @@ def test_inject_release_settings_embeds_only_readonly_token_and_public_key(tmp_p
     assert namespace["main"]() == 0
 
     embedded = (tmp_path / "app" / "updater" / "embedded.py").read_text(encoding="utf-8")
-    assert token in embedded
+    assert token not in embedded
+    assert "UPDATE_ACCESS_TOKEN" not in embedded
     assert public_b64 in embedded
     assert private_pem not in embedded
+
+
+def test_update_client_validates_contents_read_access_for_private_repository():
+    client = UpdateClient(token="github_pat_test_read_only")
+    response = Mock()
+    response.status_code = 200
+    client.session.get = Mock(return_value=response)
+    try:
+        client.validate_access()
+        args, kwargs = client.session.get.call_args
+        assert args[0].endswith("/repos/dbnz1978-netizen/cloud-agent-app/contents/updater/update_manifest.json")
+        assert kwargs["params"] == {"ref": "main"}
+        assert kwargs["timeout"] == client.timeout
+        assert client.session.headers["Authorization"] == "Bearer github_pat_test_read_only"
+        response.close.assert_called_once()
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [(401, "не принял"), (403, "отказал в чтении"), (404, "не открыл файл")],
+)
+def test_update_client_explains_private_repository_token_failures(status_code, expected):
+    client = UpdateClient(token="github_pat_test_read_only")
+    response = Mock()
+    response.status_code = status_code
+    client.session.get = Mock(return_value=response)
+    try:
+        with pytest.raises(UpdateError, match=expected):
+            client.validate_access()
+        response.close.assert_called_once()
+    finally:
+        client.close()
 
 
 def test_python_runtime_requirements_use_existing_venv_interpreter(tmp_path: Path, monkeypatch):

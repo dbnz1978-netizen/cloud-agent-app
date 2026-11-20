@@ -780,10 +780,14 @@ class UpdateCheckThread(QThread):
     checked = Signal(object)
     failed = Signal(str)
 
+    def __init__(self, token: str, parent=None):
+        super().__init__(parent)
+        self.token = token
+
     def run(self) -> None:
         client = None
         try:
-            client = UpdateClient()
+            client = UpdateClient(token=self.token)
             result = client.check(get_current_version())
             self.checked.emit(result)
         except Exception as exc:
@@ -793,18 +797,40 @@ class UpdateCheckThread(QThread):
                 client.close()
 
 
+class UpdateTokenCheckThread(QThread):
+    checked = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, token: str, parent=None):
+        super().__init__(parent)
+        self.token = token
+
+    def run(self) -> None:
+        client = None
+        try:
+            client = UpdateClient(token=self.token)
+            client.validate_access()
+            self.checked.emit("Доступ к приватному cloud-agent-app подтверждён (Contents: Read).")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        finally:
+            if client is not None:
+                client.close()
+
+
 class UpdateDownloadThread(QThread):
-    def __init__(self, manifest: UpdateManifest, package_kind: str, parent=None):
+    def __init__(self, manifest: UpdateManifest, package_kind: str, token: str, parent=None):
         super().__init__(parent)
         self.manifest = manifest
         self.package_kind = package_kind
+        self.token = token
         self.payload: dict | None = None
         self.error_message = ""
 
     def run(self) -> None:
         client = None
         try:
-            client = UpdateClient()
+            client = UpdateClient(token=self.token)
             download_dir = APP_ROOT / "updates" / "downloads"
             package_asset = self.manifest.packages[self.package_kind]
             helper_asset = self.manifest.packages["updater"]
@@ -860,6 +886,7 @@ class MainWindow(QMainWindow):
         self._github_verify_thread: GitHubVerifyThread | None = None
         self._update_check_thread: UpdateCheckThread | None = None
         self._update_download_thread: UpdateDownloadThread | None = None
+        self._update_token_check_thread: UpdateTokenCheckThread | None = None
         self._latest_update_result: UpdateCheckResult | None = None
         self._update_check_busy = False
         self._update_download_busy = False
@@ -1545,6 +1572,51 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(note)
 
         layout.addWidget(card)
+
+        access_card = QFrame()
+        access_card.setObjectName("Card")
+        access_layout = QVBoxLayout(access_card)
+        access_layout.setContentsMargins(24, 20, 24, 20)
+        access_layout.setSpacing(12)
+        access_layout.addWidget(self._make_label("Доступ к приватному репозиторию", "CardTitle"))
+
+        access_note = QLabel(
+            "Создай Fine-grained GitHub Token только для cloud-agent-app с разрешением Contents: Read-only. "
+            "Он нужен для чтения манифеста и загрузки файлов обновления. Токен очереди заданий здесь не используется."
+        )
+        access_note.setObjectName("PageSubtitle")
+        access_note.setWordWrap(True)
+        access_layout.addWidget(access_note)
+
+        self.update_token_input = QLineEdit()
+        self.update_token_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.update_token_input.setPlaceholderText("Вставь Fine-grained GitHub Token")
+        self.update_token_input.setClearButtonEnabled(True)
+        access_layout.addWidget(self.update_token_input)
+
+        token_buttons = QHBoxLayout()
+        self.update_token_check_button = QPushButton("Проверить доступ")
+        self.update_token_check_button.clicked.connect(self._verify_update_access_token)
+        token_buttons.addWidget(self.update_token_check_button)
+
+        self.update_token_save_button = QPushButton("Сохранить токен")
+        self.update_token_save_button.setProperty("primary", True)
+        self.update_token_save_button.clicked.connect(self._save_update_access_token)
+        token_buttons.addWidget(self.update_token_save_button)
+
+        self.update_token_remove_button = QPushButton("Удалить токен")
+        self.update_token_remove_button.clicked.connect(self._remove_update_access_token)
+        token_buttons.addWidget(self.update_token_remove_button)
+        token_buttons.addStretch(1)
+        access_layout.addLayout(token_buttons)
+
+        self.update_token_status = QLabel()
+        self.update_token_status.setObjectName("PageSubtitle")
+        self.update_token_status.setWordWrap(True)
+        access_layout.addWidget(self.update_token_status)
+        layout.addWidget(access_card)
+        self._refresh_update_token_state()
+
         layout.addStretch(1)
         self.pages.addWidget(page)
 
@@ -1955,14 +2027,121 @@ class MainWindow(QMainWindow):
 
 
 
+    def _get_saved_update_access_token(self) -> str:
+        updates = self.config.snapshot().get("updates", {})
+        encrypted = str(updates.get("access_token_enc") or "")
+        return unprotect_secret(encrypted).strip() if encrypted else ""
+
+    def _refresh_update_token_state(self) -> None:
+        updates = self.config.snapshot().get("updates", {})
+        configured = bool(str(updates.get("access_token_enc") or ""))
+        if hasattr(self, "update_token_status"):
+            self.update_token_status.setText(
+                "Токен сохранён в зашифрованном виде с помощью Windows DPAPI. Для замены вставь новый токен."
+                if configured else
+                "Токен ещё не добавлен. После сохранения приложение будет использовать его только для чтения обновлений."
+            )
+        if hasattr(self, "update_token_remove_button"):
+            self.update_token_remove_button.setEnabled(configured)
+
+    def _save_update_access_token(self) -> None:
+        if self._update_check_busy or self._update_download_busy or self._update_token_check_thread is not None:
+            QMessageBox.information(self, "Обновление занято", "Дождись завершения текущей проверки или загрузки.")
+            return
+        token = self.update_token_input.text().strip()
+        if not token:
+            QMessageBox.information(self, "Токен не указан", "Вставь Fine-grained GitHub Token в поле выше.")
+            return
+        try:
+            self.config.save({"updates": {"access_token_enc": protect_secret(token)}})
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка сохранения", f"Не удалось защитить и сохранить токен: {exc}")
+            return
+        self.update_token_input.clear()
+        self._refresh_update_token_state()
+        self.update_status_label.setText("Токен сохранён. Проверяю доступ к приватному репозиторию…")
+        self.check_for_updates(silent=True)
+
+    def _verify_update_access_token(self) -> None:
+        if self._update_token_check_thread is not None:
+            return
+        token = self.update_token_input.text().strip()
+        if not token:
+            try:
+                token = self._get_saved_update_access_token()
+            except Exception as exc:
+                self.update_token_status.setText(f"Не удалось прочитать сохранённый токен: {exc}")
+                return
+        if not token:
+            QMessageBox.information(self, "Токен не указан", "Вставь токен или сначала сохрани его.")
+            return
+        self.update_token_check_button.setEnabled(False)
+        self.update_token_status.setText("Проверяю токен и доступ к cloud-agent-app…")
+        worker = UpdateTokenCheckThread(token, self)
+        worker.checked.connect(self._on_update_token_check_succeeded)
+        worker.failed.connect(self._on_update_token_check_failed)
+        worker.finished.connect(self._on_update_token_check_finished)
+        self._update_token_check_thread = worker
+        worker.start()
+
+    def _on_update_token_check_succeeded(self, message: str) -> None:
+        self.update_token_status.setText(message)
+
+    def _on_update_token_check_failed(self, message: str) -> None:
+        self.update_token_status.setText(f"Проверка не пройдена: {message}")
+        logging.info("Updater token validation did not complete: %s", message)
+        QMessageBox.warning(self, "Проверка токена обновлений", message)
+
+    def _on_update_token_check_finished(self) -> None:
+        self._update_token_check_thread = None
+        self.update_token_check_button.setEnabled(True)
+
+    def _remove_update_access_token(self) -> None:
+        if self._update_check_busy or self._update_download_busy or self._update_token_check_thread is not None:
+            QMessageBox.information(self, "Обновление занято", "Дождись завершения текущей проверки или загрузки.")
+            return
+        answer = QMessageBox.question(
+            self, "Удалить токен?",
+            "Сохранённый токен доступа к обновлениям будет удалён с этого компьютера.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.config.save({"updates": {"access_token_enc": ""}})
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка удаления", str(exc))
+            return
+        self.update_token_input.clear()
+        self.update_install_button.setEnabled(False)
+        self.update_status_label.setText("Токен удалён. Автоматическая проверка обновлений отключена до повторной настройки.")
+        self.update_latest_label.setText("Последняя доступная версия: пока не проверена")
+        self.update_notes_label.setText("Добавь read-only токен, чтобы включить проверку обновлений.")
+        self._latest_update_result = None
+        self._refresh_update_token_state()
+
     def check_for_updates(self, silent: bool = False) -> None:
         if self._update_check_busy or self._update_download_busy:
+            return
+        try:
+            token = self._get_saved_update_access_token()
+        except Exception as exc:
+            self.update_status_label.setText(f"Не удалось прочитать сохранённый токен: {exc}")
+            if not silent:
+                QMessageBox.warning(self, "Проверка обновлений", str(exc))
+            return
+        if not token:
+            self.update_status_label.setText("Добавь отдельный read-only токен в этом разделе, чтобы включить проверку обновлений.")
+            self.update_install_button.setEnabled(False)
+            if not silent:
+                QMessageBox.information(self, "Токен не настроен", "Вставь Fine-grained Token с доступом Contents: Read-only и сохрани его.")
             return
         self._update_check_busy = True
         self.update_check_button.setEnabled(False)
         self.update_progress.show()
         self.update_status_label.setText("Проверяю подписанный манифест обновлений…")
-        worker = UpdateCheckThread(self)
+        worker = UpdateCheckThread(token, self)
         worker.checked.connect(self._on_update_check_succeeded)
         worker.failed.connect(lambda message: self._on_update_check_failed(message, silent))
         worker.finished.connect(self._on_update_check_finished)
@@ -2006,6 +2185,14 @@ class MainWindow(QMainWindow):
         result = self._latest_update_result
         if result is None or not result.update_available or self._update_download_busy:
             return
+        try:
+            token = self._get_saved_update_access_token()
+        except Exception as exc:
+            QMessageBox.warning(self, "Токен обновлений", str(exc))
+            return
+        if not token:
+            QMessageBox.information(self, "Токен не настроен", "Сначала добавь токен доступа к обновлениям.")
+            return
         if self._sync_busy or self._github_busy or self._agent_job_busy:
             QMessageBox.information(
                 self, "Cloud Agent занят",
@@ -2031,7 +2218,7 @@ class MainWindow(QMainWindow):
         self.update_install_button.setEnabled(False)
         self.update_progress.show()
         self.update_status_label.setText("Загружаю пакет приложения и отдельный обновлятор…")
-        worker = UpdateDownloadThread(result.manifest, package_kind, self)
+        worker = UpdateDownloadThread(result.manifest, package_kind, token, self)
         worker.finished.connect(self._on_update_download_thread_finished)
         self._update_download_thread = worker
         worker.start()

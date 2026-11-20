@@ -23,6 +23,9 @@ DEFAULT_CONFIG = {
         "poll_min_seconds": 5,
         "poll_max_seconds": 3600,
     },
+    "updates": {
+        "access_token_enc": "",
+    },
     "speech": {
         "enabled": True,
         "receive": True,

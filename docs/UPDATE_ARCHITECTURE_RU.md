@@ -37,12 +37,12 @@ Updater не удаляет файлы, отсутствующие в новом
 - Закрытый Ed25519 PEM используется только GitHub Actions workflow публикации манифеста.
 - Публичный ключ Base64 закрепляется в клиентском Python/EXE на этапе release build.
 - Подпись проверяется до принятия метаданных пакетов; SHA-256 проверяется во время скачивания и ещё раз независимым updater перед установкой.
-- Встроенный Fine-grained PAT имеет только read-only доступ к `cloud-agent-app`. Он извлекаем из Python/EXE и не является секретным; его область ограничена одним репозиторием, предусмотрены срок действия и ротация.
+- Отдельный Fine-grained PAT вводится во вкладке «Обновление» и хранится в локальном config.json только в зашифрованном виде через Windows DPAPI. Он не встраивается в Python/EXE и имеет только Contents: Read-only для `cloud-agent-app`.
 
 ## Роли GitHub Actions
 
 - `Windows CI`: Windows tests, сборка CloudAgent.exe и CloudAgentUpdater.exe, проверка чистого portable package.
-- `Windows Draft Release`: по тегу `vX.Y.Z` проверяет VERSION, вводит секреты только в рабочую сборку, собирает Python ZIP, EXE ZIP, updater EXE и SHA256SUMS, создаёт Draft Release.
+- `Windows Draft Release`: по тегу `vX.Y.Z` проверяет VERSION, сверяет пару ключей подписи и закрепляет только публичный ключ в рабочей сборке, собирает Python ZIP, EXE ZIP, updater EXE и SHA256SUMS, создаёт Draft Release.
 - `Publish signed update manifest`: запускается только после ручной публикации стабильного релиза, сверяет checksum-файл, создаёт asset-ID манифест и подписывает его Ed25519.
 
 ## Ограничения первого включения
