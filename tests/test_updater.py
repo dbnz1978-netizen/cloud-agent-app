@@ -102,6 +102,12 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
         bundle.writestr("CloudAgent_Portable/VERSION", "1.3.0\n")
         bundle.writestr("CloudAgent_Portable/_internal/app/sandbox/shared_service.py", b"service code")
         bundle.writestr("CloudAgent_Portable/_internal/sandbox/handler.py", b"handler code")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/shared_client.py", b"client")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/sbx.py", b"sbx")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/sbx_ipc.py", b"ipc")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/appcontainer_runner.py", b"runner")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/appcontainer_broker.py", b"broker")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/network_gateway.py", b"gateway")
 
     import hashlib
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -170,6 +176,12 @@ def test_installer_rejects_package_version_mismatch_before_replacing_files(tmp_p
         bundle.writestr("CloudAgent_Portable/VERSION", "1.3.1\n")
         bundle.writestr("CloudAgent_Portable/_internal/app/sandbox/shared_service.py", b"service")
         bundle.writestr("CloudAgent_Portable/_internal/sandbox/handler.py", b"handler")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/shared_client.py", b"client")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/sbx.py", b"sbx")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/sbx_ipc.py", b"ipc")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/appcontainer_runner.py", b"runner")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/appcontainer_broker.py", b"broker")
+        bundle.writestr("CloudAgent_Portable/_internal/sandbox/network_gateway.py", b"gateway")
 
     import hashlib
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
