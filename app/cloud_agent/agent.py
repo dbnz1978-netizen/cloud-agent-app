@@ -572,6 +572,17 @@ class CloudAgent:
                         client.close()
                         client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
                         identity = client.verify()
+                    # Persist the resolved default branch so the UI can copy exact queue coordinates.
+                    configured_streams = list(cloud_cfg.get("streams") or [])
+                    updated_streams = []
+                    for configured in configured_streams:
+                        item = dict(configured)
+                        if str(item.get("id") or "") == str(stream["id"]) and not str(item.get("branch") or "").strip():
+                            item["branch"] = stream["branch"]
+                        updated_streams.append(item)
+                    if updated_streams != configured_streams:
+                        self.config.save({"cloud_agent": {"streams": updated_streams}})
+                        cloud_cfg["streams"] = updated_streams
                 client.get_branch_head()
                 self._ensure_layout(client)
                 stream["client"] = client
@@ -673,6 +684,9 @@ class CloudAgent:
                     self.stop_event.wait(1)
                     continue
                 ordered_sources = source_groups[source_cursor:] + source_groups[:source_cursor]
+                source_limit = max(
+                    1, (self.max_concurrent_jobs + max(1, len(source_groups)) - 1) // max(1, len(source_groups))
+                )
                 for source_key, source_streams in ordered_sources:
                     if self._is_stopped() or self._is_paused() or len(active) >= self.max_concurrent_jobs:
                         break
@@ -701,10 +715,12 @@ class CloudAgent:
                     if source_key in connection_lost:
                         self._speak("connection_restored", "Соединение с облаком восстановлено.")
                         connection_lost.discard(source_key)
+                    scheduled_from_source = 0
                     for entry in sorted(
                         entries or [], key=lambda item: str(item.get("name") or "").casefold()
                     ):
-                        if len(active) >= self.max_concurrent_jobs or self._is_stopped() or self._is_paused():
+                        if (scheduled_from_source >= source_limit or len(active) >= self.max_concurrent_jobs
+                                or self._is_stopped() or self._is_paused()):
                             break
                         filename = str(entry.get("name") or "")
                         if not filename.endswith(".json"):
@@ -739,13 +755,13 @@ class CloudAgent:
                         active[future] = (*key, stream_id)
                         active_keys.add(key)
                         active_stream_ids.add(stream_id)
+                        scheduled_from_source += 1
                         self._status(
                             f"Задание {filename[:-5]} поставлено в поток «{selected_stream['name']}» "
                             f"({len(active)}/{self.max_concurrent_jobs} активных)."
                         )
-                        # Schedule at most one job from this repository in this round;
-                        # the next pass starts from the following repository.
-                        break
+                        # Additional streams sharing this queue can use separate workers;
+                        # active_stream_ids prevents two jobs from sharing one browser profile.
                 if source_groups:
                     source_cursor = (source_cursor + 1) % len(source_groups)
                 if active:

@@ -152,3 +152,33 @@ def route_stream(streams_in_source: list[dict], requested_stream_id: object) -> 
         if stream["id"] == "main":
             return stream
     raise ValueError("Для этого репозитория необходимо указать stream_id в JSON задания.")
+
+
+
+def build_stream_chat_context(stream: dict, primary_repository: str, primary_branch: str) -> str:
+    """Create safe, copyable routing context; never include any credential."""
+    stream_id = str(stream.get("id") or "main").strip()
+    name = str(stream.get("name") or ("Основной поток" if stream_id == "main" else stream_id)).strip()
+    site_url = str(stream.get("site_url") or "").strip()
+    repository = str(stream.get("repository") or primary_repository).strip()
+    branch = str(stream.get("branch") or "").strip()
+    if not branch:
+        branch = primary_branch if repository == primary_repository else "(default branch репозитория; уточни перед отправкой задания)"
+    lines = [
+        "Для этого диалога ChatGPT используй следующий рабочий поток Cloud Agent:",
+        f"Название: {name}",
+        f"stream_id: {stream_id}",
+        f"GitHub-репозиторий очереди: {repository}",
+        f"Ветка очереди: {branch}",
+    ]
+    if site_url:
+        lines.append(f"Сайт: {site_url}")
+    lines.extend([
+        "",
+        "Во всех заданиях chat-cloud-job/v2 обязательно указывай stream_id.",
+        "Публикуй inbox/<job_id>.json и входные файлы только в указанный репозиторий и ветку.",
+        "Статусы running/results/completed и файлы artifacts получай из той же очереди.",
+        "Не запрашивай и не помещай в задание GitHub Token или ключ PHP-обработчика: они хранятся локально в Cloud Agent.",
+        "Ключи и cookies сайта не выводи в отчёты и логи.",
+    ])
+    return "\n".join(lines)

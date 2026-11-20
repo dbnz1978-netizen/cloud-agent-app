@@ -4,12 +4,13 @@ import uuid
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
     QSlider, QVBoxLayout, QWidget,
 )
 
-from app.cloud_agent.streams import site_hostname, validate_branch, validate_repository, validate_stream_id
+from app.cloud_agent.streams import build_stream_chat_context, site_hostname, validate_branch, validate_repository, validate_stream_id
 from app.core.secret_store import protect_secret, unprotect_secret
 
 
@@ -175,6 +176,8 @@ class StreamsPage(QWidget):
         self.list_widget.currentRowChanged.connect(self._update_actions)
         root.addWidget(self.list_widget, 1)
         actions = QHBoxLayout()
+        self.copy_button = QPushButton("Копировать параметры для ChatGPT")
+        self.copy_button.clicked.connect(self._copy_selected)
         self.add_button = QPushButton("Добавить поток")
         self.add_button.setProperty("primary", True)
         self.add_button.clicked.connect(self._add)
@@ -182,6 +185,7 @@ class StreamsPage(QWidget):
         self.edit_button.clicked.connect(self._edit)
         self.remove_button = QPushButton("Удалить")
         self.remove_button.clicked.connect(self._remove)
+        actions.addWidget(self.copy_button)
         actions.addWidget(self.add_button)
         actions.addWidget(self.edit_button)
         actions.addWidget(self.remove_button)
@@ -221,6 +225,34 @@ class StreamsPage(QWidget):
     def _update_actions(self, row: int) -> None:
         self.edit_button.setEnabled(row > 0)
         self.remove_button.setEnabled(row > 0)
+
+    def _copy_selected(self) -> None:
+        row = self.list_widget.currentRow()
+        cloud = self.config.snapshot().get("cloud_agent", {})
+        main_repository = str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
+        main_branch = str(cloud.get("branch") or "main")
+        if row <= 0:
+            stream = {
+                "id": "main",
+                "name": "Основной поток",
+                "site_url": "",
+                "repository": main_repository,
+                "branch": main_branch,
+            }
+        else:
+            records = self._records()
+            if row - 1 >= len(records):
+                return
+            stream = dict(records[row - 1])
+            stream["repository"] = str(stream.get("repository") or main_repository)
+            if not stream.get("branch") and stream["repository"] == main_repository:
+                stream["branch"] = main_branch
+        payload = build_stream_chat_context(stream, main_repository, main_branch)
+        QApplication.clipboard().setText(payload)
+        self.status.setText(
+            f"Параметры потока «{stream.get('name') or stream.get('id')}» скопированы. "
+            "Вставь их в соответствующий диалог ChatGPT."
+        )
 
     def _save_workers(self) -> None:
         try:

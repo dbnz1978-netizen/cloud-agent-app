@@ -261,3 +261,40 @@ def test_repository_write_guard_serializes_git_ref_mutations():
 
     assert all(not thread.is_alive() for thread in threads)
     assert fake.max_active == 1
+
+
+
+def test_copyable_chat_context_has_stream_route_but_no_credentials():
+    from app.cloud_agent.streams import build_stream_chat_context
+
+    context = build_stream_chat_context(
+        {
+            "id": "site_shop",
+            "name": "Магазин",
+            "site_url": "https://shop.example",
+            "repository": "owner/shop-queue",
+            "branch": "production",
+            "token_enc": "not-included",
+            "handler_key_enc": "not-included-either",
+        },
+        "owner/main-queue",
+        "main",
+    )
+    assert "stream_id: site_shop" in context
+    assert "owner/shop-queue" in context
+    assert "production" in context
+    assert "https://shop.example" in context
+    assert "not-included" not in context
+
+
+def test_copyable_chat_context_resolves_primary_defaults():
+    from app.cloud_agent.streams import build_stream_chat_context
+
+    context = build_stream_chat_context(
+        {"id": "main", "name": "Основной поток"},
+        "owner/main-queue",
+        "work",
+    )
+    assert "stream_id: main" in context
+    assert "owner/main-queue" in context
+    assert "Ветка очереди: work" in context

@@ -1,5 +1,5 @@
 {
   "name": "CloudAgent bootstrap package",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Managed Cloud Agent instructions, prompts, protocol documents, examples and queue structure; local package is the source of truth for managed paths"
 }
