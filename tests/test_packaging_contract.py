@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from app.sandbox import controller
+from app.updater.installer import _normalize_archive_path
 
 
 def test_shared_service_is_included_as_a_file_beside_the_controller_module():
@@ -47,3 +48,8 @@ def test_service_script_reports_searched_paths_when_bundle_resource_is_missing(t
 
     with pytest.raises(RuntimeError, match="Проверены пути"):
         instance._service_script()
+
+
+def test_instruction_cache_is_preserved_during_app_updates():
+    assert _normalize_archive_path("instructions_cache/state.json", "") is None
+    assert _normalize_archive_path("instructions_cache/versions/v1.0.0/file.md", "") is None

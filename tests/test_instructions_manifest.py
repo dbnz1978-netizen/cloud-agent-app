@@ -26,7 +26,9 @@ def test_canonical_instruction_manifest_matches_all_documents():
     assert document["source_branch"] == INSTRUCTIONS_BRANCH
     assert document["schema"] == INSTRUCTIONS_SCHEMA
     for item in manifest.documents:
-        data = (INSTRUCTION_ROOT / item.filename).read_bytes()
+        # Git checkout on Windows may convert LF to CRLF. The Git blob and the
+        # downloaded Contents API payload use LF, so normalize checkout bytes.
+        data = (INSTRUCTION_ROOT / item.filename).read_bytes().replace(b"\r\n", b"\n")
         assert len(data) == item.size_bytes
         assert hashlib.sha256(data).hexdigest() == item.sha256
 

@@ -26,6 +26,7 @@ on:
       - 'VERSION'
       - 'project.json'
       - 'app/**'
+      - 'bootstrap/package/CHATGPT_INSTRUCTIONS/**'
       - 'sandbox/**'
       - 'tests/**'
       - 'requirements*.txt'

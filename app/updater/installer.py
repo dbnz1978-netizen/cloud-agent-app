@@ -38,6 +38,7 @@ _PROTECTED_PREFIXES = (
     "bootstrap/sync_backups/",
     "jobs/",
     "updates/",
+    "instructions_cache/",
     ".cloudagent/",
 )
 _MAX_FILES = 10000
