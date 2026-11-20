@@ -39,7 +39,7 @@ class ProgressIndicator(QWidget):
         self.value_label.hide()
         super().setFixedHeight(22)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        super().hide()
+        self._set_active_visibility(False)
 
     def setRange(self, minimum: int, maximum: int) -> None:
         self.progress_bar.setRange(minimum, maximum)
