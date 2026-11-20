@@ -284,3 +284,12 @@ def test_stream_selector_has_a_theme_specific_object_name():
     source = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
     assert 'self.list_widget.setObjectName("StreamList")' in source
     assert "self.list_widget.setWordWrap(True)" in source
+
+def test_operation_progress_stays_in_the_fixed_header_without_pushing_pages():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert "self.operation_banner" not in source
+    assert 'self.operation_label = QLabel("Ожидание")' in source
+    assert "self.operation_progress.setFixedWidth(126)" in source
+    assert "self.operation_progress.setVisible(busy)" in source
+    assert "self.operation_label.setToolTip(message)" in source
