@@ -322,37 +322,56 @@ def apply_update(
     status = on_status or (lambda _message: None)
     archive_path = Path(archive_path).resolve()
     target_root = Path(target_root).resolve()
-    if not archive_path.is_file() or not target_root.is_dir():
-        raise InstallerError("Не найден пакет обновления или папка приложения.")
-    digest = sha256_file(archive_path)
-    if digest.lower() != str(expected_sha256).lower():
-        raise InstallerError("SHA-256 пакета изменился после проверки. Обновление отменено.")
+    if not target_root.is_dir():
+        raise InstallerError("Не найдена папка установленного Cloud Agent.")
 
+    # The helper must not touch app files while the main process is alive.
     status("Ожидаю полного завершения Cloud Agent…")
     _wait_for_parent(int(parent_pid))
-    status("Проверяю архив и готовлю резервную копию…")
 
     updates_root = target_root / "updates"
-    if updates_root.is_symlink():
-        raise InstallerError("Папка updates не может быть символической ссылкой.")
-    updates_root.mkdir(parents=True, exist_ok=True)
-    try:
-        updates_root.resolve().relative_to(target_root)
-    except ValueError as exc:
-        raise InstallerError("Папка updates выходит за пределы Cloud Agent.") from exc
-
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    backup_root = updates_root / "backups" / f"{version}-{stamp}"
-    stage_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=updates_root))
+    stage_root: Path | None = None
     installed: list[tuple[Path, Path | None]] = []
     receipt_path = updates_root / "installed_version.json"
-    if receipt_path.is_symlink():
-        shutil.rmtree(stage_root, ignore_errors=True)
-        raise InstallerError("Файл installed_version.json не может быть символической ссылкой.")
-    receipt_existed = receipt_path.is_file()
+    receipt_existed = False
     receipt_backup: Path | None = None
+    receipt_touched = False
+    backup_root = updates_root / "backups" / (
+        f"{version}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}"
+    )
+    digest = ""
 
+    status("Проверяю архив и готовлю резервную копию…")
     try:
+        if not archive_path.is_file():
+            raise InstallerError("Не найден загруженный пакет обновления.")
+        digest = sha256_file(archive_path)
+        if digest.lower() != str(expected_sha256).lower():
+            raise InstallerError("SHA-256 пакета изменился после проверки. Обновление отменено.")
+
+        if updates_root.is_symlink():
+            raise InstallerError("Папка updates не может быть символической ссылкой.")
+        updates_root.mkdir(parents=True, exist_ok=True)
+        try:
+            updates_root.resolve().relative_to(target_root)
+        except ValueError as exc:
+            raise InstallerError("Папка updates выходит за пределы Cloud Agent.") from exc
+
+        backups_root = updates_root / "backups"
+        if backups_root.is_symlink():
+            raise InstallerError("Папка backups не может быть символической ссылкой.")
+        backups_root.mkdir(parents=True, exist_ok=True)
+        try:
+            backups_root.resolve().relative_to(target_root)
+        except ValueError as exc:
+            raise InstallerError("Папка резервных копий выходит за пределы Cloud Agent.") from exc
+
+        stage_root = Path(tempfile.mkdtemp(prefix=".staging-", dir=updates_root))
+
+        if receipt_path.is_symlink() or (receipt_path.exists() and not receipt_path.is_file()):
+            raise InstallerError("Путь installed_version.json занят недопустимым объектом.")
+        receipt_existed = receipt_path.is_file()
+
         staged_files = _stage_archive(archive_path, stage_root)
         backup_manifest: list[dict[str, object]] = []
 
@@ -382,20 +401,25 @@ def apply_update(
             receipt_backup = backup_root / "_previous_installed_version.json"
             shutil.copy2(receipt_path, receipt_backup)
 
-        receipt_tmp = updates_root / f".installed_version-{stamp}.tmp"
+        receipt_tmp = updates_root / (
+            f".installed_version-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')}.tmp"
+        )
         receipt_tmp.write_text(json.dumps({
             "version": version,
             "installed_at": datetime.now(timezone.utc).isoformat(),
             "archive_sha256": digest,
             "backup": str(backup_root),
         }, ensure_ascii=False, indent=2), encoding="utf-8")
+        receipt_touched = True
         os.replace(receipt_tmp, receipt_path)
 
     except Exception as exc:
         _restore_installed_files(installed)
-        _restore_install_receipt(receipt_path, receipt_existed, receipt_backup)
+        if receipt_touched:
+            _restore_install_receipt(receipt_path, receipt_existed, receipt_backup)
+        if stage_root is not None:
+            shutil.rmtree(stage_root, ignore_errors=True)
         status("Обновление отменено. Возвращаю прежнюю версию…")
-        shutil.rmtree(stage_root, ignore_errors=True)
         restart_note = (
             _restart_previous_version(target_root, restart_mode, python_executable)
             if restart else "Перезапуск отключён тестовым режимом."
@@ -404,7 +428,8 @@ def apply_update(
             f"Не удалось установить обновление: {exc}. {restart_note}"
         ) from exc
     finally:
-        shutil.rmtree(stage_root, ignore_errors=True)
+        if stage_root is not None:
+            shutil.rmtree(stage_root, ignore_errors=True)
 
     if restart:
         try:
@@ -420,7 +445,8 @@ def apply_update(
         except Exception as exc:
             status("Новая версия не запустилась. Восстанавливаю предыдущие файлы…")
             _restore_installed_files(installed)
-            _restore_install_receipt(receipt_path, receipt_existed, receipt_backup)
+            if receipt_touched:
+                _restore_install_receipt(receipt_path, receipt_existed, receipt_backup)
             restart_note = _restart_previous_version(target_root, restart_mode, python_executable)
             raise InstallerError(
                 f"Новая версия не запустилась; файлы приложения восстановлены. {restart_note} Причина: {exc}"
