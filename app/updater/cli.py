@@ -5,7 +5,7 @@ import logging
 import sys
 from pathlib import Path
 
-from .installer import InstallerError, apply_update
+from app.updater.installer import InstallerError, apply_update
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -22,13 +22,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    log_path = args.target / "updates" / "updater.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
-        filename=Path(__file__).resolve().parents[2] / "updates" / "updater.log",
+        filename=log_path,
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
         encoding="utf-8",
     )
-    args = build_parser().parse_args(argv)
     if not args.apply:
         return 2
     try:
