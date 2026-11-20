@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Callable
+
+
+class InstallerError(RuntimeError):
+    pass
+
+
+_PROTECTED_NAMES = {
+    "config.json",
+    "sbx_config.json",
+    "cloud_agent_stats.json",
+    "cloud_agent.log",
+    "cloud_agent_control.json",
+    "cloud_agent.lock",
+    "cloud_agent_crash.log",
+    ".deepseekchat_service_token",
+}
+_PROTECTED_PREFIXES = (
+    "sandbox/python/",
+    "sandbox/libs/",
+    "sandbox/browser/",
+    "sandbox/.deepseekchat_service/",
+    "bootstrap/sync_backups/",
+    "jobs/",
+    "updates/",
+    ".cloudagent/",
+)
+_MAX_FILES = 10000
+_MAX_TOTAL_UNCOMPRESSED = 2 * 1024 * 1024 * 1024
+_MAX_SINGLE_FILE = 512 * 1024 * 1024
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _wait_for_parent(pid: int, timeout_seconds: int = 120) -> None:
+    if pid <= 0 or pid == os.getpid():
+        raise InstallerError("Некорректный PID обновляемого приложения.")
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            error = ctypes.get_last_error()
+            if error in (6, 87):
+                return  # Process already exited.
+            raise InstallerError(f"Не удалось дождаться закрытия Cloud Agent (WinError {error}).")
+        try:
+            result = kernel32.WaitForSingleObject(handle, timeout_seconds * 1000)
+            if result != 0:
+                raise InstallerError("Cloud Agent не завершился за отведённое время. Файлы не изменены.")
+        finally:
+            kernel32.CloseHandle(handle)
+    else:
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.2)
+        raise InstallerError("Cloud Agent не завершился за отведённое время. Файлы не изменены.")
+
+
+def _normalize_archive_path(name: str, strip_prefix: str) -> str | None:
+    if not name or "\\" in name or name.startswith("/"):
+        raise InstallerError(f"Небезопасный путь в ZIP: {name!r}")
+    pure = PurePosixPath(name)
+    if pure.is_absolute() or ".." in pure.parts or (pure.parts and ":" in pure.parts[0]):
+        raise InstallerError(f"Небезопасный путь в ZIP: {name!r}")
+    normalized = pure.as_posix().rstrip("/")
+    if not normalized:
+        return None
+    if strip_prefix and normalized.startswith(strip_prefix):
+        normalized = normalized[len(strip_prefix):]
+    if not normalized:
+        return None
+    lower = normalized.lower()
+    if any(lower.startswith(prefix.lower()) for prefix in _PROTECTED_PREFIXES):
+        return None
+    base = PurePosixPath(normalized).name.lower()
+    if base in _PROTECTED_NAMES or base.startswith((".env.", "cloud_agent.log", "cloud_agent_crash.log")):
+        return None
+    if PurePosixPath(normalized).suffix.lower() in {".pfx", ".p12", ".token", ".key"}:
+        raise InstallerError(f"Пакет содержит запрещённый секретный файл: {normalized}")
+    if "__pycache__" in PurePosixPath(normalized).parts or lower.endswith((".pyc", ".pyo")):
+        return None
+    return normalized
+
+
+def _archive_plan(archive_path: Path) -> list[tuple[str, bytes]]:
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            infos = [info for info in archive.infolist() if not info.is_dir()]
+            if len(infos) > _MAX_FILES:
+                raise InstallerError("В пакете слишком много файлов.")
+            total = 0
+            first_parts = {PurePosixPath(i.filename).parts[0] for i in infos if PurePosixPath(i.filename).parts}
+            strip_prefix = "CloudAgent_Portable/" if first_parts == {"CloudAgent_Portable"} else ""
+            plan: list[tuple[str, bytes]] = []
+            seen: set[str] = set()
+            for info in infos:
+                mode = (info.external_attr >> 16) & 0xFFFF
+                if stat.S_ISLNK(mode):
+                    raise InstallerError(f"Символическая ссылка в ZIP запрещена: {info.filename}")
+                if info.file_size > _MAX_SINGLE_FILE:
+                    raise InstallerError(f"Слишком большой файл в ZIP: {info.filename}")
+                total += info.file_size
+                if total > _MAX_TOTAL_UNCOMPRESSED:
+                    raise InstallerError("Распакованный пакет превышает 2 ГБ.")
+                path = _normalize_archive_path(info.filename, strip_prefix)
+                if path is None:
+                    continue
+                key = path.casefold()
+                if key in seen:
+                    raise InstallerError(f"Повторяющийся путь в ZIP: {path}")
+                seen.add(key)
+                plan.append((path, archive.read(info)))
+            if not plan:
+                raise InstallerError("В ZIP не найдено ни одного допустимого файла приложения.")
+            return plan
+    except zipfile.BadZipFile as exc:
+        raise InstallerError("Архив обновления повреждён.") from exc
+
+
+def _restart(root: Path, mode: str, python_executable: str | None) -> subprocess.Popen:
+    flags = 0
+    if os.name == "nt":
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    if mode == "exe":
+        executable = root / "CloudAgent.exe"
+        if not executable.is_file():
+            raise InstallerError("После обновления отсутствует CloudAgent.exe.")
+        return subprocess.Popen([str(executable)], cwd=str(root), creationflags=flags)
+    if mode == "python":
+        executable = str(python_executable or "").strip()
+        if not executable or not Path(executable).is_file():
+            raise InstallerError("Не найден Python, используемый исходной версией Cloud Agent.")
+        return subprocess.Popen([executable, "-m", "app.main"], cwd=str(root), creationflags=flags)
+    raise InstallerError("Неизвестный способ запуска Cloud Agent.")
+
+
+def apply_update(
+    archive_path: Path,
+    target_root: Path,
+    expected_sha256: str,
+    version: str,
+    parent_pid: int,
+    restart_mode: str,
+    python_executable: str | None = None,
+    on_status: Callable[[str], None] | None = None,
+    restart: bool = True,
+) -> Path:
+    status = on_status or (lambda _message: None)
+    archive_path = Path(archive_path).resolve()
+    target_root = Path(target_root).resolve()
+    if not archive_path.is_file() or not target_root.is_dir():
+        raise InstallerError("Не найден пакет обновления или папка приложения.")
+    digest = sha256_file(archive_path)
+    if digest.lower() != str(expected_sha256).lower():
+        raise InstallerError("SHA-256 пакета изменился после проверки. Обновление отменено.")
+
+    status("Ожидаю полного завершения Cloud Agent…")
+    _wait_for_parent(int(parent_pid))
+    status("Проверяю архив и готовлю резервную копию…")
+    plan = _archive_plan(archive_path)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_root = target_root / "updates" / "backups" / f"{version}-{stamp}"
+    stage_root = Path(tempfile.mkdtemp(prefix="cloud-agent-stage-"))
+    staged_files: list[tuple[str, Path]] = []
+    installed: list[tuple[Path, Path | None]] = []
+    try:
+        for relative, data in plan:
+            staged = stage_root.joinpath(*PurePosixPath(relative).parts)
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(data)
+            staged_files.append((relative, staged))
+
+        backup_manifest: list[dict[str, object]] = []
+        for relative, staged in staged_files:
+            destination = target_root.joinpath(*PurePosixPath(relative).parts)
+            # The safe ZIP path check above prevents traversal outside target_root.
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            previous: Path | None = None
+            if destination.exists():
+                if destination.is_dir():
+                    raise InstallerError(f"Пакет пытается заменить каталог файлом: {relative}")
+                previous = backup_root.joinpath(*PurePosixPath(relative).parts)
+                previous.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(destination, previous)
+                backup_manifest.append({"path": relative, "previous": True})
+            else:
+                backup_manifest.append({"path": relative, "previous": False})
+            os.replace(staged, destination)
+            installed.append((destination, previous))
+
+        backup_root.mkdir(parents=True, exist_ok=True)
+        (backup_root / "backup_manifest.json").write_text(
+            json.dumps({"version": version, "files": backup_manifest}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        receipt = target_root / "updates" / "installed_version.json"
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_text(json.dumps({
+            "version": version, "installed_at": datetime.now(timezone.utc).isoformat(),
+            "archive_sha256": digest, "backup": str(backup_root),
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        for destination, previous in reversed(installed):
+            try:
+                if previous is not None and previous.exists():
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(previous, destination)
+                else:
+                    destination.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
+
+    if restart:
+        status("Обновление установлено. Запускаю Cloud Agent…")
+        try:
+            process = _restart(target_root, restart_mode, python_executable)
+            time.sleep(4.0)
+            if process.poll() is not None:
+                raise InstallerError("Обновлённое приложение завершилось сразу после запуска.")
+        except Exception as exc:
+            status("Новая версия не запустилась. Восстанавливаю предыдущие файлы…")
+            for destination, previous in reversed(installed):
+                try:
+                    if previous is not None and previous.exists():
+                        shutil.copy2(previous, destination)
+                    else:
+                        destination.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise InstallerError(f"Не удалось запустить новую версию; файлы восстановлены: {exc}") from exc
+
+    return backup_root
