@@ -88,6 +88,11 @@ class UpdateClient:
         document = self.fetch_manifest_document()
         try:
             manifest = parse_signed_manifest(document, settings.TRUSTED_ED25519_PUBLIC_KEY_B64)
+            if is_newer_version(manifest.minimum_updater_version, settings.UPDATER_VERSION):
+                raise UpdateError(
+                    f"Для версии {manifest.version} требуется более новый компонент обновления "
+                    f"(минимум {manifest.minimum_updater_version}). Установленная версия: {settings.UPDATER_VERSION}."
+                )
             available = is_newer_version(manifest.version, current_version)
         except ManifestError as exc:
             raise UpdateError(str(exc)) from exc
