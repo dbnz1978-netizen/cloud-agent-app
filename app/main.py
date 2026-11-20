@@ -34,6 +34,7 @@ from app.core.speech import SpeechNotifier
 from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
 from app.ui.streams import StreamsPage
+from app.ui.progress import ProgressIndicator
 from app.updater.client import UpdateClient, UpdateError
 from app.updater.instructions import get_instruction_cache_status, sync_instruction_cache
 from app.updater.models import UpdateCheckResult, UpdateManifest
@@ -357,7 +358,7 @@ class SettingsDialog(QDialog):
         self.setup_status.setObjectName("PageSubtitle")
         self.setup_status.setWordWrap(True)
         connection_layout.addWidget(self.setup_status)
-        self.setup_progress = QProgressBar()
+        self.setup_progress = ProgressIndicator()
         self.setup_progress.setRange(0, 0)
         self.setup_progress.setTextVisible(False)
         self.setup_progress.setFixedHeight(7)
@@ -1047,7 +1048,7 @@ class MainWindow(QMainWindow):
         self.operation_label = QLabel("Выполняется операция…")
         self.operation_label.setObjectName("PageSubtitle")
         operation_layout.addWidget(self.operation_label)
-        self.operation_progress = QProgressBar()
+        self.operation_progress = ProgressIndicator()
         self.operation_progress.setRange(0, 0)
         self.operation_progress.setTextVisible(False)
         self.operation_progress.setFixedHeight(7)
@@ -1166,7 +1167,7 @@ class MainWindow(QMainWindow):
         self.activity_label.setObjectName("PageSubtitle")
         self.activity_label.setWordWrap(True)
         status_column.addWidget(self.activity_label)
-        self.agent_progress = QProgressBar()
+        self.agent_progress = ProgressIndicator()
         self.agent_progress.setRange(0, 0)
         self.agent_progress.setTextVisible(False)
         self.agent_progress.setFixedHeight(7)
@@ -1327,7 +1328,7 @@ class MainWindow(QMainWindow):
         self.github_status_label.setObjectName("PageSubtitle")
         self.github_status_label.setWordWrap(True)
         card_layout.addWidget(self.github_status_label)
-        self.github_progress = QProgressBar()
+        self.github_progress = ProgressIndicator()
         self.github_progress.setRange(0, 0)
         self.github_progress.setTextVisible(False)
         self.github_progress.setFixedHeight(7)
@@ -1397,7 +1398,7 @@ class MainWindow(QMainWindow):
         self.instructions_cache_path_label.setWordWrap(True)
         card_layout.addWidget(self.instructions_cache_path_label)
 
-        self.instructions_progress = QProgressBar()
+        self.instructions_progress = ProgressIndicator()
         self.instructions_progress.setRange(0, 0)
         self.instructions_progress.setTextVisible(False)
         self.instructions_progress.setFixedHeight(7)
@@ -1628,7 +1629,7 @@ class MainWindow(QMainWindow):
         self.update_notes_label.setMinimumHeight(56)
         card_layout.addWidget(self.update_notes_label)
 
-        self.update_progress = QProgressBar()
+        self.update_progress = ProgressIndicator()
         self.update_progress.setRange(0, 0)
         self.update_progress.setTextVisible(False)
         self.update_progress.setFixedHeight(7)
@@ -2261,12 +2262,33 @@ class MainWindow(QMainWindow):
     def _refresh_update_token_state(self) -> None:
         updates = self.config.snapshot().get("updates", {})
         configured = bool(str(updates.get("access_token_enc") or ""))
+
+        if hasattr(self, "update_token_input"):
+            if configured:
+                # Never put the real secret back into the editor. The visible
+                # dots are a status marker only and the field is read-only.
+                self.update_token_input.setEchoMode(QLineEdit.EchoMode.Normal)
+                self.update_token_input.setText("••••••••••••")
+                self.update_token_input.setPlaceholderText("Токен сохранён")
+                self.update_token_input.setEnabled(False)
+            else:
+                self.update_token_input.clear()
+                self.update_token_input.setEchoMode(QLineEdit.EchoMode.Password)
+                self.update_token_input.setPlaceholderText("Вставь Fine-grained GitHub Token")
+                self.update_token_input.setEnabled(True)
+
         if hasattr(self, "update_token_status"):
             self.update_token_status.setText(
-                "Токен сохранён в зашифрованном виде с помощью Windows DPAPI. Для замены вставь новый токен."
+                "Токен сохранён и зашифрован Windows DPAPI. Поле заблокировано; для замены сначала удали токен."
                 if configured else
                 "Токен ещё не добавлен. Он нужен для обновлений приложения и автоматической загрузки центральных инструкций (Contents: Read-only)."
             )
+        if hasattr(self, "update_token_save_button"):
+            self.update_token_save_button.setEnabled(not configured)
+        if hasattr(self, "update_token_check_button"):
+            # Rechecking the stored token is allowed; the checker reads it from
+            # DPAPI while the visual marker remains locked.
+            self.update_token_check_button.setEnabled(True)
         if hasattr(self, "update_token_remove_button"):
             self.update_token_remove_button.setEnabled(configured)
 
@@ -2291,7 +2313,7 @@ class MainWindow(QMainWindow):
     def _verify_update_access_token(self) -> None:
         if self._update_token_check_thread is not None:
             return
-        token = self.update_token_input.text().strip()
+        token = self.update_token_input.text().strip() if self.update_token_input.isEnabled() else ""
         if not token:
             try:
                 token = self._get_saved_update_access_token()
