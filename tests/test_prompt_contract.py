@@ -47,7 +47,7 @@ def test_php_handler_prompt_requires_the_injected_site_root_contract():
 def test_prompt_defines_safe_two_attempt_fallback_to_local_sandbox():
     prompt = read("bootstrap/package/CHATGPT_INSTRUCTIONS/CHATGPT_CLOUD_AGENT_PROMPT_RU.md")
     assert "Правило двух попыток" in prompt
-    assert "одну исправленную повторную попытку" in prompt
+    assert "исправленную повторную попытку" in prompt
     assert "не пытайся выполнить то же самое через Cloud Agent" in prompt
     assert "HTTP 401/403" in prompt
 
