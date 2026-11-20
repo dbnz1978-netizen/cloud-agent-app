@@ -40,7 +40,7 @@ if not exist "%TEMP_DIST%\CloudAgent_Portable\CloudAgent.exe" (
     goto :error
 )
 
-%PY% -m PyInstaller --noconfirm --clean --onefile --distpath "%TEMP_DIST%\Updater" --workpath "%TEMP_WORK%\Updater" CloudAgentUpdater.spec
+%PY% -m PyInstaller --noconfirm --clean --distpath "%TEMP_DIST%\Updater" --workpath "%TEMP_WORK%\Updater" CloudAgentUpdater.spec
 if errorlevel 1 goto :error
 if not exist "%TEMP_DIST%\Updater\CloudAgentUpdater.exe" (
     echo ERROR: CloudAgentUpdater.exe was not created.
