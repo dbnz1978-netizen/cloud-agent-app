@@ -10,7 +10,7 @@ from typing import Callable
 
 import requests
 
-from .manifest import ManifestError, is_newer_version, parse_signed_manifest
+from .manifest import ManifestError, is_newer_version, parse_manifest
 from .models import UpdateCheckResult, UpdateManifest
 from . import settings
 
@@ -82,8 +82,6 @@ class UpdateClient:
                 "Отдельный read-only токен обновлений ещё не настроен. "
                 "Токен очереди заданий не используется и не передаётся этой подсистеме."
             )
-        if not settings.TRUSTED_ED25519_PUBLIC_KEY_B64:
-            raise UpdateError("Публичный ключ Ed25519 ещё не закреплён в приложении.")
 
     def fetch_manifest_document(self) -> dict:
         self._require_ready()
@@ -115,7 +113,7 @@ class UpdateClient:
     def check(self, current_version: str) -> UpdateCheckResult:
         document = self.fetch_manifest_document()
         try:
-            manifest = parse_signed_manifest(document, settings.TRUSTED_ED25519_PUBLIC_KEY_B64)
+            manifest = parse_manifest(document)
             if is_newer_version(manifest.minimum_updater_version, settings.UPDATER_VERSION):
                 raise UpdateError(
                     f"Для версии {manifest.version} требуется более новый компонент обновления "
@@ -176,7 +174,7 @@ class UpdateClient:
                         continue
                     received += len(chunk)
                     if received > expected_size or received > settings.MAX_UPDATE_ASSET_BYTES:
-                        raise UpdateError("Скачанный файл больше размера, указанного в подписанном манифесте.")
+                        raise UpdateError("Скачанный файл больше размера, указанного в манифесте.")
                     digest.update(chunk)
                     stream.write(chunk)
                 stream.flush()
@@ -184,7 +182,7 @@ class UpdateClient:
             if received != expected_size:
                 raise UpdateError(f"Размер пакета не совпадает: ожидалось {expected_size}, получено {received}.")
             if digest.hexdigest() != expected_sha256.lower():
-                raise UpdateError("SHA-256 пакета не совпадает с подписанным манифестом.")
+                raise UpdateError("SHA-256 пакета не совпадает с контрольной суммой манифеста.")
             final_path = destination_dir / filename
             os.replace(temp_path, final_path)
             return final_path

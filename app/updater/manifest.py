@@ -1,14 +1,7 @@
 from __future__ import annotations
 
-import base64
-import binascii
-import json
 import re
-from copy import deepcopy
 from typing import Any
-
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .models import UpdateAsset, UpdateManifest
 
@@ -19,7 +12,7 @@ _REQUIRED_PACKAGES = {"python", "windows-x64", "updater"}
 
 
 class ManifestError(ValueError):
-    """Manifest is malformed, unsupported, or not signed by the pinned key."""
+    """Manifest is malformed or unsupported."""
 
 
 def _version_tuple(value: object) -> tuple[int, int, int]:
@@ -30,60 +23,24 @@ def _version_tuple(value: object) -> tuple[int, int, int]:
     return tuple(int(part) for part in match.groups())
 
 
-def canonical_manifest_payload(document: dict[str, Any]) -> bytes:
-    """Canonical signing input: UTF-8 JSON sorted by key, excluding signature."""
+def parse_manifest(document: dict[str, Any]) -> UpdateManifest:
+    """Parse the update manifest retrieved from the token-authenticated private repo."""
     if not isinstance(document, dict):
         raise ManifestError("Манифест должен быть JSON-объектом.")
-    unsigned = deepcopy(document)
-    unsigned.pop("signature", None)
-    try:
-        return json.dumps(
-            unsigned, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-        ).encode("utf-8")
-    except (TypeError, ValueError) as exc:
-        raise ManifestError("Манифест содержит неподдерживаемые значения.") from exc
-
-
-def verify_manifest_signature(
-    document: dict[str, Any],
-    public_key_b64: str,
-) -> None:
-    if not public_key_b64:
-        raise ManifestError("Публичный ключ подписи обновлений ещё не закреплён в приложении.")
-    signature = document.get("signature")
-    if not isinstance(signature, dict) or signature.get("algorithm") != "Ed25519":
-        raise ManifestError("В манифесте отсутствует подпись Ed25519.")
-    signature_b64 = signature.get("value")
-    if not isinstance(signature_b64, str) or not signature_b64:
-        raise ManifestError("Подпись манифеста пуста.")
-    try:
-        public_bytes = base64.b64decode(public_key_b64, validate=True)
-        signature_bytes = base64.b64decode(signature_b64, validate=True)
-        if len(public_bytes) != 32 or len(signature_bytes) != 64:
-            raise ManifestError("Некорректная длина Ed25519 public key/signature.")
-        public_key = Ed25519PublicKey.from_public_bytes(public_bytes)
-        public_key.verify(signature_bytes, canonical_manifest_payload(document))
-    except (ValueError, binascii.Error, InvalidSignature) as exc:
-        raise ManifestError("Подпись манифеста недействительна. Установка отменена.") from exc
-
-
-def parse_signed_manifest(
-    document: dict[str, Any],
-    public_key_b64: str,
-) -> UpdateManifest:
-    verify_manifest_signature(document, public_key_b64)
-
-    if document.get("schema") != "cloud-agent-update-manifest/v1":
+    if document.get("schema") != "cloud-agent-update-manifest/v2":
         raise ManifestError("Неподдерживаемая схема манифеста обновлений.")
+    if document.get("status") == "not_published":
+        raise ManifestError("Манифест обновлений ещё не опубликован. Сначала опубликуй стабильный GitHub Release.")
     if document.get("product") != "CloudAgent":
         raise ManifestError("Манифест относится к другому продукту.")
     if document.get("channel") != "stable":
         raise ManifestError("Поддерживается только стабильный канал обновлений.")
+
     version = str(document.get("latest_version") or "")
     _version_tuple(version)
-
     minimum = str(document.get("minimum_updater_version") or "1.0.0")
     _version_tuple(minimum)
+
     published_at = str(document.get("published_at") or "")
     if not published_at or len(published_at) > 64:
         raise ManifestError("Не указана корректная дата публикации.")
@@ -106,6 +63,7 @@ def parse_signed_manifest(
             size_bytes = int(item.get("size_bytes"))
         except (TypeError, ValueError, OverflowError) as exc:
             raise ManifestError(f"Некорректный asset_id/size_bytes для {kind}.") from exc
+
         filename = str(item.get("filename") or "")
         digest = str(item.get("sha256") or "").lower()
         if asset_id <= 0 or size_bytes <= 0 or size_bytes > 512 * 1024 * 1024:

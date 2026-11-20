@@ -1565,7 +1565,7 @@ class MainWindow(QMainWindow):
         note = QLabel(
             "Обновления читаются из отдельного приватного репозитория cloud-agent-app. "
             "Для проверки используется отдельный токен только для чтения; токен очереди заданий не используется. "
-            "Перед установкой проверяются подпись Ed25519 и SHA-256. Настройки, ключи, задания и локальный runtime сохраняются."
+            "Перед установкой сверяются размер и SHA-256 скачанных файлов. Настройки, ключи, задания и локальный runtime сохраняются."
         )
         note.setWordWrap(True)
         note.setObjectName("PageSubtitle")
@@ -2140,7 +2140,7 @@ class MainWindow(QMainWindow):
         self._update_check_busy = True
         self.update_check_button.setEnabled(False)
         self.update_progress.show()
-        self.update_status_label.setText("Проверяю подписанный манифест обновлений…")
+        self.update_status_label.setText("Проверяю манифест обновлений…")
         worker = UpdateCheckThread(token, self)
         worker.checked.connect(self._on_update_check_succeeded)
         worker.failed.connect(lambda message: self._on_update_check_failed(message, silent))

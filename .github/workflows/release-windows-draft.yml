@@ -45,12 +45,6 @@ jobs:
       - name: Run tests on Windows
         shell: pwsh
         run: python -m pytest -q
-      - name: Verify signing key and pin public key for the client
-        shell: pwsh
-        env:
-          CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64: ${{ secrets.CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64 }}
-          CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM }}
-        run: python scripts/inject_update_settings.py
       - name: Build portable app and independent updater
         shell: cmd
         env:

@@ -104,7 +104,8 @@ def test_updater_page_uses_app_managed_readonly_credentials_and_manual_install_c
     root = Path(__file__).resolve().parents[1]
     main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
     updater_settings = (root / "app" / "updater" / "settings.py").read_text(encoding="utf-8")
-    updater_embedded = (root / "app" / "updater" / "embedded.py").read_text(encoding="utf-8")
+    updater_client = (root / "app" / "updater" / "client.py").read_text(encoding="utf-8")
+    updater_manifest = (root / "app" / "updater" / "manifest.py").read_text(encoding="utf-8")
     config_source = (root / "app" / "core" / "config.py").read_text(encoding="utf-8")
     icon_source = (root / "app" / "ui" / "icons" / "update.svg").read_text(encoding="utf-8")
     assert '("Обновление", "update")' in main_source
@@ -114,9 +115,11 @@ def test_updater_page_uses_app_managed_readonly_credentials_and_manual_install_c
     assert "self._update_download_thread.finished.connect(self._on_update_download_thread_finished)" not in main_source
     assert "self._on_update_download_thread_finished" in main_source
     assert "UPDATE_REPOSITORY = \"dbnz1978-netizen/cloud-agent-app\"" in updater_settings
-    assert "from .embedded import TRUSTED_ED25519_PUBLIC_KEY_B64" in updater_settings
+    assert "TRUSTED_ED25519_PUBLIC_KEY_B64" not in updater_settings
     assert "UPDATE_ACCESS_TOKEN" not in updater_settings
-    assert "UPDATE_ACCESS_TOKEN" not in updater_embedded
+    assert not (root / "app" / "updater" / "embedded.py").exists()
+    assert "parse_manifest(document)" in updater_client
+    assert "Ed25519" not in updater_manifest
     assert "self.update_token_input = QLineEdit()" in main_source
     assert "self.update_token_check_button.clicked.connect(self._verify_update_access_token)" in main_source
     assert "self.update_token_save_button.clicked.connect(self._save_update_access_token)" in main_source

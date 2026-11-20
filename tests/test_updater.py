@@ -1,40 +1,22 @@
 from __future__ import annotations
 
-import base64
 import json
-import os
-import runpy
-import stat
 import zipfile
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
-from unittest.mock import Mock
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.updater import installer
 from app.updater.cli import main as updater_cli_main
 from app.updater.client import UpdateClient, UpdateError
-
 from app.updater.installer import InstallerError, apply_update
-from app.updater.manifest import (
-    ManifestError,
-    canonical_manifest_payload,
-    is_newer_version,
-    parse_signed_manifest,
-)
+from app.updater.manifest import ManifestError, is_newer_version, parse_manifest
 
 
-def _signed_manifest():
-    private_key = Ed25519PrivateKey.generate()
-    public_bytes = private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
-    public_b64 = base64.b64encode(public_bytes).decode("ascii")
-    document = {
-        "schema": "cloud-agent-update-manifest/v1",
+def _manifest_document():
+    return {
+        "schema": "cloud-agent-update-manifest/v2",
         "product": "CloudAgent",
         "channel": "stable",
         "latest_version": "1.3.0",
@@ -48,49 +30,39 @@ def _signed_manifest():
             "updater": {"asset_id": 103, "filename": "CloudAgentUpdater.exe", "size_bytes": 300, "sha256": "c" * 64},
         },
     }
-    signature = private_key.sign(canonical_manifest_payload(document))
-    document["signature"] = {
-        "algorithm": "Ed25519",
-        "key_id": "test-key",
-        "value": base64.b64encode(signature).decode("ascii"),
-    }
-    return document, public_b64
 
 
-def test_signed_manifest_accepts_valid_ed25519_signature():
-    document, public_b64 = _signed_manifest()
-    manifest = parse_signed_manifest(document, public_b64)
+def test_unsigned_manifest_accepts_valid_private_repo_metadata():
+    manifest = parse_manifest(_manifest_document())
     assert manifest.version == "1.3.0"
     assert manifest.packages["python"].asset_id == 101
     assert manifest.packages["updater"].filename == "CloudAgentUpdater.exe"
 
 
-def test_signed_manifest_rejects_modified_document():
-    document, public_b64 = _signed_manifest()
-    document["release_notes"] = "Подменённый текст."
-    with pytest.raises(ManifestError, match="Подпись"):
-        parse_signed_manifest(document, public_b64)
+def test_unsigned_manifest_does_not_require_signature_or_embedded_public_key():
+    document = _manifest_document()
+    assert "signature" not in document
+    manifest = parse_manifest(document)
+    assert manifest.version == "1.3.0"
 
 
-def test_signed_manifest_requires_pinned_public_key():
-    document, _ = _signed_manifest()
-    with pytest.raises(ManifestError, match="не закреплён"):
-        parse_signed_manifest(document, "")
-
-
-def test_signed_manifest_rejects_external_urls_as_package_locations():
-    document, public_b64 = _signed_manifest()
+def test_manifest_rejects_unsafe_package_file_paths():
+    document = _manifest_document()
     document["packages"]["python"]["filename"] = "../escape.zip"
-    private_key = Ed25519PrivateKey.generate()
-    public_bytes = private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
-    document["signature"]["value"] = base64.b64encode(
-        private_key.sign(canonical_manifest_payload(document))
-    ).decode("ascii")
     with pytest.raises(ManifestError, match="имя файла"):
-        parse_signed_manifest(document, base64.b64encode(public_bytes).decode("ascii"))
+        parse_manifest(document)
+
+
+def test_update_client_check_works_with_only_a_saved_repository_token():
+    client = UpdateClient(token="github_pat_test_read_only")
+    client.fetch_manifest_document = Mock(return_value=_manifest_document())
+    try:
+        result = client.check("1.2.0")
+        assert result.update_available is True
+        assert result.latest_version == "1.3.0"
+        client._require_ready()
+    finally:
+        client.close()
 
 
 def test_version_comparison_uses_numeric_semver():
@@ -212,37 +184,6 @@ def test_installer_rejects_archive_hash_mismatch(tmp_path: Path):
             restart_mode="python",
             restart=False,
         )
-
-
-def test_inject_release_settings_embeds_public_key_but_never_the_readonly_token(tmp_path: Path, monkeypatch):
-    private_key = Ed25519PrivateKey.generate()
-    private_pem = private_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    ).decode("utf-8")
-    public_bytes = private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
-    public_b64 = base64.b64encode(public_bytes).decode("ascii")
-    token = "github_pat_READONLY_TEST_TOKEN_VALUE"
-
-    (tmp_path / "app" / "updater").mkdir(parents=True)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CLOUD_AGENT_UPDATE_READONLY_TOKEN", token)
-    monkeypatch.setenv("CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64", public_b64)
-    monkeypatch.setenv("CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM", private_pem)
-
-    script = Path(__file__).resolve().parents[1] / "scripts" / "inject_update_settings.py"
-    namespace = runpy.run_path(str(script), run_name="updater_secret_injection_test")
-    assert namespace["main"]() == 0
-
-    embedded = (tmp_path / "app" / "updater" / "embedded.py").read_text(encoding="utf-8")
-    assert token not in embedded
-    assert "UPDATE_ACCESS_TOKEN" not in embedded
-    assert public_b64 in embedded
-    assert private_pem not in embedded
 
 
 def test_update_client_validates_contents_read_access_for_private_repository():

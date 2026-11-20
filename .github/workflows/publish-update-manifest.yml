@@ -1,4 +1,4 @@
-name: Publish signed update manifest
+name: Publish update manifest
 
 on:
   release:
@@ -18,12 +18,11 @@ jobs:
         uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
-      - name: Install publisher dependencies
-        run: python -m pip install "requests>=2.32,<3" "cryptography>=44,<47"
-      - name: Build and sign stable manifest
+      - name: Install publisher dependency
+        run: python -m pip install "requests>=2.32,<3"
+      - name: Build stable update manifest
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM }}
           GITHUB_EVENT_PATH: ${{ github.event_path }}
         run: python scripts/publish_update_manifest.py

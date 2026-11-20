@@ -1,16 +1,12 @@
 {
-  "schema": "cloud-agent-update-manifest/v1",
+  "schema": "cloud-agent-update-manifest/v2",
   "product": "CloudAgent",
   "channel": "stable",
   "status": "not_published",
   "latest_version": null,
   "published_at": null,
   "minimum_updater_version": null,
-  "release_notes_url": null,
-  "packages": {},
-  "signature": {
-    "algorithm": "Ed25519",
-    "status": "not_configured",
-    "value": null
-  }
+  "release_notes": "",
+  "release_url": null,
+  "packages": {}
 }
