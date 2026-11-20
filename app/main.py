@@ -2060,7 +2060,7 @@ class MainWindow(QMainWindow):
         self.update_token_input.clear()
         self._refresh_update_token_state()
         self.update_status_label.setText("Токен сохранён. Проверяю доступ к приватному репозиторию…")
-        self.check_for_updates(silent=True)
+        self._verify_update_access_token()
 
     def _verify_update_access_token(self) -> None:
         if self._update_token_check_thread is not None:
