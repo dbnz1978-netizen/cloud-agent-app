@@ -34,6 +34,7 @@ _PROTECTED_PREFIXES = (
     "sandbox/libs/",
     "sandbox/browser/",
     "sandbox/.deepseekchat_service/",
+    "bootstrap/package/",
     "bootstrap/sync_backups/",
     "jobs/",
     "updates/",
