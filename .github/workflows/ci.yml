@@ -56,3 +56,25 @@ jobs:
       - name: Run tests
         shell: pwsh
         run: python -m pytest -q
+      - name: Build portable app and independent updater
+        shell: cmd
+        env:
+          CI: '1'
+          CLOUD_AGENT_BUILD_OUTPUT_DIR: ${{ github.workspace }}\\dist\\CloudAgent_Portable
+        run: build.bat
+      - name: Verify both Windows executables and clean package
+        shell: pwsh
+        run: |
+          $portable = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable'
+          $required = @('CloudAgent.exe', 'VERSION', 'updates/CloudAgentUpdater.exe', '_internal')
+          foreach ($relative in $required) {
+            if (!(Test-Path (Join-Path $portable $relative))) {
+              throw "Required app/update component missing: $relative"
+            }
+          }
+          $forbidden = @('config.json', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json', 'sandbox/python', 'sandbox/libs', 'sandbox/browser')
+          foreach ($relative in $forbidden) {
+            if (Test-Path (Join-Path $portable $relative)) {
+              throw "User data or downloaded runtime leaked into CI package: $relative"
+            }
+          }
