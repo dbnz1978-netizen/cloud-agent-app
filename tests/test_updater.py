@@ -260,3 +260,41 @@ def test_python_runtime_requirements_use_existing_venv_interpreter(tmp_path: Pat
     assert command[-2:] == ["-r", str(requirements)]
     assert kwargs["cwd"] == str(tmp_path)
     assert kwargs["timeout"] == 900
+
+
+def test_installer_restarts_previous_version_when_update_archive_is_rejected(tmp_path: Path, monkeypatch):
+    root = tmp_path / "CloudAgent"
+    root.mkdir()
+    (root / "app").mkdir()
+    (root / "app" / "main.py").write_text("old version", encoding="utf-8")
+    archive = tmp_path / "bad.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("../escape.txt", "blocked")
+    import hashlib
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    started = []
+    class FakeProcess:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(installer, "_restart", lambda target, mode, python: (started.append((target, mode, python)) or FakeProcess()))
+    monkeypatch.setattr(installer.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(InstallerError, match="Предыдущая версия восстановлена и запущена"):
+        apply_update(
+            archive_path=archive,
+            target_root=root,
+            expected_sha256=digest,
+            version="1.3.0",
+            parent_pid=_fake_missing_pid(),
+            restart_mode="python",
+            python_executable="C:/fake/python.exe",
+            restart=True,
+        )
+
+    assert len(started) == 1
+    assert started[0][0] == root
+    assert started[0][1] == "python"
+    assert (root / "app" / "main.py").read_text(encoding="utf-8") == "old version"
+    assert not (tmp_path / "escape.txt").exists()
