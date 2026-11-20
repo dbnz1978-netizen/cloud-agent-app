@@ -25,24 +25,25 @@
 
 ## 2. Создать ключ подписи Ed25519 на своём компьютере
 
-Открой PowerShell в корне клона `cloud-agent-app`:
+Скачай исходники приватного репозитория `cloud-agent-app` (Code → Download ZIP) или открой его локальный clone. Распакуй архив. В PowerShell перейди в корневую папку, в которой находится каталог `scripts`.
+
+Чтобы закрытый ключ сразу создавался **вне папки проекта**, выполни:
 
 ```powershell
 py -3.13 -m pip install "cryptography>=44,<47"
-py -3.13 scripts/generate_update_keys.py
+$keyDir = Join-Path $env:USERPROFILE "Documents\CloudAgentKeys"
+New-Item -ItemType Directory -Force -Path $keyDir | Out-Null
+py -3.13 scripts/generate_update_keys.py --private-out (Join-Path $keyDir "update_signing_private.pem")
 ```
 
-Скрипт создаст локальный файл:
+Скрипт создаст файл `Documents\CloudAgentKeys\update_signing_private.pem` и напечатает публичный ключ в Base64.
 
-`update_signing_private.pem`
+- Закрытый PEM-файл сохрани в защищённом месте и сделай дополнительную резервную копию офлайн.
+- **Не коммить и не добавляй PEM-файл в репозиторий, Release, Issue или обычное вложение. Не отправляй его в ChatGPT.**
+- Важное уточнение: полный текст этого файла нужно вставить непосредственно в GitHub Actions Secret `CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM` (шаг 3). Это защищённое хранилище секретов workflow, а не загрузка файла в репозиторий.
+- Публичную Base64-строку можно безопасно поместить в Secret `CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64`.
 
-Он также напечатает одну строку публичного ключа в Base64.
-
-- Закрытый PEM-файл сохрани в защищённом месте и сделай резервную копию офлайн.
-- **Никогда не загружай PEM-файл в GitHub, не прикладывай к issue и не отправляй в чат.**
-- Публичную Base64-строку можно копировать в GitHub Actions Secret.
-
-Если файл `update_signing_private.pem` уже существует, скрипт откажется его перезаписывать.
+Если указанный файл закрытого ключа уже существует, скрипт откажется его перезаписывать.
 
 ## 3. Добавить три Secrets в новый репозиторий
 
@@ -63,7 +64,7 @@ py -3.13 scripts/generate_update_keys.py
 - закрытый PEM-ключ используется для подписи манифеста и не встраивается в приложение;
 - после сборки исходный файл `embedded.py` в Git остаётся с пустыми значениями.
 
-Не выводи содержимое Secrets в Actions logs и не включай команды `echo` для секретов.
+Не выводи содержимое Secrets в Actions logs и не включай команды `echo` для секретов. После сохранения не присылай token или PEM в ChatGPT. Достаточно сообщить, что три Secret созданы; их значения проверит release workflow.
 
 ## 4. Первый релиз с обновлятором
 
