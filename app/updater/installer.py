@@ -11,7 +11,7 @@ import tempfile
 import time
 import zipfile
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 
@@ -92,9 +92,19 @@ def _wait_for_parent(pid: int, timeout_seconds: int = 120) -> None:
 def _normalize_archive_path(name: str, strip_prefix: str) -> str | None:
     if not name or "\\" in name or name.startswith("/"):
         raise InstallerError(f"Небезопасный путь в ZIP: {name!r}")
+    windows_path = PureWindowsPath(name)
+    if windows_path.is_absolute() or windows_path.drive or ":" in name:
+        raise InstallerError(f"Абсолютный или drive-qualified путь в ZIP запрещён: {name!r}")
     pure = PurePosixPath(name)
-    if pure.is_absolute() or ".." in pure.parts or (pure.parts and ":" in pure.parts[0]):
+    if pure.is_absolute() or ".." in pure.parts:
         raise InstallerError(f"Небезопасный путь в ZIP: {name!r}")
+    for component in pure.parts:
+        if component.endswith((".", " ")):
+            raise InstallerError(f"Недопустимое имя Windows-файла в ZIP: {name!r}")
+        device = component.split(".", 1)[0].upper()
+        if device in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}:
+            raise InstallerError(f"Зарезервированное имя Windows-файла в ZIP: {name!r}")
+
     normalized = pure.as_posix().rstrip("/")
     if not normalized:
         return None
@@ -115,16 +125,24 @@ def _normalize_archive_path(name: str, strip_prefix: str) -> str | None:
     return normalized
 
 
-def _archive_plan(archive_path: Path) -> list[tuple[str, bytes]]:
+def _stage_archive(archive_path: Path, stage_root: Path) -> list[tuple[str, Path]]:
+    """Validate a ZIP and stream its files to a staging directory.
+
+    No archive bytes are kept in memory: compressed or malicious assets cannot
+    exhaust RAM simply because the signed manifest advertises a large package.
+    """
     try:
         with zipfile.ZipFile(archive_path) as archive:
             infos = [info for info in archive.infolist() if not info.is_dir()]
             if len(infos) > _MAX_FILES:
                 raise InstallerError("В пакете слишком много файлов.")
-            total = 0
-            first_parts = {PurePosixPath(i.filename).parts[0] for i in infos if PurePosixPath(i.filename).parts}
+            first_parts = {
+                PurePosixPath(info.filename).parts[0]
+                for info in infos if PurePosixPath(info.filename).parts
+            }
             strip_prefix = "CloudAgent_Portable/" if first_parts == {"CloudAgent_Portable"} else ""
-            plan: list[tuple[str, bytes]] = []
+            total = 0
+            staged: list[tuple[str, Path]] = []
             seen: set[str] = set()
             for info in infos:
                 mode = (info.external_attr >> 16) & 0xFFFF
@@ -135,20 +153,34 @@ def _archive_plan(archive_path: Path) -> list[tuple[str, bytes]]:
                 total += info.file_size
                 if total > _MAX_TOTAL_UNCOMPRESSED:
                     raise InstallerError("Распакованный пакет превышает 2 ГБ.")
-                path = _normalize_archive_path(info.filename, strip_prefix)
-                if path is None:
+                relative = _normalize_archive_path(info.filename, strip_prefix)
+                if relative is None:
                     continue
-                key = path.casefold()
+                key = relative.casefold()
                 if key in seen:
-                    raise InstallerError(f"Повторяющийся путь в ZIP: {path}")
+                    raise InstallerError(f"Повторяющийся путь в ZIP: {relative}")
                 seen.add(key)
-                plan.append((path, archive.read(info)))
-            if not plan:
+
+                target = stage_root.joinpath(*PurePosixPath(relative).parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                written = 0
+                with archive.open(info, "r") as source, target.open("wb") as destination:
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > info.file_size or written > _MAX_SINGLE_FILE:
+                            raise InstallerError(f"Размер файла в ZIP превышает объявленный: {relative}")
+                        destination.write(chunk)
+                if written != info.file_size:
+                    raise InstallerError(f"Размер файла в ZIP не совпадает: {relative}")
+                staged.append((relative, target))
+            if not staged:
                 raise InstallerError("В ZIP не найдено ни одного допустимого файла приложения.")
-            return plan
+            return staged
     except zipfile.BadZipFile as exc:
         raise InstallerError("Архив обновления повреждён.") from exc
-
 
 def _restart(root: Path, mode: str, python_executable: str | None) -> subprocess.Popen:
     flags = 0
@@ -190,19 +222,13 @@ def apply_update(
     status("Ожидаю полного завершения Cloud Agent…")
     _wait_for_parent(int(parent_pid))
     status("Проверяю архив и готовлю резервную копию…")
-    plan = _archive_plan(archive_path)
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_root = target_root / "updates" / "backups" / f"{version}-{stamp}"
     stage_root = Path(tempfile.mkdtemp(prefix="cloud-agent-stage-"))
-    staged_files: list[tuple[str, Path]] = []
     installed: list[tuple[Path, Path | None]] = []
     try:
-        for relative, data in plan:
-            staged = stage_root.joinpath(*PurePosixPath(relative).parts)
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            staged.write_bytes(data)
-            staged_files.append((relative, staged))
+        staged_files = _stage_archive(archive_path, stage_root)
 
         backup_manifest: list[dict[str, object]] = []
         for relative, staged in staged_files:
