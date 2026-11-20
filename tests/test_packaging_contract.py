@@ -1,5 +1,9 @@
 from pathlib import Path
 
+import pytest
+
+from app.sandbox import controller
+
 
 def test_shared_service_is_included_as_a_file_beside_the_controller_module():
     root = Path(__file__).resolve().parents[1]
@@ -8,3 +12,38 @@ def test_shared_service_is_included_as_a_file_beside_the_controller_module():
 
     assert shared_service.is_file()
     assert '("app/sandbox/shared_service.py", "app/sandbox")' in spec
+
+
+def test_service_script_falls_back_to_pyinstaller_bundle_root(tmp_path, monkeypatch):
+    bundle_root = tmp_path / "_internal"
+    bundled_service = bundle_root / "app" / "sandbox" / "shared_service.py"
+    bundled_service.parent.mkdir(parents=True)
+    bundled_service.write_text("print('shared service')\\n", encoding="utf-8")
+
+    # Simulate a PyInstaller module path that is not a physical file in _internal.
+    monkeypatch.setattr(controller, "__file__", str(tmp_path / "pyz" / "controller.py"))
+    monkeypatch.setattr(controller.sys, "_MEIPASS", str(bundle_root), raising=False)
+
+    sandbox_root = tmp_path / "sandbox"
+    sandbox_root.mkdir()
+    instance = object.__new__(controller.SandboxController)
+    instance.root = sandbox_root
+
+    installed = instance._service_script()
+    assert installed == sandbox_root / ".deepseekchat_shared_service.py"
+    assert installed.read_text(encoding="utf-8") == "print('shared service')\\n"
+
+
+def test_service_script_reports_searched_paths_when_bundle_resource_is_missing(tmp_path, monkeypatch):
+    bundle_root = tmp_path / "_internal"
+    monkeypatch.setattr(controller, "__file__", str(tmp_path / "pyz" / "controller.py"))
+    monkeypatch.setattr(controller.sys, "_MEIPASS", str(bundle_root), raising=False)
+    monkeypatch.setattr(controller, "APP_ROOT", tmp_path / "empty-app-root")
+
+    sandbox_root = tmp_path / "sandbox"
+    sandbox_root.mkdir()
+    instance = object.__new__(controller.SandboxController)
+    instance.root = sandbox_root
+
+    with pytest.raises(RuntimeError, match="Проверены пути"):
+        instance._service_script()
