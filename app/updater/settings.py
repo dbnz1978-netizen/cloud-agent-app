@@ -8,6 +8,7 @@ fine-grained token and pins the public key produced by the offline key tool.
 UPDATE_REPOSITORY = "dbnz1978-netizen/cloud-agent-app"
 UPDATE_BRANCH = "main"
 UPDATE_MANIFEST_PATH = "updater/update_manifest.json"
+UPDATER_VERSION = "1.0.0"
 
 # Never reuse config.json's chat-cloud-job token here. That token has write
 # permissions to another repository. A value embedded in an EXE is extractable;
