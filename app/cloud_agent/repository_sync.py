@@ -8,7 +8,7 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 from app.core.paths import APP_ROOT
 from .github_client import GitHubClient, GitHubError
@@ -120,10 +120,24 @@ class RepositorySynchronizer:
     become explicit conflicts; nothing is silently overwritten.
     """
 
-    def __init__(self, github: GitHubClient, package_root: Path, backup_root: Path | None = None):
+    def __init__(
+        self,
+        github: GitHubClient,
+        package_root: Path,
+        backup_root: Path | None = None,
+        on_progress: Callable[[str, int, int, str], None] | None = None,
+    ):
         self.github = github
         self.package_root = Path(package_root).resolve()
         self.backup_root = Path(backup_root or (APP_ROOT / "bootstrap" / "sync_backups")).resolve()
+        self.on_progress = on_progress or (lambda _phase, _current, _total, _detail: None)
+
+    def _report_progress(self, phase: str, current: int, total: int, detail: str = "") -> None:
+        try:
+            self.on_progress(str(phase), max(0, int(current)), max(0, int(total)), str(detail))
+        except Exception:
+            # Progress reporting must never break repository synchronization.
+            pass
 
     def _assert_sync_allowed(self) -> None:
         repository = str(self.github.repository or "").strip().casefold()
@@ -241,6 +255,9 @@ class RepositorySynchronizer:
             local_data=local_files,
         )
         remote_hash_cache: dict[str, str] = {}
+        preview_total = len(local_files) + len(baseline)
+        preview_current = 0
+        self._report_progress("Анализ файлов комплекта", 0, preview_total, f"Локальных файлов: {len(local_files)}; ранее синхронизированных: {len(baseline)}")
 
         def remote_bytes(path: str) -> bytes | None:
             entry = tree.get(path)
@@ -260,6 +277,8 @@ class RepositorySynchronizer:
 
         # Files currently present in the local package.
         for path, local_data in sorted(local_files.items()):
+            preview_current += 1
+            self._report_progress("Анализ файлов комплекта", preview_current, preview_total, f"Сверка {path}")
             local_hash = _sha256(local_data)
             base_hash = baseline.get(path)
             entry_at_path = tree.get(path)
@@ -386,6 +405,8 @@ class RepositorySynchronizer:
 
         # Files previously managed but now removed from the local package.
         for path, base_hash in sorted(baseline.items()):
+            preview_current += 1
+            self._report_progress("Анализ файлов комплекта", preview_current, preview_total, f"Проверка ранее синхронизированного {path}")
             if path in local_files or path in plan.ignored_files:
                 continue
             if tree.get(path) and (tree[path].get("type") != "blob" or tree[path].get("mode") == "120000"):
@@ -407,6 +428,7 @@ class RepositorySynchronizer:
                     "base_sha256": base_hash,
                 })
 
+        self._report_progress("Анализ файлов комплекта", preview_total, preview_total, f"Анализ завершён: {preview_total} проверок")
         return plan
 
     def apply(
@@ -510,6 +532,9 @@ class RepositorySynchronizer:
         backup_stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         repo_slug = self.github.repository.replace("/", "__") + "__" + self.github.branch.replace("/", "__")
         backed_up_remote: list[str] = []
+        apply_total = len(remote_backup_paths) + (1 if files_to_write or delete_paths else 0) + len(local_actions)
+        apply_current = 0
+        self._report_progress("Публикация синхронизации", 0, apply_total, f"Резервных копий: {len(remote_backup_paths)}; файлов к публикации: {len(files_to_write)}; локальных действий: {len(local_actions)}")
         for relative in sorted(remote_backup_paths):
             remote_data = plan.remote_data.get(relative)
             if remote_data is None:
@@ -517,14 +542,19 @@ class RepositorySynchronizer:
             backup = self.backup_root / repo_slug / "github_before_local_publish" / backup_stamp / relative
             _atomic_write(backup, remote_data)
             backed_up_remote.append(relative)
+            apply_current += 1
+            self._report_progress("Публикация синхронизации", apply_current, apply_total, f"Резервная копия {apply_current}/{apply_total}: {relative}")
 
         commit = None
         if files_to_write or delete_paths:
+            self._report_progress("Публикация синхронизации", 0, 0, f"Отправка {len(files_to_write)} файлов и {len(delete_paths)} удалений в одном Git-коммите")
             commit = self.github.commit_tree_changes(
                 files_to_write, delete_paths,
                 f"Cloud Agent sync: {len(files_to_write)} file(s), {len(delete_paths)} deletion(s)",
                 expected_head_sha=plan.head_sha,
             )
+            apply_current += 1
+            self._report_progress("Публикация синхронизации", apply_current, apply_total, "Git-коммит опубликован")
 
         # Apply remote-to-local conflict resolutions only after the Git commit succeeds.
         for action, relative, remote_data in local_actions:
@@ -540,7 +570,10 @@ class RepositorySynchronizer:
                     target.unlink()
                 except FileNotFoundError:
                     pass
+            apply_current += 1
+            self._report_progress("Публикация синхронизации", apply_current, apply_total, f"Локальное действие {apply_current}/{apply_total}: {relative}")
 
+        self._report_progress("Публикация синхронизации", apply_total, apply_total, "Синхронизация применена")
         return {
             "commit": commit.get("commit") if commit else None,
             "written": sorted(path for path in files_to_write if path != MANIFEST_PATH),

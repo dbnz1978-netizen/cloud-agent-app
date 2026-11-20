@@ -712,6 +712,8 @@ class GitHubVerifyThread(QThread):
 class RepositorySyncPreviewThread(QThread):
     """Download and analyze repository contents away from the GUI thread."""
 
+    progress = Signal(str, int, int, str)
+
     def __init__(self, token: str, repository: str, branch: str, parent=None):
         super().__init__(parent)
         self.token, self.repository, self.branch = token, repository, branch
@@ -727,7 +729,8 @@ class RepositorySyncPreviewThread(QThread):
             if not identity.get("private") or not identity.get("can_write"):
                 raise RuntimeError("Нужен приватный репозиторий и право Contents: Read and write.")
             synchronizer = RepositorySynchronizer(
-                client, APP_ROOT / "bootstrap" / "package", APP_ROOT / "bootstrap" / "sync_backups"
+                client, APP_ROOT / "bootstrap" / "package", APP_ROOT / "bootstrap" / "sync_backups",
+                on_progress=self.progress.emit,
             )
             self.plan = synchronizer.preview()
             self.identity = identity
@@ -741,6 +744,8 @@ class RepositorySyncPreviewThread(QThread):
 class RepositorySyncApplyThread(QThread):
     """Publish an already-approved synchronization plan in the background."""
 
+    progress = Signal(str, int, int, str)
+
     def __init__(self, token: str, repository: str, branch: str, plan, decisions: dict, parent=None):
         super().__init__(parent)
         self.token, self.repository, self.branch = token, repository, branch
@@ -753,7 +758,8 @@ class RepositorySyncApplyThread(QThread):
         try:
             client = GitHubClient(self.token, self.repository, self.branch)
             synchronizer = RepositorySynchronizer(
-                client, APP_ROOT / "bootstrap" / "package", APP_ROOT / "bootstrap" / "sync_backups"
+                client, APP_ROOT / "bootstrap" / "package", APP_ROOT / "bootstrap" / "sync_backups",
+                on_progress=self.progress.emit,
             )
             self.result = synchronizer.apply(
                 self.plan,
@@ -1824,14 +1830,44 @@ class MainWindow(QMainWindow):
             self.poll_interval_input.setEnabled(not busy and not self._github_busy)
         if hasattr(self, "sync_progress"):
             self.sync_progress.setVisible(busy)
+            if busy:
+                self.sync_progress.setRange(0, 0)
+                self.sync_progress.setTextVisible(False)
         if hasattr(self, "sync_status_label") and message:
             self.sync_status_label.setText(message)
         if hasattr(self, "overview_activity") and busy:
             self.overview_activity.setText(message or "Синхронизация комплекта…")
         self._refresh_global_operation()
 
+    def _on_sync_progress(self, phase: str, current: int, total: int, detail: str) -> None:
+        current = max(0, int(current))
+        total = max(0, int(total))
+        if total > 0:
+            value = min(1000, int(current * 1000 / total))
+            percent = min(100, int(current * 100 / total))
+            self.sync_progress.setRange(0, 1000)
+            self.sync_progress.setValue(value)
+            self.sync_progress.setTextVisible(True)
+            self.sync_progress.setFormat(f"{percent}% · {current}/{total}")
+            self.operation_progress.setRange(0, 1000)
+            self.operation_progress.setValue(value)
+            self.operation_progress.setTextVisible(True)
+            self.operation_progress.setFormat(f"{percent}% · {current}/{total}")
+        else:
+            self.sync_progress.setRange(0, 0)
+            self.sync_progress.setTextVisible(False)
+            self.operation_progress.setRange(0, 0)
+            self.operation_progress.setTextVisible(False)
+        label = f"{phase}: {detail}" if detail else str(phase)
+        self.sync_status_label.setText(label)
+        self.operation_label.setText(label)
+        self.overview_activity.setText(label)
+        self._refresh_global_operation()
+
     def _finish_sync(self, message: str = "Проверка завершена.") -> None:
         self._set_sync_busy(False, message)
+        self.sync_progress.setRange(0, 0)
+        self.sync_progress.setTextVisible(False)
         if hasattr(self, "sync_button"):
             self.sync_button.setEnabled(True)
         if hasattr(self, "sync_page_button"):
@@ -1866,6 +1902,7 @@ class MainWindow(QMainWindow):
         self.sync_button.setText("Проверяем…")
         self.sync_page_button.setText("Проверяем…")
         self._sync_preview_thread = RepositorySyncPreviewThread(token, repository, branch, self)
+        self._sync_preview_thread.progress.connect(self._on_sync_progress)
         self._sync_preview_thread.finished.connect(self._on_sync_preview_finished)
         self._sync_preview_thread.start()
 
@@ -1895,6 +1932,7 @@ class MainWindow(QMainWindow):
             self._sync_apply_thread = RepositorySyncApplyThread(
                 token, repository, branch, plan, decisions, self
             )
+            self._sync_apply_thread.progress.connect(self._on_sync_progress)
             self._sync_apply_thread.finished.connect(self._on_sync_apply_finished)
             self._sync_apply_thread.start()
         except Exception as exc:
