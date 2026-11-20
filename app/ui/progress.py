@@ -5,10 +5,10 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QW
 
 
 class ProgressIndicator(QWidget):
-    """A fixed-height progress row with its value shown beside, never inside, the bar.
+    """A compact progress row with its value shown beside, never inside, the bar.
 
-    The row keeps its geometry while idle. This prevents the overview page and
-    cards from jumping when an operation starts or finishes.
+    The row is hidden while idle and only takes layout space during an active
+    operation, so empty progress placeholders do not appear across the UI.
     """
 
     def __init__(self, parent=None):
@@ -39,6 +39,7 @@ class ProgressIndicator(QWidget):
         self.value_label.hide()
         super().setFixedHeight(22)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        super().hide()
 
     def setRange(self, minimum: int, maximum: int) -> None:
         self.progress_bar.setRange(minimum, maximum)
