@@ -1022,6 +1022,7 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(22)
 
         header = QHBoxLayout()
+        header.setSpacing(8)
         title_block = QVBoxLayout()
         title_block.setSpacing(3)
         self.page_title = QLabel("Обзор")
@@ -1031,6 +1032,26 @@ class MainWindow(QMainWindow):
         title_block.addWidget(self.page_title)
         title_block.addWidget(self.page_subtitle)
         header.addLayout(title_block, 1)
+
+        # Activity status lives inside the fixed-height header. It no longer
+        # inserts a banner above the page and pushes the content down.
+        self.operation_label = QLabel("Ожидание")
+        self.operation_label.setObjectName("PageSubtitle")
+        self.operation_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.operation_label.setMinimumWidth(76)
+        self.operation_label.setMaximumWidth(150)
+        self.operation_label.setToolTip("Сейчас активных операций нет.")
+        header.addWidget(self.operation_label)
+
+        self.operation_progress = ProgressIndicator()
+        self.operation_progress.setRange(0, 100)
+        self.operation_progress.setValue(0)
+        self.operation_progress.setTextVisible(False)
+        self.operation_progress.setFixedHeight(7)
+        self.operation_progress.setFixedWidth(126)
+        self.operation_progress.hide()
+        header.addWidget(self.operation_progress)
+
         self.theme_button = QPushButton()
         self.theme_button.setToolTip("Переключить светлую и тёмную тему")
         self.theme_button.setIconSize(QSize(30, 30))
@@ -1039,22 +1060,6 @@ class MainWindow(QMainWindow):
         self.theme_button.setMinimumHeight(44)
         self._update_theme_button()
         main_layout.addLayout(header)
-
-        self.operation_banner = QFrame()
-        self.operation_banner.setObjectName("SoftCard")
-        operation_layout = QVBoxLayout(self.operation_banner)
-        operation_layout.setContentsMargins(14, 9, 14, 9)
-        operation_layout.setSpacing(6)
-        self.operation_label = QLabel("Выполняется операция…")
-        self.operation_label.setObjectName("PageSubtitle")
-        operation_layout.addWidget(self.operation_label)
-        self.operation_progress = ProgressIndicator()
-        self.operation_progress.setRange(0, 0)
-        self.operation_progress.setTextVisible(False)
-        self.operation_progress.setFixedHeight(7)
-        operation_layout.addWidget(self.operation_progress)
-        self.operation_banner.hide()
-        main_layout.addWidget(self.operation_banner)
 
         self.pages = QStackedWidget()
         main_layout.addWidget(self.pages, 1)
@@ -2135,15 +2140,29 @@ class MainWindow(QMainWindow):
 
     def _refresh_global_operation(self) -> None:
         busy = self._sync_busy or self._github_busy or self._agent_job_busy
-        if not hasattr(self, "operation_banner"):
+        if not hasattr(self, "operation_label"):
             return
-        self.operation_banner.setVisible(busy)
+
         if self._sync_busy:
-            self.operation_label.setText(self.sync_status_label.text() if hasattr(self, "sync_status_label") else "Синхронизация…")
+            message = self.sync_status_label.text() if hasattr(self, "sync_status_label") else "Синхронизация…"
         elif self._github_busy:
-            self.operation_label.setText(self.github_status_label.text() if hasattr(self, "github_status_label") else "Проверка GitHub…")
+            message = self.github_status_label.text() if hasattr(self, "github_status_label") else "Проверка GitHub…"
         elif self._agent_job_busy:
-            self.operation_label.setText(self._agent_job_message or "Локальное задание выполняется…")
+            message = self._agent_job_message or "Локальное задание выполняется…"
+        else:
+            message = "Ожидание"
+
+        self.operation_label.setToolTip(message)
+        # Keep the compact header legible; the full status remains available
+        # through the tooltip when the available width is limited.
+        self.operation_label.setText(message if len(message) <= 20 else message[:19].rstrip() + "…")
+        self.operation_progress.setVisible(busy)
+        if busy:
+            self.operation_progress.setRange(0, 0)
+            self.operation_progress.setTextVisible(False)
+        else:
+            self.operation_progress.setRange(0, 100)
+            self.operation_progress.setValue(0)
 
     def _save_github_connection(self) -> None:
         if self._github_busy or self._sync_busy:
