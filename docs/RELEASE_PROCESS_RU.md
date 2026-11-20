@@ -1,49 +1,57 @@
 # Разработка, сборка и выпуск Cloud Agent
 
-## Репозитории и их роли
+## Репозитории и роли
 
 | Репозиторий | Назначение |
 |---|---|
-| `dbnz1978-netizen/chatgpt-cloud-agent` | Очередь заданий текущего диалога ChatGPT, входы, результаты и артефакты Cloud Agent |
-| `dbnz1978-netizen/cloud-agent-app` | Исходный код приложения, тесты, сборка Python/EXE, документация и будущие пакеты обновлений |
+| `dbnz1978-netizen/chatgpt-cloud-agent` | Очередь заданий ChatGPT, входы, результаты и артефакты |
+| `dbnz1978-netizen/cloud-agent-app` | Исходники приложения, тесты, сборка Python/EXE, updater и GitHub Releases |
 
-Не объединять очереди заданий и релизные файлы. `cloud-agent-app` не должен заменять настройку `cloud_agent.repository` внутри текущей версии приложения.
+Параметр `cloud_agent.repository` в приложении остаётся указывать на `chatgpt-cloud-agent`.
 
-## Типы пакетов
+## Пакеты стабильного релиза
 
-Каждый стабильный выпуск должен содержать как минимум:
+Каждый тег `vX.Y.Z` создаёт:
 
-1. **Python source package** — исходники приложения, launcher, требования и инструкции для запуска.
-2. **Windows x64 portable EXE package** — папка PyInstaller one-folder со всеми необходимыми `_internal` и ресурсами. Пользовательские настройки и runtime в пакет не включаются.
-3. **SHA256SUMS.txt** — SHA-256 и размеры всех распространяемых пакетов.
+1. `CloudAgent_Python_Source_vX.Y.Z.zip` — исходники для запуска через `run_source.bat`.
+2. `CloudAgent_Windows_x64_vX.Y.Z.zip` — portable one-folder каталог с `CloudAgent.exe`, `_internal/`, ресурсами и независимым helper.
+3. `CloudAgentUpdater.exe` — отдельный one-file updater.
+4. `SHA256SUMS.txt` — SHA-256 каждого пакета.
 
-Отдельный updater (не реализован в версии 1.2.0) должен запускаться независимо от основного EXE, дождаться завершения приложения и дочерних процессов, сделать резервную копию, заменить файлы и проверить повторный запуск. Настройки, ключи, статистика, журналы, jobs и загруженный runtime должны сохраняться.
+Пользовательские настройки, токены runtime repo, hosting key, логи, статистика, jobs, виртуальная среда и скачанный sandbox runtime не включаются.
 
-## CI и релизы
+## Обычный цикл выпуска
 
-- Изменения в `main` проходят Windows-тесты.
-- Тег `vX.Y.Z` запускает Windows-сборку.
-- Скрипт проверяет соответствие тега файлу `VERSION`.
-- Релиз сначала создаётся как **Draft**. До внедрения подписанного манифеста и проверенного updater нельзя публиковать его как доступный для автоматической установки.
-- Для релизов использовать GitHub Releases, а не помещать большие EXE/ZIP в Git tree.
+1. Обновить версию в `VERSION` и `project.json`, добавить release notes.
+2. Сделать commit в `main`; Windows CI выполняет все тесты и пробную сборку обоих EXE.
+3. Создать тег `vX.Y.Z`, совпадающий с `VERSION`.
+4. Windows Draft Release workflow проверяет тег, тесты и секреты, собирает Python/EXE/updater и контрольные суммы, создаёт Draft Release.
+5. Владелец проверяет Draft Release и вручную нажимает **Publish release**.
+6. Release-published workflow получает asset IDs и SHA-256, подписывает канонический JSON Ed25519 и записывает `updater/update_manifest.json` в `main`.
+7. Клиенты, уже работающие на update-aware версии, увидят обновление при следующей автоматической или ручной проверке.
+
+## Обязательные Secrets
+
+- `CLOUD_AGENT_UPDATE_READONLY_TOKEN` — Fine-grained PAT только для `cloud-agent-app`, Contents: Read-only.
+- `CLOUD_AGENT_UPDATE_PUBLIC_KEY_B64` — закрепляемый в клиенте Ed25519 public key.
+- `CLOUD_AGENT_UPDATE_SIGNING_PRIVATE_KEY_PEM` — закрытый PEM, используемый только серверным GitHub Actions для подписи.
+
+Полные пользовательские инструкции находятся в `docs/UPDATE_SETUP_RU.md`. Закрытый PEM нельзя коммитить или отправлять в чат.
+
+## Первое внедрение
+
+Установленная версия 1.2.0 не содержит updater. Первый release с UI обновления (план 1.3.0) владельцу нужно установить вручную. Автоматическое обновление заработает для последующих выпусков.
 
 ## Проверки перед публикацией
 
-- `python -m pytest -q` на Windows.
-- PyInstaller завершился успешно и создал `CloudAgent.exe`.
-- В portable-пакете присутствуют `CloudAgent.exe`, `_internal/`, ресурсы `sandbox/` и документация.
-- В portable-пакете отсутствуют `config.json`, `sandbox/sbx_config.json`, `cloud_agent_stats.json`, `cloud_agent.log`, пользовательские jobs и `sandbox/python`, `sandbox/libs`, `sandbox/browser`.
-- Source ZIP не содержит `.venv`, кэшей, `__pycache__`, локальных секретов и сгенерированных данных.
-- Проверить SHA-256 каждого пакета после загрузки.
+- Windows CI завершён с успехом; все tests passed.
+- `CloudAgent.exe`, `_internal/` и `updates/CloudAgentUpdater.exe` присутствуют.
+- Portable package не содержит пользовательские config/secrets/logs/stats/jobs или sandbox runtime.
+- Source ZIP сформирован из tracked files; PEM и локальные секреты исключены.
+- SHA256SUMS содержит три публикуемых артефакта.
+- Draft Release просмотрен владельцем до нажатия Publish.
+- После публикации проверены run signed-manifest workflow, содержимое манифеста и Ed25519 подпись тестовым парсером.
 
-## Токен обновлений
+## Ограничения rollback
 
-Планируется отдельный Fine-grained PAT, ограниченный только `cloud-agent-app`, с минимальными правами чтения Metadata и Contents/Release assets по фактическому API. Он не должен иметь доступ к `chatgpt-cloud-agent`. Встроенный токен извлекаем из EXE, поэтому его нельзя считать защищённым паролем; предусмотрите отзыв и ротацию.
-
-До первого клиентского обновления обязательны:
-- закреплённый в приложении публичный ключ Ed25519;
-- подписанный манифест с версией, каналом, платформой, URL, размером и SHA-256;
-- проверка подписи до доверия любым ссылкам из манифеста;
-- проверка SHA-256 после скачивания;
-- безопасная установка и rollback;
-- запрет автоматической установки без явного действия пользователя.
+Updater делает копию заменяемых файлов, сохраняет user data и при ошибке запуска восстанавливает исходные файлы. Он не выполняет массовое удаление файлов, отсутствующих в новом пакете. Python update запускает обновление runtime-зависимостей в существующем .venv; если pip не сможет их установить, замена файлов отменяется.
