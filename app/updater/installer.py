@@ -428,7 +428,7 @@ def apply_update(
 
         staged_files = _stage_archive(archive_path, stage_root)
         _validate_staged_package(staged_files, version, restart_mode)
-        backup_manifest: list[dict[str, object]] =
+        backup_manifest: list[dict[str, object]] = []
 
         for relative, staged in staged_files:
             destination = _safe_destination(target_root, relative)
