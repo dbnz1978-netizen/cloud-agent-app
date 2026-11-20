@@ -43,9 +43,9 @@ def main() -> int:
 
     target = Path("app/updater/embedded.py")
     target.write_text(
-        '"""Generated at release-build time. Do not commit populated values.\\n"""\\n'
-        f"UPDATE_ACCESS_TOKEN = {token!r}\\n"
-        f"TRUSTED_ED25519_PUBLIC_KEY_B64 = {public_b64!r}\\n",
+        '"""Generated at release-build time. Do not commit populated values.\n"""\n'
+        f"UPDATE_ACCESS_TOKEN = {token!r}\n"
+        f"TRUSTED_ED25519_PUBLIC_KEY_B64 = {public_b64!r}\n",
         encoding="utf-8",
     )
     print("Dedicated read-only token and matching public key injected into release build.")
