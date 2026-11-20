@@ -25,7 +25,7 @@ MAX_URL_LENGTH = 4096
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # The broker transport caps a complete JSON frame at 256 KiB. Keep the result
 # comfortably below that cap, including the response envelope and JSON escaping.
-MAX_BROKER_RESULT_BYTES = 180 * 1024
+MAX_BROKER_RESULT_BYTES = 1800 * 1024
 MAX_REDIRECTS = 4
 MAX_PHP_CODE_BYTES = 64 * 1024
 MAX_PHP_FORM_BYTES = 1024 * 1024
@@ -33,9 +33,9 @@ MAX_PHP_RESPONSE_BYTES = 128 * 1024
 MAX_PHP_TIMEOUT_SECONDS = 60
 # File operations stay within the authenticated website root. Contents cross IPC
 # as Base64; keep each chunk below the 256 KiB named-pipe response/request cap.
-MAX_FS_CONTENT_BYTES = 96 * 1024
-MAX_FS_RESPONSE_BYTES = 160 * 1024
-MAX_FS_TIMEOUT_SECONDS = 20
+MAX_FS_CONTENT_BYTES = 1024 * 1024
+MAX_FS_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_FS_TIMEOUT_SECONDS = 120
 MAX_HEADER_COUNT = 24
 MAX_HEADER_BYTES = 8192
 MIN_CA_BUNDLE_BYTES = 16 * 1024
@@ -213,58 +213,150 @@ def _validate_site_file_path(value: Any, *, allow_root: bool = False) -> str:
 
 
 def _validate_site_files_payload(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict) or "op" not in payload:
+    """Validate the backward-compatible, versioned Site Files API request envelope."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("op"), str):
         raise NetworkPolicyError("files: invalid request envelope")
-    op = payload.get("op")
-    if op not in {"ping", "list", "read", "write", "delete", "mkdir", "rmdir", "copy", "move", "stat"}:
-        raise NetworkPolicyError("files: unsupported operation")
+    op = payload["op"]
     allowed = {
-        "ping": {"op"},
-        "list": {"op", "path", "limit"},
-        "read": {"op", "path", "offset", "limit"},
-        "write": {"op", "path", "content_base64", "create_parents"},
-        "delete": {"op", "path"},
-        "mkdir": {"op", "path", "parents"},
-        "rmdir": {"op", "path"},
-        "copy": {"op", "path", "destination", "create_parents"},
-        "move": {"op", "path", "destination", "create_parents"},
-        "stat": {"op", "path"},
-    }[op]
-    if set(payload) - allowed:
-        raise NetworkPolicyError("files: request contains unsupported fields")
+        "ping":{"op"}, "capabilities":{"op"},
+        "list":{"op","path","limit","cursor"},
+        "walk":{"op","path","limit","cursor","scan_id","max_depth","max_entries","include_hidden"},
+        "walk_close":{"op","scan_id"},
+        "read":{"op","path","offset","limit"}, "hash":{"op","path"},
+        "write":{"op","path","content_base64","create_parents"},
+        "upload_begin":{"op","path","total_bytes","sha256","create_parents","overwrite","expected_target_sha256"},
+        "upload_chunk":{"op","upload_id","offset","content_base64"},
+        "upload_status":{"op","upload_id"}, "upload_commit":{"op","upload_id"}, "upload_abort":{"op","upload_id"},
+        "zip_create":{"op","path","destination","overwrite","include_hidden","exclude"},
+        "zip_list":{"op","path","limit","cursor"}, "zip_test":{"op","path"},
+        "zip_extract":{"op","path","destination","overwrite"},
+        "db_ping":{"op"}, "db_schema":{"op","limit","cursor"},
+        "db_query":{"op","sql","params","max_rows","offset","max_bytes"},
+        "db_execute":{"op","statements"}, "db_export_create":{"op"},
+        "db_export_read":{"op","export_id","offset","limit"}, "db_export_delete":{"op","export_id"},
+        "backup_list":{"op","limit","cursor"},
+        "backup_restore":{"op","backup_id","destination","expected_target_sha256"},
+        "delete":{"op","path"}, "mkdir":{"op","path","parents"}, "rmdir":{"op","path"},
+        "copy":{"op","path","destination","create_parents"},
+        "move":{"op","path","destination","create_parents"}, "stat":{"op","path"},
+    }
+    if op not in allowed or set(payload) - allowed[op]:
+        raise NetworkPolicyError("files: unsupported operation or request field")
     out = dict(payload)
     if op == "ping":
         return out
-    if "path" not in payload:
-        raise NetworkPolicyError("files: path is required")
-    out["path"] = _validate_site_file_path(payload.get("path"), allow_root=(op == "list"))
-    if op in {"copy", "move"}:
+
+    pathless = {
+        "capabilities","walk_close","upload_chunk","upload_status","upload_commit","upload_abort",
+        "db_ping","db_schema","db_query","db_execute","db_export_create","db_export_read","db_export_delete",
+        "backup_list","backup_restore",
+    }
+    if op not in pathless:
+        out["path"] = _validate_site_file_path(
+            payload.get("path"), allow_root=(op in {"list","walk","zip_create"})
+        )
+    if op in {"copy","move","zip_create","zip_extract","backup_restore"}:
         out["destination"] = _validate_site_file_path(payload.get("destination"))
-    if op == "read":
-        offset, limit = payload.get("offset", 0), payload.get("limit", MAX_FS_CONTENT_BYTES)
+
+    if op in {"list","zip_list","backup_list"}:
+        limit = payload.get("limit", 100 if op == "backup_list" else 200)
+        cursor = payload.get("cursor", 0)
+        maximum = 1000 if op == "list" else (500 if op == "zip_list" else 100)
+        if type(limit) is not int or not 1 <= limit <= maximum or type(cursor) is not int or cursor < 0:
+            raise NetworkPolicyError(f"files.{op}: invalid limit or cursor")
+        out["limit"], out["cursor"] = limit, cursor
+
+    if op == "walk":
+        limit, cursor = payload.get("limit",200), payload.get("cursor",0)
+        depth, entries = payload.get("max_depth",64), payload.get("max_entries",500000)
+        hidden, scan = payload.get("include_hidden",True), payload.get("scan_id","")
+        if (type(limit) is not int or not 1 <= limit <= 500 or type(cursor) is not int or cursor < 0
+            or type(depth) is not int or not 0 <= depth <= 128
+            or type(entries) is not int or not 1 <= entries <= 500000
+            or type(hidden) is not bool or not isinstance(scan,str)
+            or (scan and not re.fullmatch(r"[a-f0-9]{32}",scan))):
+            raise NetworkPolicyError("files.walk: invalid scan parameters")
+        out.update({"limit":limit,"cursor":cursor,"max_depth":depth,"max_entries":entries,"include_hidden":hidden})
+    if op == "walk_close":
+        scan_id = payload.get("scan_id")
+        if not isinstance(scan_id,str) or not re.fullmatch(r"[a-f0-9]{32}",scan_id):
+            raise NetworkPolicyError("files.walk_close: invalid scan_id")
+
+    if op in {"read","db_export_read"}:
+        offset, limit = payload.get("offset",0), payload.get("limit",MAX_FS_CONTENT_BYTES)
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= MAX_FS_CONTENT_BYTES:
-            raise NetworkPolicyError("files.read: offset/limit is invalid or exceeds the 96 KiB chunk size")
-        out["offset"], out["limit"] = offset, limit
-    if op == "list":
-        limit = payload.get("limit", 200)
-        if type(limit) is not int or not 1 <= limit <= 500:
-            raise NetworkPolicyError("files.list: limit must be from 1 to 500")
-        out["limit"] = limit
-    if op == "write":
+            raise NetworkPolicyError(f"files.{op}: invalid offset/limit")
+        out["offset"],out["limit"] = offset,limit
+
+    if op in {"write","upload_chunk"}:
         encoded = payload.get("content_base64")
-        if not isinstance(encoded, str) or len(encoded) > ((MAX_FS_CONTENT_BYTES + 2) // 3) * 4 + 8:
-            raise NetworkPolicyError("files.write: content is missing or exceeds 96 KiB")
-        try:
-            raw = base64.b64decode(encoded, validate=True)
-        except Exception as exc:
-            raise NetworkPolicyError("files.write: content_base64 is invalid") from exc
-        if len(raw) > MAX_FS_CONTENT_BYTES:
-            raise NetworkPolicyError("files.write: content exceeds 96 KiB")
-        if type(payload.get("create_parents", True)) is not bool:
+        if not isinstance(encoded,str) or len(encoded) > ((MAX_FS_CONTENT_BYTES+2)//3)*4+16:
+            raise NetworkPolicyError(f"files.{op}: content missing or greater than 1 MiB")
+        try: raw = base64.b64decode(encoded,validate=True)
+        except Exception as exc: raise NetworkPolicyError(f"files.{op}: invalid Base64") from exc
+        if len(raw)>MAX_FS_CONTENT_BYTES or (op=="upload_chunk" and not raw):
+            raise NetworkPolicyError(f"files.{op}: invalid chunk size")
+        if op=="write" and type(payload.get("create_parents",True)) is not bool:
             raise NetworkPolicyError("files.write: create_parents must be boolean")
-    if op == "mkdir" and type(payload.get("parents", True)) is not bool:
+        if op=="upload_chunk":
+            if (type(payload.get("offset")) is not int or payload["offset"]<0
+                or not isinstance(payload.get("upload_id"),str)
+                or not re.fullmatch(r"[a-f0-9]{32}",payload["upload_id"])):
+                raise NetworkPolicyError("files.upload_chunk: invalid upload_id/offset")
+
+    if op=="upload_begin":
+        total,digest=payload.get("total_bytes"),payload.get("sha256")
+        create,overwrite=payload.get("create_parents",True),payload.get("overwrite",False)
+        target_hash=payload.get("expected_target_sha256","")
+        if (type(total) is not int or total<0 or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest)
+            or type(create) is not bool or type(overwrite) is not bool or not isinstance(target_hash,str)
+            or (target_hash and not re.fullmatch(r"[a-f0-9]{64}",target_hash))):
+            raise NetworkPolicyError("files.upload_begin: invalid metadata")
+    if op in {"upload_status","upload_commit","upload_abort"}:
+        if not isinstance(payload.get("upload_id"),str) or not re.fullmatch(r"[a-f0-9]{32}",payload["upload_id"]):
+            raise NetworkPolicyError(f"files.{op}: invalid upload_id")
+
+    if op=="zip_create":
+        overwrite,hidden,exclude=payload.get("overwrite",False),payload.get("include_hidden",True),payload.get("exclude",[])
+        if type(overwrite) is not bool or type(hidden) is not bool or not isinstance(exclude,list) or len(exclude)>200:
+            raise NetworkPolicyError("files.zip_create: invalid options")
+        if any(not isinstance(x,str) or len(x)>256 for x in exclude):
+            raise NetworkPolicyError("files.zip_create: invalid exclude pattern")
+    if op=="zip_extract" and type(payload.get("overwrite",False)) is not bool:
+        raise NetworkPolicyError("files.zip_extract: overwrite must be boolean")
+
+    if op=="db_schema":
+        limit,cursor=payload.get("limit",50),payload.get("cursor",0)
+        if type(limit) is not int or not 1<=limit<=100 or type(cursor) is not int or cursor<0:
+            raise NetworkPolicyError("files.db_schema: invalid limit/cursor")
+    if op=="db_query":
+        sql,params=payload.get("sql"),payload.get("params",[])
+        rows,offset,size=payload.get("max_rows",100),payload.get("offset",0),payload.get("max_bytes",128*1024)
+        if (not isinstance(sql,str) or not sql.strip() or len(sql.encode("utf-8"))>200000 or not isinstance(params,(list,dict))
+            or type(rows) is not int or not 1<=rows<=2000 or type(offset) is not int or offset<0
+            or type(size) is not int or not 1024<=size<=128*1024):
+            raise NetworkPolicyError("files.db_query: invalid read parameters")
+    if op=="db_execute":
+        statements=payload.get("statements")
+        if not isinstance(statements,list) or not 1<=len(statements)<=100:
+            raise NetworkPolicyError("files.db_execute: expected 1–100 statements")
+        for item in statements:
+            sql=item if isinstance(item,str) else (item.get("sql") if isinstance(item,dict) else None)
+            params=[] if isinstance(item,str) else (item.get("params",[]) if isinstance(item,dict) else None)
+            if not isinstance(sql,str) or not sql.strip() or len(sql.encode("utf-8"))>200000 or not isinstance(params,(list,dict)):
+                raise NetworkPolicyError("files.db_execute: invalid statement")
+    if op in {"db_export_read","db_export_delete"}:
+        if not isinstance(payload.get("export_id"),str) or not re.fullmatch(r"[a-f0-9]{32}",payload["export_id"]):
+            raise NetworkPolicyError(f"files.{op}: invalid export_id")
+    if op=="backup_restore":
+        backup=payload.get("backup_id"); expected=payload.get("expected_target_sha256","")
+        if (not isinstance(backup,str) or not backup.startswith("private-backups/")
+            or ".." in backup.split("/") or "\\" in backup
+            or not isinstance(expected,str) or (expected and not re.fullmatch(r"[a-f0-9]{64}",expected))):
+            raise NetworkPolicyError("files.backup_restore: invalid backup_id/SHA-256")
+    if op=="mkdir" and type(payload.get("parents",True)) is not bool:
         raise NetworkPolicyError("files.mkdir: parents must be boolean")
-    if op in {"copy", "move"} and type(payload.get("create_parents", True)) is not bool:
+    if op in {"copy","move"} and type(payload.get("create_parents",True)) is not bool:
         raise NetworkPolicyError("files: create_parents must be boolean")
     return out
 
@@ -720,8 +812,8 @@ class NetworkGateway:
             body = urllib.parse.urlencode(form).encode("utf-8")
         except Exception as exc:
             raise NetworkPolicyError("files: request form could not be encoded") from exc
-        if len(body) > 256 * 1024:
-            raise NetworkPolicyError("files: encoded request exceeds 256 KiB")
+        if len(body) > 2 * 1024 * 1024:
+            raise NetworkPolicyError("files: encoded request exceeds 2 MiB")
 
         timeout_value = MAX_FS_TIMEOUT_SECONDS
         started = time.monotonic()
@@ -745,7 +837,7 @@ class NetworkGateway:
                     f"Content-Length: {len(body)}", f"X-Api-Key: {api_key}",
                 ]
                 request = (f"POST {target} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n").encode("ascii") + body
-                if len(request) > 256 * 1024 + 4096:
+                if len(request) > 2 * 1024 * 1024 + 4096:
                     raise NetworkPolicyError("files: serialized request exceeds limit")
                 request_started = True
                 sock.sendall(request)

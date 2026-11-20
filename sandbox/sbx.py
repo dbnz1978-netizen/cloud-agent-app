@@ -263,7 +263,349 @@ class _SiteFiles:
                            "create_parents": bool(create_parents)})
 
 
+
+
+class _SiteFilesV2:
+    """Additive API-v2 helpers; legacy sbx.files keeps its old method signatures."""
+    def __init__(self, legacy):
+        self._legacy = legacy
+
+    def _call(self, payload):
+        return self._legacy._call(payload)
+
+    @staticmethod
+    def _data(response):
+        if not isinstance(response, dict):
+            raise SbxError("Site Files API returned a non-object response.")
+        body = response.get("json")
+        if not isinstance(body, dict) and isinstance(response.get("text"), str):
+            try: body = json.loads(response["text"])
+            except Exception: body = None
+        if not isinstance(body, dict):
+            raise SbxError(response.get("text") or "Site Files API returned an unreadable response.")
+        if not response.get("ok", False) or not body.get("ok", False):
+            raise SbxError(str(body.get("message") or response.get("text") or "Site Files API request failed."))
+        fs = body.get("fs")
+        if not isinstance(fs, dict):
+            raise SbxError("Site Files API response does not contain fs data.")
+        return fs
+
+    def capabilities(self):
+        return self._data(self._call({"op":"capabilities"}))
+
+    def list_all(self, path="", limit=1000):
+        items, cursor = [], 0
+        for _ in range(100000):
+            page = self._data(self._call({"op":"list","path":self._legacy._path(path,True),"limit":int(limit),"cursor":cursor}))
+            items.extend(page.get("items") or [])
+            if not page.get("has_more"): return items
+            nxt=page.get("next_cursor")
+            if type(nxt) is not int or nxt<=cursor: raise SbxError("files.list returned an invalid next_cursor.")
+            cursor=nxt
+        raise SbxError("files.list_all exceeded its page ceiling.")
+
+    def walk_all(self, path="", limit=500, max_depth=64, max_entries=500000, include_hidden=True):
+        normalized=self._legacy._path(path,True)
+        first=self._data(self._call({"op":"walk","path":normalized,"limit":int(limit),"cursor":0,
+            "max_depth":int(max_depth),"max_entries":int(max_entries),"include_hidden":bool(include_hidden)}))
+        items=list(first.get("items") or []); scan_id=first.get("scan_id")
+        if not scan_id: return items
+        if not first.get("has_more"):
+            try: self._call({"op":"walk_close","scan_id":scan_id})
+            except Exception: pass
+            return items
+        cursor=first.get("next_cursor")
+        try:
+            while True:
+                page=self._data(self._call({"op":"walk","path":normalized,"limit":int(limit),"cursor":cursor,
+                    "scan_id":scan_id,"max_depth":int(max_depth),"max_entries":int(max_entries),
+                    "include_hidden":bool(include_hidden)}))
+                items.extend(page.get("items") or [])
+                if not page.get("has_more"): return items
+                nxt=page.get("next_cursor")
+                if type(nxt) is not int or nxt<=cursor: raise SbxError("files.walk returned an invalid next_cursor.")
+                cursor=nxt
+        finally:
+            try: self._call({"op":"walk_close","scan_id":scan_id})
+            except Exception: pass
+
+    def hash(self, path):
+        return self._data(self._call({"op":"hash","path":self._legacy._path(path)}))
+
+    @staticmethod
+    def _save_resume_state(path, value):
+        state_path = pathlib.Path(path)
+        temporary = state_path.with_name(state_path.name + ".tmp")
+        temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(state_path)
+
+    @staticmethod
+    def _load_resume_state(path):
+        state_path = pathlib.Path(path)
+        try:
+            value = json.loads(state_path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else None
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def read_to_file(self, path, destination, chunk_size=1024*1024):
+        """Download to a .part file and resume after interruption; verify final SHA-256."""
+        import hashlib
+        chunk_size=max(1,min(1024*1024,int(chunk_size)))
+        target=pathlib.Path(destination)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        remote_path=self._legacy._path(path)
+        remote=self.hash(path)
+        expected_size=int(remote.get("size",-1))
+        expected_hash=str(remote.get("sha256") or "")
+        if expected_size<0 or len(expected_hash)!=64:
+            raise SbxError("Remote hash response did not include a valid size and SHA-256.")
+        partial=target.with_name(target.name+".cloudagent-part")
+        state_path=target.with_name(target.name+".cloudagent-download.json")
+        state=self._load_resume_state(state_path)
+        resume_ok=(state is not None and state.get("path")==remote_path
+                   and state.get("size")==expected_size and state.get("sha256")==expected_hash
+                   and partial.is_file() and partial.stat().st_size<=expected_size)
+        if not resume_ok:
+            partial.unlink(missing_ok=True)
+            state={"path":remote_path,"size":expected_size,"sha256":expected_hash}
+            self._save_resume_state(state_path,state)
+        offset=partial.stat().st_size if partial.exists() else 0
+        digest=hashlib.sha256()
+        if offset:
+            with partial.open("rb") as existing:
+                for block in iter(lambda:existing.read(1024*1024),b""):
+                    digest.update(block)
+        try:
+            with partial.open("ab" if offset else "wb") as out:
+                while offset<expected_size:
+                    response=self._call({"op":"read","path":remote_path,"offset":offset,"limit":chunk_size})
+                    meta=self._data(response)
+                    raw=base64.b64decode(meta.get("content_base64",""),validate=True)
+                    if not raw:
+                        if meta.get("eof") and offset==expected_size: break
+                        raise SbxError("files.read made no progress before EOF.")
+                    if offset+len(raw)>expected_size:
+                        raise SbxError("Remote file grew during download; refusing to append beyond initial size.")
+                    out.write(raw); out.flush()
+                    digest.update(raw); offset+=len(raw)
+                    self._save_resume_state(state_path,{"path":remote_path,"size":expected_size,
+                        "sha256":expected_hash,"received_bytes":offset})
+            if offset!=expected_size or digest.hexdigest()!=expected_hash:
+                raise SbxError("Downloaded file size or SHA-256 does not match the remote snapshot.")
+            # Confirm the source did not change while the transfer was in progress.
+            current=self.hash(path)
+            if current.get("sha256")!=expected_hash or int(current.get("size",-1))!=expected_size:
+                raise SbxError("Remote file changed during download; partial file retained for diagnosis.")
+            partial.replace(target)
+            state_path.unlink(missing_ok=True)
+            return {"path":str(target),"bytes":offset,"sha256":digest.hexdigest(),"resumed":bool(offset and state.get("received_bytes"))}
+        except Exception as exc:
+            raise SbxError(f"Download interrupted; verified partial data is retained at {partial}: {exc}") from exc
+
+    def upload_status(self, upload_id):
+        return self._data(self._call({"op":"upload_status","upload_id":str(upload_id)}))
+
+    def upload_abort(self, upload_id):
+        return self._data(self._call({"op":"upload_abort","upload_id":str(upload_id)}))
+
+    def write_file(self, path, source, overwrite=False, upload_id=None, chunk_size=1024*1024):
+        """Upload with a persistent resume manifest and SHA-256 verification."""
+        import hashlib
+        src=pathlib.Path(source)
+        if not src.is_file(): raise SbxError(f"Upload source does not exist: {src}")
+        total=src.stat().st_size
+        chunk_size=max(1,min(1024*1024,int(chunk_size)))
+        digest=hashlib.sha256()
+        with src.open("rb") as stream:
+            for block in iter(lambda:stream.read(1024*1024),b""): digest.update(block)
+        sha=digest.hexdigest()
+        remote_path=self._legacy._path(path)
+        remote_tag=hashlib.sha256(remote_path.encode("utf-8")).hexdigest()[:12]
+        state_path=src.with_name(src.name+".cloudagent-upload-"+remote_tag+".json")
+        state=self._load_resume_state(state_path)
+        if upload_id is None and state is not None:
+            if (state.get("source")==str(src.resolve()) and state.get("path")==remote_path
+                and state.get("total_bytes")==total and state.get("sha256")==sha):
+                upload_id=str(state.get("upload_id") or "") or None
+            else:
+                previous=str(state.get("upload_id") or "")
+                if previous:
+                    try: self.upload_abort(previous)
+                    except Exception: pass
+                state_path.unlink(missing_ok=True)
+                state=None
+
+        if upload_id:
+            remote_state=self.upload_status(upload_id)
+            if (remote_state.get("path")!=remote_path or int(remote_state.get("total_bytes",-1))!=total
+                or remote_state.get("sha256") not in ("",sha)):
+                raise SbxError("Upload resume session does not match the source file.")
+            offset=int(remote_state.get("received_bytes",0))
+        else:
+            expected=""
+            if overwrite:
+                try: expected=self.hash(path).get("sha256","")
+                except SbxError: expected=""
+            begin={"op":"upload_begin","path":remote_path,"total_bytes":total,"sha256":sha,
+                   "create_parents":True,"overwrite":bool(overwrite)}
+            if expected: begin["expected_target_sha256"]=expected
+            created=self._data(self._call(begin))
+            upload_id=str(created["upload_id"])
+            offset=int(created.get("next_offset",0))
+        state={"upload_id":upload_id,"source":str(src.resolve()),"path":remote_path,
+               "total_bytes":total,"sha256":sha}
+        self._save_resume_state(state_path,state)
+        with src.open("rb") as stream:
+            while offset<total:
+                stream.seek(offset)
+                chunk=stream.read(min(chunk_size,total-offset))
+                if not chunk: raise SbxError("Upload source ended before the announced size.")
+                sent=False
+                for attempt in range(3):
+                    try:
+                        chunk_state=self._data(self._call({"op":"upload_chunk","upload_id":upload_id,
+                            "offset":offset,"content_base64":base64.b64encode(chunk).decode("ascii")}))
+                        next_offset=int(chunk_state.get("received_bytes",offset+len(chunk)))
+                        if next_offset!=offset+len(chunk):
+                            raise SbxError("Server acknowledged an unexpected upload offset.")
+                        offset=next_offset
+                        sent=True
+                        break
+                    except Exception as exc:
+                        try:
+                            remote_state=self.upload_status(upload_id)
+                            remote_offset=int(remote_state.get("received_bytes",offset))
+                        except Exception:
+                            if attempt==2: raise SbxError(f"Upload interrupted; resume ID {upload_id} retained: {exc}") from exc
+                            continue
+                        if remote_offset==offset+len(chunk):
+                            offset=remote_offset
+                            sent=True
+                            break
+                        if remote_offset==offset:
+                            if attempt==2:
+                                raise SbxError(f"Upload interrupted; resume ID {upload_id} retained: {exc}") from exc
+                            continue
+                        if remote_offset<0 or remote_offset>total:
+                            raise SbxError("Server returned an invalid upload offset.")
+                        # The server session is authoritative; resume at its exact byte boundary.
+                        offset=remote_offset
+                        sent=True
+                        break
+                if not sent:
+                    raise SbxError(f"Upload interrupted; resume ID {upload_id} retained.")
+                state["received_bytes"]=offset
+                self._save_resume_state(state_path,state)
+        result=self._data(self._call({"op":"upload_commit","upload_id":upload_id}))
+        if int(result.get("bytes",-1))!=total or result.get("sha256")!=sha:
+            raise SbxError("Committed file size or SHA-256 does not match the source; resume state retained.")
+        state_path.unlink(missing_ok=True)
+        return result
+
+    def backup_list(self, limit=100, cursor=0):
+        return self._data(self._call({"op":"backup_list","limit":int(limit),"cursor":int(cursor)}))
+
+    def backup_restore(self, backup_id, destination, expected_target_sha256=None):
+        payload={"op":"backup_restore","backup_id":str(backup_id),"destination":self._legacy._path(destination)}
+        if expected_target_sha256: payload["expected_target_sha256"]=str(expected_target_sha256)
+        return self._data(self._call(payload))
+
+    def zip_create(self, path, destination, overwrite=False, include_hidden=True, exclude=None):
+        return self._data(self._call({"op":"zip_create","path":self._legacy._path(path,True),
+            "destination":self._legacy._path(destination),"overwrite":bool(overwrite),
+            "include_hidden":bool(include_hidden),"exclude":list(exclude or [])}))
+
+    def zip_list(self, path, limit=500, cursor=0):
+        return self._data(self._call({"op":"zip_list","path":self._legacy._path(path),"limit":int(limit),"cursor":int(cursor)}))
+
+    def zip_test(self, path):
+        return self._data(self._call({"op":"zip_test","path":self._legacy._path(path)}))
+
+    def zip_extract(self, path, destination, overwrite=False):
+        return self._data(self._call({"op":"zip_extract","path":self._legacy._path(path),
+            "destination":self._legacy._path(destination),"overwrite":bool(overwrite)}))
+
+    def db_ping(self):
+        return self._data(self._call({"op":"db_ping"}))
+
+    def db_schema(self, limit=100, cursor=0):
+        return self._data(self._call({"op":"db_schema","limit":int(limit),"cursor":int(cursor)}))
+
+    def db_query(self, sql, params=None, max_rows=100, offset=0, max_bytes=128*1024):
+        return self._data(self._call({"op":"db_query","sql":str(sql),"params":params or [],
+            "max_rows":int(max_rows),"offset":int(offset),"max_bytes":int(max_bytes)}))
+
+    def db_execute(self, statements):
+        return self._data(self._call({"op":"db_execute","statements":statements}))
+
+    def db_export_create(self):
+        return self._data(self._call({"op":"db_export_create"}))
+
+    def db_export_to_file(self, destination, export_id=None):
+        """Download SQL export resumably; keep export ID/partial bytes in sidecar state."""
+        import hashlib
+        target=pathlib.Path(destination)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        partial=target.with_name(target.name+".cloudagent-part")
+        state_path=target.with_name(target.name+".cloudagent-db-export.json")
+        state=self._load_resume_state(state_path)
+        if export_id is None and state is not None:
+            export_id=str(state.get("export_id") or "") or None
+        if export_id is not None and state is not None and state.get("export_id") not in (None,export_id):
+            partial.unlink(missing_ok=True)
+            state=None
+        if export_id is None:
+            created=self.db_export_create()
+            export_id=str(created["export_id"])
+            state={"export_id":export_id,"size_bytes":int(created.get("size_bytes",0)),
+                   "sha256":str(created.get("sha256") or "")}
+            self._save_resume_state(state_path,state)
+        else:
+            state=state or {"export_id":export_id}
+            state["export_id"]=export_id
+            self._save_resume_state(state_path,state)
+        offset=partial.stat().st_size if partial.exists() else 0
+        digest=hashlib.sha256()
+        if offset:
+            with partial.open("rb") as existing:
+                for block in iter(lambda:existing.read(1024*1024),b""): digest.update(block)
+        expected=str(state.get("sha256") or "")
+        total=int(state.get("size_bytes",0) or 0)
+        if total and offset>total:
+            partial.unlink(missing_ok=True); offset=0; digest=hashlib.sha256()
+        try:
+            with partial.open("ab" if offset else "wb") as out:
+                while not total or offset<total:
+                    data=self._data(self._call({"op":"db_export_read","export_id":export_id,
+                        "offset":offset,"limit":1024*1024}))
+                    total=int(data.get("size_bytes",total))
+                    expected=str(data.get("sha256") or expected)
+                    chunk=base64.b64decode(data.get("content_base64",""),validate=True)
+                    if chunk:
+                        out.write(chunk); out.flush()
+                        digest.update(chunk); offset+=len(chunk)
+                    if data.get("eof"): break
+                    if not chunk: raise SbxError("Database export download made no progress.")
+                    self._save_resume_state(state_path,{"export_id":export_id,"size_bytes":total,
+                        "sha256":expected,"received_bytes":offset})
+            if offset!=total or (expected and digest.hexdigest()!=expected):
+                raise SbxError("Database export size or SHA-256 mismatch.")
+            partial.replace(target)
+            cleanup_warning=""
+            try: self._call({"op":"db_export_delete","export_id":export_id})
+            except Exception as exc: cleanup_warning=str(exc)
+            state_path.unlink(missing_ok=True)
+            return {"path":str(target),"export_id":export_id,"bytes":offset,
+                    "sha256":digest.hexdigest(),"cleanup_warning":cleanup_warning}
+        except Exception as exc:
+            raise SbxError(f"Database export interrupted; resume ID {export_id} retained: {exc}") from exc
+
+
+
+
 files = _SiteFiles()
+files_v2 = _SiteFilesV2(files)
 
 def php(filename, code, run=False, timeout=120, raw=False):
     """Отправить PHP-файл обработчику сайта (handler.php). Ключ подставляется сам.
