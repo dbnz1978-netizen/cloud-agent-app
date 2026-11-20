@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -32,6 +33,10 @@ from app.core.secret_store import protect_secret, unprotect_secret
 from app.core.speech import SpeechNotifier
 from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
+from app.updater.client import UpdateClient, UpdateError
+from app.updater.models import UpdateCheckResult, UpdateManifest
+from app.updater.version import get_current_version
+from app.updater import settings as updater_settings
 
 
 def resource_path(*parts: str) -> Path:
@@ -771,6 +776,60 @@ class CredentialsCheckThread(QThread):
         self.ready = _credentials_ready(self.config)
 
 
+class UpdateCheckThread(QThread):
+    checked = Signal(object)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        client = None
+        try:
+            client = UpdateClient()
+            result = client.check(get_current_version())
+            self.checked.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        finally:
+            if client is not None:
+                client.close()
+
+
+class UpdateDownloadThread(QThread):
+    downloaded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, manifest: UpdateManifest, package_kind: str, parent=None):
+        super().__init__(parent)
+        self.manifest = manifest
+        self.package_kind = package_kind
+
+    def run(self) -> None:
+        client = None
+        try:
+            client = UpdateClient()
+            download_dir = APP_ROOT / "updates" / "downloads"
+            package_asset = self.manifest.packages[self.package_kind]
+            helper_asset = self.manifest.packages["updater"]
+            package_path = client.download_asset(
+                package_asset.asset_id, package_asset.filename,
+                package_asset.size_bytes, package_asset.sha256, download_dir,
+            )
+            helper_path = client.download_asset(
+                helper_asset.asset_id, helper_asset.filename,
+                helper_asset.size_bytes, helper_asset.sha256, download_dir,
+            )
+            self.downloaded.emit({
+                "manifest": self.manifest,
+                "package_asset": package_asset,
+                "package_path": package_path,
+                "helper_path": helper_path,
+            })
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        finally:
+            if client is not None:
+                client.close()
+
+
 class MainWindow(QMainWindow):
     NAV_ITEMS = [
         ("Обзор", "overview"),
@@ -778,6 +837,7 @@ class MainWindow(QMainWindow):
         ("Синхронизация", "sync"),
         ("Голос", "voice"),
         ("Журналы", "logs"),
+        ("Обновление", "update"),
     ]
 
     def __init__(self, config: ConfigStore, process_supervisor: ChildProcessSupervisor,
@@ -799,6 +859,11 @@ class MainWindow(QMainWindow):
         self._sync_preview_thread: RepositorySyncPreviewThread | None = None
         self._sync_apply_thread: RepositorySyncApplyThread | None = None
         self._github_verify_thread: GitHubVerifyThread | None = None
+        self._update_check_thread: UpdateCheckThread | None = None
+        self._update_download_thread: UpdateDownloadThread | None = None
+        self._latest_update_result: UpdateCheckResult | None = None
+        self._update_check_busy = False
+        self._update_download_busy = False
         self._restart_poll_timer: QTimer | None = None
         self._restart_poll_attempts = 0
         self.poll_interval_save_timer = QTimer(self)
@@ -928,6 +993,7 @@ class MainWindow(QMainWindow):
         self._build_sync_page()
         self._build_voice_page()
         self._build_logs_page()
+        self._build_update_page()
 
         shell_layout.addWidget(sidebar)
         shell_layout.addWidget(main_pane, 1)
@@ -964,6 +1030,11 @@ class MainWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh_state)
         self.timer.start(1500)
+        self.update_auto_timer = QTimer(self)
+        self.update_auto_timer.setInterval(updater_settings.UPDATE_CHECK_INTERVAL_MS)
+        self.update_auto_timer.timeout.connect(lambda: self.check_for_updates(silent=True))
+        self.update_auto_timer.start()
+        QTimer.singleShot(3500, lambda: self.check_for_updates(silent=True))
 
     @staticmethod
     def _make_label(text: str, object_name: str) -> QLabel:
@@ -1407,6 +1478,77 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         self.pages.addWidget(page)
 
+
+    def _build_update_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+
+        card = QFrame()
+        card.setObjectName("Card")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(24, 22, 24, 22)
+        card_layout.setSpacing(14)
+        card_layout.addWidget(self._make_label("Обновление Cloud Agent", "CardTitle"))
+
+        self.update_current_label = QLabel(f"Установленная версия: {get_current_version()}")
+        self.update_current_label.setObjectName("StatusValue")
+        card_layout.addWidget(self.update_current_label)
+
+        self.update_status_label = QLabel(
+            "Автоматическая проверка выполняется при запуске и затем каждые 6 часов."
+        )
+        self.update_status_label.setObjectName("PageSubtitle")
+        self.update_status_label.setWordWrap(True)
+        card_layout.addWidget(self.update_status_label)
+
+        self.update_latest_label = QLabel("Последняя доступная версия: пока не проверена")
+        self.update_latest_label.setObjectName("StatusValue")
+        self.update_latest_label.setWordWrap(True)
+        card_layout.addWidget(self.update_latest_label)
+
+        self.update_notes_label = QLabel(
+            "При наличии новой версии здесь появится журнал изменений. Установка запускается только после твоего подтверждения."
+        )
+        self.update_notes_label.setObjectName("PageSubtitle")
+        self.update_notes_label.setWordWrap(True)
+        self.update_notes_label.setMinimumHeight(56)
+        card_layout.addWidget(self.update_notes_label)
+
+        self.update_progress = QProgressBar()
+        self.update_progress.setRange(0, 0)
+        self.update_progress.setTextVisible(False)
+        self.update_progress.setFixedHeight(7)
+        self.update_progress.hide()
+        card_layout.addWidget(self.update_progress)
+
+        buttons = QHBoxLayout()
+        self.update_check_button = QPushButton("Проверить сейчас")
+        self.update_check_button.clicked.connect(lambda: self.check_for_updates(silent=False))
+        buttons.addWidget(self.update_check_button)
+
+        self.update_install_button = QPushButton("Скачать и установить")
+        self.update_install_button.setProperty("primary", True)
+        self.update_install_button.setEnabled(False)
+        self.update_install_button.clicked.connect(self.install_available_update)
+        buttons.addWidget(self.update_install_button)
+        buttons.addStretch(1)
+        card_layout.addLayout(buttons)
+
+        note = QLabel(
+            "Обновления читаются из отдельного приватного репозитория cloud-agent-app. "
+            "Для проверки используется отдельный токен только для чтения; токен очереди заданий не используется. "
+            "Перед установкой проверяются подпись Ed25519 и SHA-256. Настройки, ключи, задания и локальный runtime сохраняются."
+        )
+        note.setWordWrap(True)
+        note.setObjectName("PageSubtitle")
+        card_layout.addWidget(note)
+
+        layout.addWidget(card)
+        layout.addStretch(1)
+        self.pages.addWidget(page)
+
     def _refresh_connection_summary(self) -> None:
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         repository = str(cloud_cfg.get("repository") or APP_REPOSITORY)
@@ -1428,6 +1570,7 @@ class MainWindow(QMainWindow):
             "Промпты, инструкции, контроль версий и конфликты",
             "Голосовые события, громкость и скорость произношения",
             "Журналы работы и диагностика",
+            "Проверка версий и установка обновлений по твоей команде",
         ]
         self.page_title.setText(title)
         self.page_subtitle.setText(subtitles[index])
@@ -1811,6 +1954,150 @@ class MainWindow(QMainWindow):
             "Проверь Fine-grained Token, доступ к выбранному репозиторию и Contents: Read and write.",
         )
 
+
+
+    def check_for_updates(self, silent: bool = False) -> None:
+        if self._update_check_busy or self._update_download_busy:
+            return
+        self._update_check_busy = True
+        self.update_check_button.setEnabled(False)
+        self.update_progress.show()
+        self.update_status_label.setText("Проверяю подписанный манифест обновлений…")
+        worker = UpdateCheckThread(self)
+        worker.checked.connect(self._on_update_check_succeeded)
+        worker.failed.connect(lambda message: self._on_update_check_failed(message, silent))
+        worker.finished.connect(self._on_update_check_finished)
+        self._update_check_thread = worker
+        worker.start()
+
+    def _on_update_check_succeeded(self, result: UpdateCheckResult) -> None:
+        self._latest_update_result = result
+        self.update_current_label.setText(f"Установленная версия: {result.current_version}")
+        self.update_latest_label.setText(f"Последняя стабильная версия: {result.latest_version}")
+        if result.update_available:
+            self.update_status_label.setText("Доступно обновление. Оно не будет установлено без твоей команды.")
+            notes = result.manifest.release_notes.strip() or "Описание изменений не приложено."
+            self.update_notes_label.setText(notes[:5000])
+            self.update_install_button.setEnabled(True)
+            self.tray.showMessage(
+                "Доступно обновление Cloud Agent",
+                f"Версия {result.latest_version}. Открой раздел «Обновление», чтобы посмотреть изменения.",
+                QSystemTrayIcon.MessageIcon.Information,
+                10000,
+            )
+        else:
+            self.update_status_label.setText("Установлена последняя стабильная версия.")
+            self.update_notes_label.setText("Новых обновлений пока нет.")
+            self.update_install_button.setEnabled(False)
+
+    def _on_update_check_failed(self, message: str, silent: bool = False) -> None:
+        logging.info("Cloud Agent update check did not complete: %s", message)
+        self.update_status_label.setText(f"Не удалось проверить обновления: {message}")
+        self.update_install_button.setEnabled(False)
+        if not silent:
+            QMessageBox.warning(self, "Проверка обновлений", message)
+
+    def _on_update_check_finished(self) -> None:
+        self._update_check_busy = False
+        self.update_progress.hide()
+        self.update_check_button.setEnabled(not self._update_download_busy)
+        self._update_check_thread = None
+
+    def install_available_update(self) -> None:
+        result = self._latest_update_result
+        if result is None or not result.update_available or self._update_download_busy:
+            return
+        if self._sync_busy or self._github_busy or self._agent_job_busy:
+            QMessageBox.information(
+                self, "Cloud Agent занят",
+                "Дождись завершения текущего задания, проверки GitHub или синхронизации. Затем повтори установку.",
+            )
+            return
+        package_kind = "windows-x64" if getattr(sys, "frozen", False) else "python"
+        description = "portable EXE" if package_kind == "windows-x64" else "Python-версии"
+        answer = QMessageBox.question(
+            self,
+            "Установить обновление?",
+            f"Будет загружена версия {result.latest_version} для {description}.\n\n"
+            "Cloud Agent закроется, сохранит резервную копию заменяемых файлов и запустится снова. "
+            "Установка начнётся только после этого подтверждения.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self._update_download_busy = True
+        self.update_check_button.setEnabled(False)
+        self.update_install_button.setEnabled(False)
+        self.update_progress.show()
+        self.update_status_label.setText("Загружаю пакет приложения и отдельный обновлятор…")
+        worker = UpdateDownloadThread(result.manifest, package_kind, self)
+        worker.downloaded.connect(self._on_update_downloaded)
+        worker.failed.connect(self._on_update_download_failed)
+        worker.finished.connect(self._on_update_download_finished)
+        self._update_download_thread = worker
+        worker.start()
+
+    def _on_update_downloaded(self, payload: dict) -> None:
+        helper_path = Path(payload["helper_path"])
+        archive_path = Path(payload["package_path"])
+        package_asset = payload["package_asset"]
+        result = self._latest_update_result
+        if result is None:
+            self._on_update_download_failed("Результат проверки обновлений уже недоступен.")
+            return
+        mode = "exe" if getattr(sys, "frozen", False) else "python"
+        command = [
+            str(helper_path), "--apply",
+            "--archive", str(archive_path),
+            "--target", str(APP_ROOT),
+            "--sha256", package_asset.sha256,
+            "--version", result.latest_version,
+            "--parent-pid", str(os.getpid()),
+            "--restart-mode", mode,
+        ]
+        if mode == "python":
+            command.extend(["--python-executable", sys.executable])
+        try:
+            creationflags = 0
+            if os.name == "nt":
+                creationflags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            subprocess.Popen(
+                command,
+                cwd=str(APP_ROOT),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            logging.exception("Could not launch independent updater")
+            self._on_update_download_failed(f"Не удалось запустить независимый обновлятор: {exc}")
+            return
+
+        self.update_status_label.setText("Обновлятор запущен. Завершаю Cloud Agent для безопасной замены файлов…")
+        self._allow_real_close = True
+        self.shutdown_agent()
+        self.tray.hide()
+        self.close()
+        QApplication.quit()
+
+    def _on_update_download_failed(self, message: str) -> None:
+        logging.warning("Cloud Agent update download/install preparation failed: %s", message)
+        self.update_status_label.setText(f"Установка не началась: {message}")
+        self.update_progress.hide()
+        QMessageBox.critical(self, "Не удалось подготовить обновление", message)
+
+    def _on_update_download_finished(self) -> None:
+        self._update_download_busy = False
+        self.update_progress.hide()
+        self.update_check_button.setEnabled(True)
+        self.update_install_button.setEnabled(
+            bool(self._latest_update_result and self._latest_update_result.update_available)
+        )
+        self._update_download_thread = None
 
     def open_log(self) -> None:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
