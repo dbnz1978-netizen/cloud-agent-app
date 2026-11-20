@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/**'
+      - 'VERSION'
+      - 'project.json'
       - 'app/**'
       - 'app/updater/**'
       - 'updater/**'
@@ -20,6 +22,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/**'
+      - 'VERSION'
+      - 'project.json'
       - 'app/**'
       - 'sandbox/**'
       - 'tests/**'
@@ -50,6 +54,89 @@ jobs:
             requirements.txt
             requirements-runtime.txt
             requirements-dev.txt
+      - name: Verify project version metadata
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -notmatch '^\\d+\\.\\d+\\.\\d+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run tests
+        shell: pwsh
+        run: python -m pytest -q
+      - name: Build portable app and independent updater
+        shell: cmd
+        env:
+          CI: '1'
+          CLOUD_AGENT_BUILD_OUTPUT_DIR: ${{ github.workspace }}\\dist\\CloudAgent_Portable
+        run: build.bat
+      - name: Verify both Windows executables and clean package
+        shell: pwsh
+        run: |
+          $portable = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable'
+          $required = @('CloudAgent.exe', 'VERSION', 'updates/CloudAgentUpdater.exe', '_internal')
+          foreach ($relative in $required) {
+            if (!(Test-Path (Join-Path $portable $relative))) {
+              throw "Required app/update component missing: $relative"
+            }
+          }
+          $forbidden = @('config.json', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json', 'sandbox/python', 'sandbox/libs', 'sandbox/browser')
+          foreach ($relative in $forbidden) {
+            if (Test-Path (Join-Path $portable $relative)) {
+              throw "User data or downloaded runtime leaked into CI package: $relative"
+            }
+          }
+      - name: Smoke-test independent updater executable
+        shell: pwsh
+        run: |
+          $updater = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable/updates/CloudAgentUpdater.exe'
+          if (!(Test-Path $updater)) { throw 'Independent updater executable is missing' }
+          $helpOutput = & $updater --help 2>&1
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            throw "Updater --help failed with exit code $exitCode. Output: $($helpOutput | Out-String)"
+          }
+          $helpText = $helpOutput | Out-String
+          foreach ($option in @('--apply', '--archive', '--target', '--sha256', '--parent-pid', '--restart-mode')) {
+            if ($helpText -notmatch [regex]::Escape($option)) {
+              throw "Updater CLI help does not list required option: $option"
+            }
+          }
+      - name: Package portable build and calculate SHA-256
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $portable = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable'
+          $archive = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Windows_x64_CI.zip'
+          $checksums = Join-Path $env:GITHUB_WORKSPACE 'dist/SHA256SUMS.txt'
+          if (!(Test-Path $portable)) { throw 'Portable build directory is missing' }
+          if (Test-Path $archive) { Remove-Item -LiteralPath $archive -Force }
+          [IO.Compression.ZipFile]::CreateFromDirectory(
+            $portable,
+            $archive,
+            [IO.Compression.CompressionLevel]::Optimal,
+            $false
+          )
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          "$hash  CloudAgent_Windows_x64_CI.zip" | Set-Content -LiteralPath $checksums -Encoding ascii
+          Get-Item -LiteralPath $archive | Select-Object Name, Length
+      - name: Upload portable test build
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: CloudAgent-Windows-x64-${{ github.sha }}
+          path: |
+            dist/CloudAgent_Windows_x64_CI.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+) {
+            throw "VERSION must use X.Y.Z format, got: $version"
+          }
+          $project = Get-Content project.json -Raw | ConvertFrom-Json
+          if ($project.version -ne $version) {
+            throw "project.json version $($project.version) does not match VERSION $version"
+          }
       - name: Install dependencies
         shell: pwsh
         run: |
