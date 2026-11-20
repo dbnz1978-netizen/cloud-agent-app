@@ -44,6 +44,20 @@ _MAX_FILES = 10000
 _MAX_TOTAL_UNCOMPRESSED = 2 * 1024 * 1024 * 1024
 _MAX_SINGLE_FILE = 512 * 1024 * 1024
 
+_REQUIRED_EXE_UPDATE_FILES = {
+    "cloudagent.exe",
+    "version",
+    "_internal/app/sandbox/shared_service.py",
+    "_internal/sandbox/handler.py",
+}
+_REQUIRED_PYTHON_UPDATE_FILES = {
+    "version",
+    "app/main.py",
+    "app/sandbox/controller.py",
+    "app/sandbox/shared_service.py",
+    "requirements-runtime.txt",
+}
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -182,6 +196,45 @@ def _stage_archive(archive_path: Path, stage_root: Path) -> list[tuple[str, Path
             return staged
     except zipfile.BadZipFile as exc:
         raise InstallerError("Архив обновления повреждён.") from exc
+
+
+def _validate_staged_package(
+    staged_files: list[tuple[str, Path]],
+    expected_version: str,
+    restart_mode: str,
+) -> None:
+    """Reject incomplete or mismatched packages before touching the installed app."""
+    files = {relative.casefold(): path for relative, path in staged_files}
+    if restart_mode == "exe":
+        required = _REQUIRED_EXE_UPDATE_FILES
+    elif restart_mode == "python":
+        required = _REQUIRED_PYTHON_UPDATE_FILES
+    else:
+        raise InstallerError("Неизвестный способ запуска Cloud Agent; обновление отменено.")
+
+    missing = sorted(
+        relative for relative in required
+        if relative not in files or not files[relative].is_file() or files[relative].stat().st_size <= 0
+    )
+    if missing:
+        raise InstallerError(
+            "Пакет обновления неполный: отсутствуют обязательные компоненты: "
+            + ", ".join(missing)
+            + ". Файлы установленной версии не изменены."
+        )
+
+    version_path = files["version"]
+    try:
+        packaged_version = version_path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeError) as exc:
+        raise InstallerError(f"Не удалось прочитать VERSION из пакета обновления: {exc}") from exc
+    if packaged_version != str(expected_version):
+        raise InstallerError(
+            "Версия внутри ZIP не совпадает с версией манифеста "
+            f"(ZIP: {packaged_version or 'пусто'}, манифест: {expected_version}). "
+            "Обновление отменено; установленная версия не изменена."
+        )
+
 
 def _restart(root: Path, mode: str, python_executable: str | None) -> subprocess.Popen:
     flags = 0
@@ -374,7 +427,8 @@ def apply_update(
         receipt_existed = receipt_path.is_file()
 
         staged_files = _stage_archive(archive_path, stage_root)
-        backup_manifest: list[dict[str, object]] = []
+        _validate_staged_package(staged_files, version, restart_mode)
+        backup_manifest: list[dict[str, object]] =
 
         for relative, staged in staged_files:
             destination = _safe_destination(target_root, relative)
