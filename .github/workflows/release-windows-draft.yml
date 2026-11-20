@@ -13,11 +13,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout tagged source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.13'
           cache: pip
@@ -83,13 +83,13 @@ jobs:
             "$hash  $($_.Name)" | Add-Content -LiteralPath $sumFile -Encoding utf8
           }
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: CloudAgent-${{ github.ref_name }}-Windows
           path: dist/*
           if-no-files-found: error
       - name: Create draft GitHub Release for owner review
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.0.4
         with:
           draft: true
           prerelease: false
