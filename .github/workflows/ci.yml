@@ -88,7 +88,20 @@ jobs:
         shell: pwsh
         run: |
           $portable = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable'
-          $required = @('CloudAgent.exe', 'VERSION', 'updates/CloudAgentUpdater.exe', '_internal', '_internal/app/sandbox/shared_service.py')
+          $required = @(
+            'CloudAgent.exe',
+            'VERSION',
+            'updates/CloudAgentUpdater.exe',
+            '_internal',
+            '_internal/app/sandbox/shared_service.py',
+            '_internal/sandbox/handler.py',
+            '_internal/sandbox/shared_client.py',
+            '_internal/sandbox/sbx.py',
+            '_internal/sandbox/sbx_ipc.py',
+            '_internal/sandbox/appcontainer_runner.py',
+            '_internal/sandbox/appcontainer_broker.py',
+            '_internal/sandbox/network_gateway.py'
+          )
           foreach ($relative in $required) {
             if (!(Test-Path (Join-Path $portable $relative))) {
               throw "Required app/update component missing: $relative"
