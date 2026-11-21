@@ -141,7 +141,9 @@ jobs:
             '_internal/sandbox/appcontainer_runner.py',
             '_internal/sandbox/appcontainer_broker.py',
             '_internal/sandbox/network_gateway.py',
-            'updates/CloudAgentUpdater.exe'
+            'updates/CloudAgentUpdater.exe',
+            'bootstrap/package/CHATGPT_INSTRUCTIONS/manifest.json',
+            'bootstrap/package/CHATGPT_INSTRUCTIONS/START_HERE.md'
           )
           foreach ($relative in $required) {
             if (!(Test-Path (Join-Path $portable $relative))) {
