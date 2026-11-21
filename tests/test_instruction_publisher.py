@@ -166,7 +166,7 @@ def test_select_best_instruction_bundle_rejects_same_version_divergence(tmp_path
     old_manifest_path = old_cache / "manifest.json"
     old_manifest = json.loads(old_manifest_path.read_text(encoding="utf-8"))
     old_manifest["published_at"] = "2026-11-22T00:00:00Z"
-    old_manifest_path.write_text(json.dumps(old_manifest, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+    old_manifest_path.write_text(json.dumps(old_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (cache_root / "state.json").write_text(
         json.dumps({"cache_relative_path": "versions/v1.2.2-cache"}), encoding="utf-8"
     )
