@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.agent import CloudAgent, configure_logging
 from app.cloud_agent.github_client import GitHubClient
-from app.cloud_agent.instruction_publisher import publish_instructions_to_streams
+from app.cloud_agent.instruction_publisher import publish_instructions_to_streams, select_best_instruction_bundle
 from app.cloud_agent.repository_sync import RepositorySynchronizer
 from app.cloud_agent.runtime_manager import ensure_runtime
 from app.core.config import (
@@ -1819,13 +1819,14 @@ class MainWindow(QMainWindow):
     def _publish_cached_instructions(self) -> None:
         if self._instructions_publish_busy:
             return
-        state = get_instruction_cache_status(APP_ROOT / "instructions_cache")
-        instruction_dir = (
-            Path(state["cache_path"]) if state and state.get("cache_path")
-            else APP_ROOT / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS"
-        )
-        if not (instruction_dir / "manifest.json").is_file():
-            logging.warning("No verified or bundled ChatGPT instruction set is available for workspace publishing")
+        try:
+            instruction_dir = select_best_instruction_bundle(
+                APP_ROOT / "instructions_cache",
+                APP_ROOT / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS",
+            )
+        except Exception as exc:
+            logging.warning("No verified ChatGPT instruction bundle is available for workspace publishing: %s", exc)
+            self._refresh_instruction_cache_status(str(exc))
             return
         cloud_config = self.config.snapshot().get("cloud_agent", {})
         worker = InstructionsPublishThread(
