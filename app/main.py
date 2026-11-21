@@ -1720,32 +1720,63 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(page)
 
     def _refresh_instruction_cache_status(self, status_message: str | None = None) -> None:
-        state = get_instruction_cache_status(APP_ROOT / "instructions_cache")
+        cache_root = APP_ROOT / "instructions_cache"
+        cache_state = get_instruction_cache_status(cache_root)
+        try:
+            selected = select_best_instruction_bundle(
+                cache_root, APP_ROOT / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS"
+            )
+            manifest = json.loads((selected / "manifest.json").read_text(encoding="utf-8"))
+            cache_path = str(selected)
+            is_cached = False
+            try:
+                selected.resolve().relative_to(cache_root.resolve())
+                is_cached = True
+            except ValueError:
+                pass
+            if is_cached:
+                checked = str((cache_state or {}).get("last_checked_at") or "проверенная локальная копия")
+                location = f"Проверенная локальная копия: {cache_path}"
+                detail = "Локальный кэш · SHA-256"
+            else:
+                checked = "встроенный комплект текущей версии приложения"
+                location = f"Комплект инструкций в приложении: {cache_path}"
+                detail = "Встроенный комплект · SHA-256"
+            state = {
+                "instruction_version": str(manifest.get("instruction_version") or "неизвестна"),
+                "last_checked_at": checked,
+                "cache_path": location,
+                "documents": list(manifest.get("documents") or []),
+            }
+        except Exception as exc:
+            logging.warning("Could not inspect local instruction bundles for status display: %s", exc)
+            state = cache_state
+
         if state:
             version = str(state.get("instruction_version") or "неизвестна")
             checked = str(state.get("last_checked_at") or "неизвестно")
             cache_path = str(state.get("cache_path") or (APP_ROOT / "instructions_cache"))
             if hasattr(self, "instructions_version_label"):
-                self.instructions_version_label.setText(f"Загруженная версия инструкций: {version}")
+                self.instructions_version_label.setText(f"Доступная проверенная версия инструкций: {version}")
             if hasattr(self, "instructions_cache_path_label"):
-                self.instructions_cache_path_label.setText(f"Проверенная локальная копия: {cache_path}")
+                self.instructions_cache_path_label.setText(cache_path)
             if hasattr(self, "instructions_status_label"):
                 self.instructions_status_label.setText(
-                    status_message or f"Последняя успешная проверка: {checked}. Документов: {len(state.get('documents') or [])}."
+                    status_message or f"Проверенный комплект: {checked}. Документов: {len(state.get('documents') or [])}."
                 )
             if hasattr(self, "instructions_card"):
                 self.instructions_card.value_label.setText(version)
-                self.instructions_card.detail_label.setText("Проверенная копия · SHA-256")
+                self.instructions_card.detail_label.setText(detail if "detail" in locals() else "Проверенная копия · SHA-256")
         else:
             if hasattr(self, "instructions_version_label"):
-                self.instructions_version_label.setText("Версия инструкций: ещё не загружена")
+                self.instructions_version_label.setText("Версия инструкций: недоступна")
             if hasattr(self, "instructions_status_label"):
                 self.instructions_status_label.setText(
-                    status_message or "Проверенная копия отсутствует. Настрой токен источника обновлений или используй комплект в установленной версии приложения."
+                    status_message or "Не найден проверенный комплект инструкций ни в локальном кэше, ни в версии приложения."
                 )
             if hasattr(self, "instructions_card"):
                 self.instructions_card.value_label.setText("Не загружены")
-                self.instructions_card.detail_label.setText("Нет проверенной копии инструкций")
+                self.instructions_card.detail_label.setText("Нет проверенного комплекта")
 
     def sync_instructions(self, silent: bool = True) -> None:
         if self._instructions_sync_busy:
