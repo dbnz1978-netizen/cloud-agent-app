@@ -1,7 +1,7 @@
 {
   "schema": "cloud-agent-instructions/v1",
   "instruction_version": "1.2.2",
-  "published_at": "2026-11-21T17:59:14.643Z",
+  "published_at": "2026-11-21T18:05:24.776Z",
   "source_repository": "dbnz1978-netizen/cloud-agent-app",
   "source_branch": "main",
   "documents": [
@@ -37,8 +37,8 @@
     },
     {
       "path": "START_HERE.md",
-      "size_bytes": 13626,
-      "sha256": "8455478d1bbf0d8d3b9514b879a746b9b93b1db35d1583f880dc37b77d113ac9"
+      "size_bytes": 11322,
+      "sha256": "c0a8a766db41e7744439d5e87739eebe3f304def3c26f721811d7ebb68ca1f9c"
     }
   ]
 }
