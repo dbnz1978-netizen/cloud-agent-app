@@ -55,17 +55,16 @@ def test_prompt_defines_safe_two_attempt_fallback_to_local_sandbox():
     assert "повторно прочитай каждый ожидаемый файл" in prompt
 
 
-def test_site_context_keeps_explicit_auth_path_scope_and_db_config_excluded():
+def test_site_context_uses_dynamic_path_scope_and_excludes_database_config():
     context = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SITE_PROJECT_CONTEXT_RU.md")
-    assert "assets/auth-original/**" in context
-    assert "lib/auth/**" in context
-    assert "templates/auth-original-page.php" in context
+    assert "не переноси списки разрешённых путей" in context
     assert "config/db.php" in context
     assert "не включай его в копирование" in context
-    assert "content/veh" in context
     assert "sbx.files_v2.walk_all()" in context
     assert "scan_truncated=true" in context
     assert "DCH_SITE_ROOT" in context
+    assert "assets/auth-original/**" not in context
+    assert "templates/auth-original-page.php" not in context
 
 
 def test_sandbox_capabilities_does_not_claim_universal_execution():
