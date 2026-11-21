@@ -1,4 +1,38 @@
-# Протокол Cloud Agent v2
+# Протокол Cloud Agent v3
+
+## JSON-задания (предпочтительный формат)
+
+Начиная с Cloud Agent 1.6.4, для типовых задач используй `schema: "chat-cloud-job/v3"` и `operation: "task"`. Передавай только JSON-описание зарегистрированных операций; не генерируй Python-код для обычных файловых и архивных действий.
+
+Одно задание может содержать либо один объект `task`, либо упорядоченный массив `tasks` (до 32 операций). Каждая операция имеет `name` и необязательный объект `parameters`; поле `id` — необязательный идентификатор шага. Обработчик выполняет шаги по порядку и останавливается на первой ошибке, сохраняя результаты предыдущих шагов в отчёте.
+
+Пример:
+```json
+{
+  "schema": "chat-cloud-job/v3",
+  "job_id": "example-20261121-001",
+  "operation": "task",
+  "timeout_seconds": 1800,
+  "tasks": [
+    {"id": "find", "name": "filesystem.find",
+     "parameters": {"path": "C:/Users/Example/Desktop", "pattern": "проба*.zip", "recursive": false}},
+    {"id": "inspect", "name": "archive.inspect",
+     "parameters": {"path": "C:/Users/Example/Desktop/проба.zip", "verify": true}}
+  ]
+}
+```
+
+Зарегистрированные операции:
+- `system.capabilities`;
+- `filesystem.list`, `filesystem.find`, `filesystem.stat`, `filesystem.hash`, `filesystem.read_text`;
+- `filesystem.copy_to_output`, `filesystem.write_text`;
+- `archive.inspect`, `archive.extract`, `archive.create`.
+
+Для переданных `input_files` указывай относительное имя внутри `CLOUD_AGENT_INPUT_DIR`; абсолютные локальные пути разрешены в режиме `full_access` и остаются под правами текущего пользователя Windows. Результаты направляй в `CLOUD_AGENT_OUTPUT_DIR`; новые файлы не перезаписывают существующие. Удаление, произвольный SQL, shell-команды, произвольные импорты и выполнение кода из параметров не входят в JSON-диспетчер.
+
+В этом релизе JSON-файловые операции требуют `sandbox.execution_mode = "full_access"`; в AppContainer нет доступа к произвольным путям Windows. Не переключай режим автоматически и не обходи пользовательскую настройку. Для нестандартных задач сохраняется v1/v2 с `operation: "python"` и `python_code`.
+
+
 
 Единый источник всех инструкций ChatGPT: приватный `dbnz1978-netizen/cloud-agent-app`, ветка `main`, каталог `bootstrap/package/CHATGPT_INSTRUCTIONS/`. Перед задачей проверяй `manifest.json` и читай текущие версии документов только там. Репозиторий ниже — только рабочая очередь.
 
