@@ -166,6 +166,10 @@ class RepositorySynchronizer:
                 if source.is_symlink():
                     raise ValueError(f"Bootstrap package contains a symbolic link: {source}")
                 relative = _safe_relative(source.relative_to(self.package_root).as_posix())
+                # ChatGPT instructions are exclusively managed by the dedicated
+                # workspace publisher, never by the general bootstrap sync.
+                if relative.casefold().startswith("chatgpt_instructions/"):
+                    continue
                 data = source.read_bytes()
                 if len(data) > MAX_FILE_BYTES:
                     raise ValueError(f"Bootstrap file exceeds 50 MiB: {relative}")
@@ -241,14 +245,21 @@ class RepositorySynchronizer:
         local_files, package_version = self._load_package()
         head_sha, tree = self.github.get_recursive_tree()
         manifest, manifest_sha, manifest_exists = self._remote_manifest(tree)
-        baseline = dict(manifest.get("managed_files") or {})
+        baseline = {
+            path: digest for path, digest in dict(manifest.get("managed_files") or {}).items()
+            if not str(path).casefold().startswith("chatgpt_instructions/")
+        }
+        ignored_files = {
+            path: value for path, value in dict(manifest.get("ignored_files") or {}).items()
+            if not str(path).casefold().startswith("chatgpt_instructions/")
+        }
         plan = SyncPlan(
             repository=self.github.repository,
             branch=self.github.branch,
             head_sha=head_sha,
             package_version=package_version,
             managed_files=dict(baseline),
-            ignored_files=dict(manifest.get("ignored_files") or {}),
+            ignored_files=ignored_files,
             manifest_exists=manifest_exists,
             manifest_sha=manifest_sha,
             manifest_old=manifest,
