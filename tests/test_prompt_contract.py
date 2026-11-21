@@ -44,12 +44,13 @@ def test_php_handler_prompt_requires_the_injected_site_root_contract():
     assert "sbx.files_v2.capabilities()" in prompt
 
 
-def test_prompt_defines_safe_two_attempt_fallback_to_local_sandbox():
+def test_prompt_supports_adaptive_retries_and_authorized_alternative_methods():
     prompt = read("bootstrap/package/CHATGPT_INSTRUCTIONS/CHATGPT_CLOUD_AGENT_PROMPT_RU.md")
-    assert "Правило двух попыток" in prompt
-    assert "исправленную повторную попытку" in prompt
-    assert "cloud agent, python, браузер" in prompt.lower()
+    assert "Гибкое восстановление и альтернативные способы" in prompt
+    assert "Жёсткого лимита в две попытки нет" in prompt
     assert "HTTP 401/403" in prompt
+    assert "официальный и документированный способ" in prompt
+    assert "явный policy/safety refusal" in prompt
     assert "Path.resolve()" in prompt
     assert "open_basedir" in prompt
     assert "повторно прочитай каждый ожидаемый файл" in prompt
