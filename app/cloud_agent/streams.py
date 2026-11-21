@@ -177,23 +177,32 @@ def route_stream(streams_in_source: list[dict], requested_stream_id: object) -> 
 
 
 def build_stream_chat_context(stream: dict, primary_repository: str, primary_branch: str) -> str:
-    """Create safe, copyable routing context; never include any credential."""
+    """Create safe, copyable workspace routing context without credentials."""
     stream_id = str(stream.get("id") or "main").strip()
     name = str(stream.get("name") or ("Основной поток" if stream_id == "main" else stream_id)).strip()
     site_url = str(stream.get("site_url") or "").strip()
     repository = str(stream.get("repository") or primary_repository).strip()
     branch = str(stream.get("branch") or "").strip()
     if not branch:
-        branch = primary_branch if repository == primary_repository else "(default branch репозитория; уточни перед отправкой задания)"
+        branch = (
+            primary_branch if repository == primary_repository
+            else "(default branch; для чтения инструкций используй ветку по умолчанию)"
+        )
     lines = [
-        "Единый источник инструкций ChatGPT (приватный репозиторий, не очередь заданий):",
-        "Репозиторий: dbnz1978-netizen/cloud-agent-app",
-        "Ветка: main",
-        "Каталог: bootstrap/package/CHATGPT_INSTRUCTIONS/",
-        "Сначала прочитай manifest.json и START_HERE.md, проверь версию и SHA-256, затем прочитай актуальные документы из этого каталога через подключённый GitHub-коннектор.",
-        "Не используй копии инструкций из репозитория очереди. Не запрашивай у пользователя токен и не помещай секреты в задание.",
+        "Актуальные инструкции ChatGPT и рабочая очередь Cloud Agent находятся в одном приватном GitHub-репозитории:",
+        f"Репозиторий: {repository}",
+        f"Ветка: {branch}",
+        "Каталог инструкций: bootstrap/package/CHATGPT_INSTRUCTIONS/",
+        "Перед новой задачей прочитай manifest.json именно из указанного репозитория и ветки. "
+        "Проверь schema, instruction_version, source_repository/source_branch, размер и SHA-256 каждого документа; "
+        "source_repository и source_branch должны соответствовать выбранному рабочему репозиторию и ветке.",
+        "Затем прочитай START_HERE.md и остальные обязательные документы из того же каталога и той же ветки. "
+        "Не обращайся к старому фиксированному репозиторию инструкций, не используй инструкции из истории или памяти вместо актуальных файлов.",
+        "GitHub-коннектор ChatGPT должен иметь право чтения выбранного приватного репозитория. "
+        "Локальный GitHub-токен Cloud Agent не передаётся ChatGPT и не заменяет это разрешение.",
+        "Не запрашивай у пользователя токены и не помещай секреты в JSON-задания.",
         "",
-        "Для этого диалога ChatGPT используй следующий рабочий поток Cloud Agent:",
+        "Для этого диалога используй следующий рабочий поток Cloud Agent:",
         f"Название: {name}",
         f"stream_id: {stream_id}",
         f"GitHub-репозиторий очереди: {repository}",
@@ -206,6 +215,8 @@ def build_stream_chat_context(stream: dict, primary_repository: str, primary_bra
         "Во всех заданиях chat-cloud-job/v2 обязательно указывай stream_id.",
         "Публикуй inbox/<job_id>.json и входные файлы только в указанный репозиторий и ветку.",
         "Статусы running/results/completed и файлы artifacts получай из той же очереди.",
+        "Каталог bootstrap/package/CHATGPT_INSTRUCTIONS/ только читай; его обновляет Cloud Agent из проверенного комплекта приложения.",
+        "Не изменяй служебные каталоги и файлы, которыми управляет Cloud Agent.",
         "Не запрашивай и не помещай в задание GitHub Token или ключ PHP-обработчика: они хранятся локально в Cloud Agent.",
         "Ключи и cookies сайта не выводи в отчёты и логи.",
     ])
