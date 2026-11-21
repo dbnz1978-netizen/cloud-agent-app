@@ -94,7 +94,7 @@ def test_sync_runs_in_background_and_guards_duplicate_or_exit_during_upload():
         "self._sync_preview_thread.start()",
         "self._sync_apply_thread.start()",
         "if self._sync_busy or self._github_busy:",
-        "if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy:",
+        "if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy:",
         "Операция ещё выполняется",
         "self.sync_progress.setVisible(busy)",
     ]:
@@ -298,7 +298,7 @@ def test_blinking_dot_stays_in_the_fixed_header_without_pushing_pages():
     assert 'self.operation_label = QLabel("Ожидание")' in source
     assert "self.operation_dot = ActivityDot()" in source
     assert "self.operation_dot.setVisible(busy)" in source
-    assert "self.operation_dot.setFixedSize(7, 7)" in (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
+    assert "self.setFixedSize(7, 7)" in (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
     assert "self.operation_label.setToolTip(message)" in source
 
 
