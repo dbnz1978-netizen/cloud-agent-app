@@ -31,9 +31,11 @@ def test_main_prompt_documents_newline_and_escape_sequence_rules():
     assert "raw-строки" in prompt
 
 
-def test_security_rules_reserve_runtime_queue_repository():
+def test_security_rules_reserve_runtime_queue_and_app_published_instruction_mirror():
     security = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SECURITY_RULES_RU.md")
-    assert "dbnz1978-netizen/chatgpt-cloud-agent" in security
+    assert "рабочий GitHub-репозиторий выбранного потока" in security
+    assert "bootstrap/package/CHATGPT_INSTRUCTIONS/" in security
+    assert "только читать" in security
     assert "runtime-репозитори" in security
 
 
