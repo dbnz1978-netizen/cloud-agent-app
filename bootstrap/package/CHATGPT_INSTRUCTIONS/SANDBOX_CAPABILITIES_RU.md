@@ -81,3 +81,16 @@ Cloud Agent содержит совместимый клиент `sbx.files_v2` 
 Отдельный database_adapter.php больше не нужен. Если capabilities сообщает features.database=true, обработчик использует существующий config/db.php внутри PHP. Перед запросами вызови db_ping() и db_schema(). Для чтения используй db_query(). Для INSERT/REPLACE/UPDATE/DELETE применяй db_execute(): до записи сервер создаёт полную копию каждой затрагиваемой InnoDB-таблицы в закрытом private store. Если копия не создана, изменение не выполняется. DML в рамках прямого поручения пользователя не требует дополнительных подтверждений. Для просмотра/восстановления резервных копий используй db_backup_list() и db_backup_restore(backup_id); восстановление сохраняет текущую таблицу как undo-копию.
 
 Ограничения: DDL и изменение схемы не входят в автоматизированный CRUD; записи таблиц с триггерами или каскадными внешними ключами блокируются, если могут затрагивать другие таблицы без их backup. Восстановление таблицы с зависимыми FK также не выполняется автоматически.
+
+#### Проверенные методы Python SDK `sbx.files_v2`
+
+Для Site Files API v2 в каждом Python-скрипте явно выполни `import sbx`, затем используй `api = sbx.files_v2`. Объект `sbx` не создаётся автоматически.
+
+Обнаружены методы DB: `capabilities`, `db_ping`, `db_schema`, `db_query`, `db_execute`; экспорта: `db_export_create`, `db_export_to_file`; backup: `db_backup_list`, `db_backup_restore`, `db_backup_delete`; также файловые и ZIP-операции.
+
+Подтверждённые сигнатуры: `capabilities()`; `db_ping()`; `db_schema(limit=100, cursor=0)`; `db_query(sql, params=None, max_rows=100, offset=0, max_bytes=131072)`. Сигнатура `db_execute` не проверялась. Для неё применяй `inspect.signature(api.db_execute)` и актуальное описание SDK; не придумывай аргументы.
+
+Перед чтением БД проверь `features.database`; перед записью также `features.database_write` и `features.database_table_backups`. Затем `db_ping()`, `db_schema()` и `db_query()`. CRUD — только через `db_execute()`, при подтверждённом backup каждой затрагиваемой InnoDB-таблицы и транзакционном контракте обработчика. Если backup не подтверждён — не записывать. Не использовать прямой MySQL/PDO, DDL, свободный SQL в JSON v3 или чтение `config/db.php`.
+
+Экспериментально проверены только диагностика и чтение: `SELECT 1 AS test_value` вернул значение 1. DML-запись не выполнялась; write-путь не считать end-to-end проверенным.
+

@@ -33,7 +33,23 @@
 В этом релизе JSON-файловые операции требуют `sandbox.execution_mode = "full_access"`; в AppContainer нет доступа к произвольным путям Windows. Не переключай режим автоматически и не обходи пользовательскую настройку. Для нестандартных задач сохраняется v1/v2 с `operation: "python"` и `python_code`.
 
 
+## Маршрутизация JSON v3 и Python v2
 
+| Операция | Маршрут по умолчанию |
+|---|---|
+| Простые локальные файлы: list/find/stat/hash/read_text/write_text/copy_to_output | JSON v3 |
+| Стандартные ZIP: inspect/extract/create | JSON v3 |
+| Нестандартная обработка и преобразование файлов | Python v2 |
+| Чтение MySQL | Python v2 + `import sbx` + `sbx.files_v2.db_query()` |
+| CRUD MySQL | Python v2 + `sbx.files_v2.db_execute()` после backup/transaction preflight |
+| Экспорт и резервные копии таблиц | Python v2 + подтверждённые методы `sbx.files_v2` |
+| Серверные файлы сайта | Python v2 + Site Files API v2 |
+| Административная панель | Selenium |
+| Внешние HTTP API | Requests/установленный документированный HTTP-клиент |
+
+JSON v3 не имеет MySQL-обработчиков и не выполняет произвольный SQL/Python. Не отправляй SQL в `tasks` и не придумывай `database.query`, `db_query` или другие незарегистрированные операции. Отсутствие DB-операции в JSON v3 — ограничение его реестра, а не отсутствие MySQL-доступа. Для MySQL используй подтверждённый Python SDK маршрут ниже.
+
+При технической ошибке/неподдерживаемой операции установи причину и выбери другой документированный инструмент. Не запускай один и тот же неподдерживаемый запрос многократно. Альтернативный маршрут должен иметь собственные действующие полномочия и не обходить отказ самого ресурса.
 Единый источник всех инструкций ChatGPT: приватный `dbnz1978-netizen/cloud-agent-app`, ветка `main`, каталог `bootstrap/package/CHATGPT_INSTRUCTIONS/`. Перед задачей проверяй `manifest.json` и читай текущие версии документов только там. Репозиторий ниже — только рабочая очередь.
 
 Репозиторий: `dbnz1978-netizen/chatgpt-cloud-agent`, ветка `main`. Локальный агент опрашивает `inbox/` примерно каждые 15 секунд.
@@ -130,3 +146,79 @@ Python-код исполняется с правами текущего поль
 
 ## Site Files API v2 (дополнение)
 Новый клиентский SDK вызывается как `sbx.files_v2`; прежний `sbx.files` сохранён. До расширенной операции получай `capabilities()`. Используй `list_all()` или `walk_all()` вместо предположения, что первая страница содержит весь каталог. Большие файлы передавай через `read_to_file()` / `write_file()`, используй resume ID после сетевого обрыва и проверяй SHA-256. ZIP и MySQL вызывай только при наличии соответствующих возможностей в capabilities.
+
+### Проверенный SDK-маршрут MySQL (Python v2)
+
+Для MySQL запускай задание как `chat-cloud-job/v2` с `operation: "python"`. Каждый Python-скрипт явно импортирует `sbx`: `import sbx`. Объект `sbx` не создаётся автоматически.
+
+Обнаруженные методы `sbx.files_v2`:
+- `capabilities()`, `db_ping()`, `db_schema()`, `db_query()`, `db_execute()`;
+- `db_export_create()`, `db_export_to_file()`;
+- `db_backup_list()`, `db_backup_restore()`, `db_backup_delete()`;
+- файловые и ZIP-операции.
+
+Проверенные сигнатуры: `capabilities()`; `db_ping()`; `db_schema(limit=100, cursor=0)`; `db_query(sql, params=None, max_rows=100, offset=0, max_bytes=131072)`. **Сигнатура `db_execute` не проверена.** До записи используй `inspect.signature(sbx.files_v2.db_execute)` и документацию/описание текущего SDK. Не выдумывай параметры, batch-формат или флаги транзакции.
+
+Порядок:
+1. `import sbx`; `api = sbx.files_v2`.
+2. `api.capabilities()`: для чтения требуется `database=true`, для записи — дополнительно `database_write=true` и `database_table_backups=true`.
+3. `api.db_ping()`, затем `api.db_schema(limit=100, cursor=0)`; продолжай по реальному cursor, если схема постраничная.
+4. Для чтения — `api.db_query()`. Для обычного INSERT/REPLACE/UPDATE/DELETE — только `api.db_execute()` с проверенной сигнатурой. DDL не использовать.
+5. Перед записью проверь дубликаты, связи, триггеры, каскадные FK и наличие backup каждой затрагиваемой InnoDB-таблицы. Без подтверждённого backup не записывать.
+6. Связанные изменения выполнять атомарно/транзакционно только в форме, документированной актуальным SDK/обработчиком; не считать независимые вызовы одной транзакцией автоматически.
+7. После записи проверить фактический ответ, backup ID/подтверждение и перечитать изменённые строки через `db_query()`.
+
+Не использовать прямое подключение MySQL/PDO, DDL, FTP, Shell, неподтверждённые endpoint или содержимое `config/db.php`. Не обходить отказ backup и ограничения таблиц.
+
+#### Read-only диагностический шаблон
+
+```python
+import inspect
+import json
+import os
+from pathlib import Path
+
+import sbx
+
+api = sbx.files_v2
+report = {"sdk": "sbx.files_v2", "status": "started"}
+try:
+    caps = api.capabilities()
+    report["capabilities"] = caps
+    feature_map = caps.get("features", caps) if isinstance(caps, dict) else {}
+    if not isinstance(feature_map, dict) or feature_map.get("database") is not True:
+        raise RuntimeError("database capability not confirmed")
+
+    report["db_ping"] = api.db_ping()
+    report["db_schema_first_page"] = api.db_schema(limit=100, cursor=0)
+    report["select_1"] = api.db_query("SELECT 1 AS test_value", max_rows=1)
+    report["method_signatures"] = {}
+    for name in ("db_ping", "db_schema", "db_query", "db_execute"):
+        method = getattr(api, name, None)
+        try:
+            report["method_signatures"][name] = str(inspect.signature(method)) if method else "not available"
+        except (TypeError, ValueError) as exc:
+            report["method_signatures"][name] = f"signature unavailable: {exc}"
+    report["status"] = "completed"
+except Exception as exc:
+    report["status"] = "failed"
+    report["error"] = repr(exc)
+finally:
+    out = Path(os.environ["CLOUD_AGENT_OUTPUT_DIR"])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "mysql_preflight.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+    )
+    print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+```
+
+Если capabilities возвращает другую структуру, сначала изучи реальный ответ и адаптируй только чтение флагов. Не считай возможность подтверждённой по догадке; не выводи секретные поля.
+
+Эксперименты:
+- `c7194d2e8a634f5b91d70c3a6e2f48b1` — JSON v3: 11 операций, MySQL нет.
+- `e2a91d4c6f7b48a09c3e5d1f8b2a6740` — NameError из-за отсутствующего `import sbx`.
+- `f6b2d8c41a934e57b0c9d6e2a8f13570` — модуль `sbx` найден.
+- `18d4b7a2c9e64f15b3a6d8f0c2e74961` — обнаружены `sbx.files_v2` и DB-методы; сигнатура `db_execute` не проверена.
+- `a4c8f1e29b6d4370a5e8c2f719d34650` — capabilities, ping и read-only `SELECT 1` успешны; PHP handler 2.1.1, PHP 8.5.13, MySQL 8.4.8 и флаги database/database_write/database_table_backups=true. Проверка products id 7 / slug `segway-at10-le` вернула 0 строк в момент теста.
+- INSERT/UPDATE/DELETE не выполнялись; наличие `db_execute` не доказывает end-to-end успешную запись.
+
