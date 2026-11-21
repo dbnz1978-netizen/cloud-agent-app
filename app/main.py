@@ -1240,7 +1240,7 @@ class MainWindow(QMainWindow):
         self.settings_button.setIconSize(QSize(28, 28))
         self.settings_button.clicked.connect(lambda: self._navigate(1))
         self.instructions_button = QPushButton("Инструкции ChatGPT")
-        self.instructions_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "instructions.svg"))))
+        self.instructions_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "instructions-white.svg"))))
         self.instructions_button.setIconSize(QSize(28, 28))
         self.instructions_button.setProperty("primary", True)
         self.instructions_button.clicked.connect(lambda: self._navigate(3))
