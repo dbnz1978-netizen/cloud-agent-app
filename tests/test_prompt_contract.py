@@ -89,3 +89,19 @@ def test_sandbox_capabilities_does_not_claim_universal_execution():
     assert "умеет абсолютно всё" in capabilities
     assert "importlib.util.find_spec" in capabilities
     assert "не полноценным рабочим столом" not in capabilities.lower() or "полноценный удалённый рабочий стол" in capabilities.lower()
+
+def test_cloud_agent_has_standalone_mode_without_openai_runtime_dependency():
+    prompt = read("bootstrap/package/CHATGPT_INSTRUCTIONS/CHATGPT_CLOUD_AGENT_PROMPT_RU.md")
+    security = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SECURITY_RULES_RU.md")
+    start = read("bootstrap/package/CHATGPT_INSTRUCTIONS/START_HERE.md")
+    assert "Режим A — самостоятельный Cloud Agent без OpenAI" in prompt
+    assert "не должно реализовывать её policy gate" in security
+    assert "не нужен OpenAI, ChatGPT или доступ к OpenAI API" in start
+    assert "это ограничение текущего управляющего канала" in prompt
+
+
+def test_standalone_runtime_is_separate_from_chatgpt_policy_decisions():
+    security = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SECURITY_RULES_RU.md")
+    site = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SITE_PROJECT_CONTEXT_RU.md")
+    assert "не является runtime-проверкой автономного приложения" in security
+    assert "не проверяет решения OpenAI" in site
