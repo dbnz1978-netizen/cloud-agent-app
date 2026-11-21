@@ -106,6 +106,7 @@ def stylesheet(theme: str = "light") -> str:
     QSlider::handle:horizontal {{ background: {p['accent']}; width: 22px; height: 22px; margin: -8px 0; border: 2px solid {p['surface']}; border-radius: 11px; }}
     QSlider::handle:horizontal:hover {{ background: {p['accent_hover']}; }}
     QWidget#ProgressIndicator {{ background: transparent; border: 0; }}
+    QWidget#ActivityDot {{ background: {p['accent']}; border-radius: 3px; }}
     QProgressBar {{ background: {p['surface_alt']}; color: transparent; border: 1px solid {p['border']}; border-radius: 4px; text-align: left; padding: 0; min-height: 7px; max-height: 7px; }}
     QProgressBar::chunk {{ background: {p['accent']}; border-radius: 3px; }}
     QMenu {{ background: {p['surface']}; border: 1px solid {p['border']}; padding: 5px; }}
