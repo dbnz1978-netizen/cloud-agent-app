@@ -329,6 +329,28 @@ class CloudAgent:
         lines.append(str(code))
         return "\n".join(lines)
 
+
+    @staticmethod
+    def _build_json_task_runner_code(task_spec: dict) -> str:
+        """Build a fixed launcher; JSON is passed as data to the installed dispatcher."""
+        serialized = json.dumps(task_spec, ensure_ascii=False, separators=(",", ":"))
+        literal = repr(serialized)
+        return "\n".join([
+            "import json as _cloud_agent_json",
+            "import os as _cloud_agent_os",
+            "from pathlib import Path as _CloudAgentPath",
+            "from deepseekchat_task_dispatcher import dispatch_many as _cloud_agent_dispatch",
+            f"_cloud_agent_spec = _cloud_agent_json.loads({literal})",
+            "_cloud_agent_result = _cloud_agent_dispatch(",
+            "    _cloud_agent_spec,",
+            "    input_root=_CloudAgentPath(_cloud_agent_os.environ['CLOUD_AGENT_INPUT_DIR']),",
+            "    output_root=_CloudAgentPath(_cloud_agent_os.environ['CLOUD_AGENT_OUTPUT_DIR']),",
+            ")",
+            "print(_cloud_agent_json.dumps(_cloud_agent_result, ensure_ascii=False, separators=(',', ':')))",
+            "if _cloud_agent_result.get('status') != 'completed':",
+            "    raise SystemExit(2)",
+        ])
+
     @staticmethod
     def _stage_sandbox_artifacts(source_dir: Path | None, output_dir: Path) -> list[str]:
         """Copy the sandbox service's per-job artifacts into this cloud job workspace."""
@@ -453,15 +475,39 @@ class CloudAgent:
         requested_stream_id = str(job.get("stream_id") or "").strip() if isinstance(job, dict) else ""
         if requested_stream_id and requested_stream_id != str(active_stream.get("id") or "main"):
             raise ValueError("stream_id в задании не совпадает с выбранным потоком.")
-        if not isinstance(job, dict) or job.get("schema") not in {"chat-cloud-job/v1", "chat-cloud-job/v2"}:
-            raise ValueError("Unsupported schema; expected chat-cloud-job/v1 or chat-cloud-job/v2")
+        if not isinstance(job, dict) or job.get("schema") not in {
+            "chat-cloud-job/v1", "chat-cloud-job/v2", "chat-cloud-job/v3"
+        }:
+            raise ValueError("Unsupported schema; expected chat-cloud-job/v1, v2 or v3")
         if str(job.get("job_id") or "") != job_id:
             raise ValueError("job_id in JSON must match its filename")
-        if str(job.get("operation") or "") != "python":
-            raise ValueError("Only operation='python' is supported")
-        code = job.get("python_code")
-        if not isinstance(code, str) or not code.strip():
-            raise ValueError("python_code is required")
+
+        job_schema = str(job.get("schema") or "")
+        operation = str(job.get("operation") or "")
+        json_task_mode = job_schema == "chat-cloud-job/v3" and operation == "task"
+        if json_task_mode:
+            if "python_code" in job:
+                raise ValueError("chat-cloud-job/v3 must not contain python_code; send task data only.")
+            if ("task" in job) == ("tasks" in job):
+                raise ValueError("JSON task job must contain exactly one of 'task' or 'tasks'.")
+            task_spec = {"task": job["task"]} if "task" in job else {"tasks": job["tasks"]}
+            if not isinstance(task_spec.get("task", task_spec.get("tasks")), (dict, list)):
+                raise ValueError("task/tasks must be a JSON object or array.")
+            configured_mode = str(self.config.snapshot().get("sandbox", {}).get("execution_mode") or "full_access").strip().lower()
+            if configured_mode == "appcontainer":
+                raise ValueError(
+                    "JSON filesystem tasks currently require sandbox execution_mode='full_access'. "
+                    "AppContainer does not expose arbitrary host paths to the task dispatcher."
+                )
+            code = self._build_json_task_runner_code(task_spec)
+            task_filename = f"{job_id}_json_task.py"
+        else:
+            if job_schema == "chat-cloud-job/v3" or operation != "python":
+                raise ValueError("Use schema v3 with operation='task' for JSON tasks, or v1/v2 with operation='python'.")
+            code = job.get("python_code")
+            if not isinstance(code, str) or not code.strip():
+                raise ValueError("python_code is required for operation='python'")
+            task_filename = str(job.get("filename") or f"{job_id}.py")
         if not self.config.snapshot().get("sandbox", {}).get("risk_acknowledged", False):
             raise RuntimeError("Execution risk has not been acknowledged in Cloud Agent settings")
 
@@ -499,11 +545,12 @@ class CloudAgent:
             else:
                 self._speak("receive", "Получено новое задание из облака. Начинаю обработку.")
             phase = "processing"
-            self._status(f"Выполняется задание: {job_id} — запуск Python в локальной песочнице…")
+            mode_label = "JSON-диспетчера" if json_task_mode else "Python"
+            self._status(f"Выполняется задание: {job_id} — запуск {mode_label} в локальной песочнице…")
             wrapped_code = self._add_job_environment(code, job_id, input_dir, output_dir, active_stream)
             report, local_job_id = self.sandbox.run_code(
                 wrapped_code,
-                filename=str(job.get("filename") or f"{job_id}.py"),
+                filename=task_filename,
                 timeout_seconds=timeout,
                 output_policy="artifacts",
                 stop_event=self.stop_event,
