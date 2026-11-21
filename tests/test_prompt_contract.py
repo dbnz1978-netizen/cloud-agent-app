@@ -31,12 +31,13 @@ def test_main_prompt_documents_newline_and_escape_sequence_rules():
     assert "raw-строки" in prompt
 
 
-def test_security_rules_reserve_runtime_queue_and_app_published_instruction_mirror():
+def test_security_rules_reserve_workspace_queue_and_app_published_instruction_mirror():
     security = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SECURITY_RULES_RU.md")
-    assert "рабочий GitHub-репозиторий выбранного потока" in security
+    assert "Рабочий GitHub-репозиторий выбранного потока" in security
     assert "bootstrap/package/CHATGPT_INSTRUCTIONS/" in security
-    assert "только читать" in security
-    assert "runtime-репозитори" in security
+    assert "ChatGPT имеет право только читать" in security
+    assert "Не запускай общую синхронизацию всего" in security
+    assert "dbnz1978-netizen/chatgpt-cloud-agent" not in security
 
 
 def test_php_handler_prompt_requires_the_injected_site_root_contract():
