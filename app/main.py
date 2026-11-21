@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.agent import CloudAgent, configure_logging
 from app.cloud_agent.github_client import GitHubClient
+from app.cloud_agent.instruction_publisher import publish_instructions_to_streams
 from app.cloud_agent.repository_sync import RepositorySynchronizer
 from app.cloud_agent.runtime_manager import ensure_runtime
 from app.core.config import (
@@ -34,7 +35,7 @@ from app.core.speech import SpeechNotifier
 from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
 from app.ui.streams import StreamsPage
-from app.ui.progress import ProgressIndicator
+from app.ui.progress import ActivityDot, FadingLabel, ProgressIndicator
 from app.updater.client import UpdateClient, UpdateError
 from app.updater.integrity import verify_installed_integrity
 from app.updater.instructions import get_instruction_cache_status, sync_instruction_cache
@@ -825,6 +826,26 @@ class InstructionsSyncThread(QThread):
             self.failed.emit(str(exc))
 
 
+class InstructionsPublishThread(QThread):
+    published = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, instruction_dir: Path, cloud_config: dict, backup_root: Path, parent=None):
+        super().__init__(parent)
+        self.instruction_dir = Path(instruction_dir)
+        self.cloud_config = dict(cloud_config or {})
+        self.backup_root = Path(backup_root)
+
+    def run(self) -> None:
+        try:
+            result = publish_instructions_to_streams(
+                self.instruction_dir, self.cloud_config, self.backup_root
+            )
+            self.published.emit(result)
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+
+
 class UpdateTokenCheckThread(QThread):
     checked = Signal(str)
     failed = Signal(str)
@@ -933,6 +954,8 @@ class MainWindow(QMainWindow):
         self._latest_update_result: UpdateCheckResult | None = None
         self._instructions_sync_busy = False
         self._instructions_sync_thread: InstructionsSyncThread | None = None
+        self._instructions_publish_busy = False
+        self._instructions_publish_thread: InstructionsPublishThread | None = None
         self._update_check_busy = False
         self._update_download_busy = False
         self._restart_poll_timer: QTimer | None = None
@@ -1044,14 +1067,9 @@ class MainWindow(QMainWindow):
         self.operation_label.setToolTip("Сейчас активных операций нет.")
         header.addWidget(self.operation_label)
 
-        self.operation_progress = ProgressIndicator()
-        self.operation_progress.setRange(0, 100)
-        self.operation_progress.setValue(0)
-        self.operation_progress.setTextVisible(False)
-        self.operation_progress.setFixedHeight(7)
-        self.operation_progress.setFixedWidth(126)
-        self.operation_progress.hide()
-        header.addWidget(self.operation_progress)
+        self.operation_dot = ActivityDot()
+        self.operation_dot.hide()
+        header.addWidget(self.operation_dot)
 
         self.theme_button = QPushButton()
         self.theme_button.setToolTip("Переключить светлую и тёмную тему")
@@ -1165,14 +1183,10 @@ class MainWindow(QMainWindow):
         eyebrow = QLabel("ЛОКАЛЬНЫЙ ИСПОЛНИТЕЛЬ")
         eyebrow.setObjectName("BrandSubtitle")
         status_column.addWidget(eyebrow)
-        self.status_label = QLabel("Подготовка к запуску…")
+        self.status_label = FadingLabel("Подготовка к запуску…")
         self.status_label.setObjectName("StatusValue")
-        self.status_label.setWordWrap(True)
+        self.status_label.setWordWrap(False)
         status_column.addWidget(self.status_label)
-        self.activity_label = QLabel("Cloud Agent подключается к GitHub и проверяет очередь заданий.")
-        self.activity_label.setObjectName("PageSubtitle")
-        self.activity_label.setWordWrap(True)
-        status_column.addWidget(self.activity_label)
         self.agent_progress = ProgressIndicator()
         self.agent_progress.setRange(0, 0)
         self.agent_progress.setTextVisible(False)
@@ -1240,18 +1254,6 @@ class MainWindow(QMainWindow):
         actions.addStretch(1)
         layout.addLayout(actions)
 
-        activity = QFrame()
-        activity.setObjectName("Card")
-        activity_layout = QVBoxLayout(activity)
-        activity_layout.setContentsMargins(18, 14, 18, 14)
-        activity_title = QLabel("Последнее состояние")
-        activity_title.setObjectName("CardTitle")
-        activity_layout.addWidget(activity_title)
-        self.overview_activity = QLabel("Ожидание запуска…")
-        self.overview_activity.setObjectName("PageSubtitle")
-        self.overview_activity.setWordWrap(True)
-        activity_layout.addWidget(self.overview_activity)
-        layout.addWidget(activity)
         layout.addStretch(1)
         self.pages.addWidget(page)
 
@@ -1357,7 +1359,6 @@ class MainWindow(QMainWindow):
     def _on_streams_changed(self) -> None:
         self._request_agent_restart()
         self.status_label.setText("Настройки потоков сохранены. Перезапускаю обработчик очередей…")
-        self.overview_activity.setText(self.status_label.text())
 
     def _build_instructions_page(self) -> None:
         page = QWidget()
@@ -1373,17 +1374,17 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(self._make_label("Единый источник инструкций ChatGPT", "CardTitle"))
 
         self.instructions_source_label = QLabel(
-            "dbnz1978-netizen/cloud-agent-app · main · "
-            "bootstrap/package/CHATGPT_INSTRUCTIONS/"
+            "Копия в рабочих репозиториях: bootstrap/package/CHATGPT_INSTRUCTIONS/"
         )
         self.instructions_source_label.setObjectName("StatusValue")
         self.instructions_source_label.setWordWrap(True)
         card_layout.addWidget(self.instructions_source_label)
 
         explanation = QLabel(
-            "Это единственный источник истины. Приложение использует отдельный read-only токен обновлений, "
-            "скачивает манифест и документы при запуске и затем каждые 6 часов. Каждый файл проверяется по размеру и SHA-256. "
-            "Кэш хранится рядом с программой и сохраняется при временных ошибках сети."
+            "Приложение получает эталонный комплект инструкций из приватного репозитория обновлений, "
+            "проверяет размер и SHA-256 каждого документа, а затем публикует проверенную копию в каждый "
+            "настроенный рабочий GitHub-репозиторий. ChatGPT читает инструкции из репозитория выбранного потока; "
+            "его GitHub-коннектор должен отдельно иметь право чтения этого репозитория."
         )
         explanation.setObjectName("PageSubtitle")
         explanation.setWordWrap(True)
@@ -1394,7 +1395,7 @@ class MainWindow(QMainWindow):
         self.instructions_version_label.setWordWrap(True)
         card_layout.addWidget(self.instructions_version_label)
 
-        self.instructions_status_label = QLabel("Проверка при запуске ожидает настройки токена обновлений.")
+        self.instructions_status_label = QLabel("Проверка инструкций при запуске ожидает настройки подключения.")
         self.instructions_status_label.setObjectName("PageSubtitle")
         self.instructions_status_label.setWordWrap(True)
         card_layout.addWidget(self.instructions_status_label)
@@ -1411,7 +1412,7 @@ class MainWindow(QMainWindow):
         self.instructions_progress.hide()
         card_layout.addWidget(self.instructions_progress)
 
-        self.instructions_check_button = QPushButton("Проверить и загрузить сейчас")
+        self.instructions_check_button = QPushButton("Проверить и синхронизировать сейчас")
         self.instructions_check_button.setProperty("primary", True)
         self.instructions_check_button.clicked.connect(lambda: self.sync_instructions(silent=False))
         card_layout.addWidget(self.instructions_check_button, 0, Qt.AlignmentFlag.AlignLeft)
@@ -1656,9 +1657,9 @@ class MainWindow(QMainWindow):
         card_layout.addLayout(buttons)
 
         note = QLabel(
-            "Приложение и центральные инструкции читаются из приватного cloud-agent-app по отдельному read-only токену. "
-            "Этот токен не связан с токенами рабочих потоков. При запуске и затем каждые 6 часов инструкции загружаются в локальный кэш; "
-            "каждый документ проверяется по размеру и SHA-256. При временной ошибке последняя проверенная копия сохраняется. "
+            "Приложение и эталонный комплект инструкций читаются из приватного cloud-agent-app по отдельному read-only токену. "
+            "После проверки инструкции автоматически публикуются в рабочие репозитории с использованием их локально "
+            "сохранённых токенов. GitHub-коннектор ChatGPT должен иметь отдельное право чтения выбранного рабочего репозитория. "
             "Перед установкой приложения сверяются размер и SHA-256 пакета; настройки, ключи и локальный runtime сохраняются."
         )
         note.setWordWrap(True)
@@ -1675,9 +1676,10 @@ class MainWindow(QMainWindow):
         access_layout.addWidget(self._make_label("Доступ к приватному репозиторию", "CardTitle"))
 
         access_note = QLabel(
-            "Создай Fine-grained GitHub Token только для cloud-agent-app с разрешением Contents: Read-only. "
-            "Этот один отдельный токен нужен для обновления приложения и загрузки централизованных инструкций. "
-            "Токены очередей заданий для этого не используются. На каждом компьютере токен сохраняется локально и зашифрованно."
+            "Создай Fine-grained GitHub Token для приватного cloud-agent-app с разрешением Contents: Read-only. "
+            "Этот токен используется только для получения обновлений приложения и эталонного комплекта инструкций. "
+            "Токены рабочих репозиториев настраиваются отдельно на странице GitHub и используются для публикации инструкций и заданий. "
+            "На каждом компьютере токены сохраняются локально и зашифрованно."
         )
         access_note.setObjectName("PageSubtitle")
         access_note.setWordWrap(True)
@@ -1737,11 +1739,11 @@ class MainWindow(QMainWindow):
                 self.instructions_version_label.setText("Версия инструкций: ещё не загружена")
             if hasattr(self, "instructions_status_label"):
                 self.instructions_status_label.setText(
-                    status_message or "Проверенная копия отсутствует. Для загрузки настрой отдельный read-only токен обновлений."
+                    status_message or "Проверенная копия отсутствует. Настрой токен источника обновлений или используй комплект в установленной версии приложения."
                 )
             if hasattr(self, "instructions_card"):
                 self.instructions_card.value_label.setText("Не загружены")
-                self.instructions_card.detail_label.setText("Нужен read-only токен обновлений")
+                self.instructions_card.detail_label.setText("Нет проверенной копии инструкций")
 
     def sync_instructions(self, silent: bool = True) -> None:
         if self._instructions_sync_busy:
@@ -1752,10 +1754,11 @@ class MainWindow(QMainWindow):
             self._refresh_instruction_cache_status(f"Не удалось прочитать токен обновлений: {exc}")
             return
         if not token:
-            message = "Инструкции пока не загружаются: добавь отдельный read-only токен в разделе «Обновление»."
+            message = "Не настроен токен источника обновлений. Будет опубликована последняя локально проверенная копия инструкций."
             self._refresh_instruction_cache_status(message)
+            self._publish_cached_instructions()
             if not silent:
-                QMessageBox.information(self, "Токен не настроен", message)
+                QMessageBox.information(self, "Токен обновлений не настроен", message)
             return
 
         self._instructions_sync_busy = True
@@ -1789,6 +1792,7 @@ class MainWindow(QMainWindow):
             "Central instructions verified: version=%s files=%s updated=%s",
             version, count, bool(result.get("updated")),
         )
+        self._publish_cached_instructions()
 
     def _on_instructions_sync_failed(self, message: str) -> None:
         logging.warning("Central instruction refresh failed: %s", message)
@@ -1801,6 +1805,7 @@ class MainWindow(QMainWindow):
         else:
             status = f"Не удалось загрузить инструкции: {message}"
         self._refresh_instruction_cache_status(status)
+        self._publish_cached_instructions()
 
     def _on_instructions_sync_finished(self) -> None:
         self._instructions_sync_busy = False
@@ -1809,6 +1814,65 @@ class MainWindow(QMainWindow):
         if hasattr(self, "instructions_check_button"):
             self.instructions_check_button.setEnabled(True)
         self._instructions_sync_thread = None
+        self._refresh_global_operation()
+
+    def _publish_cached_instructions(self) -> None:
+        if self._instructions_publish_busy:
+            return
+        state = get_instruction_cache_status(APP_ROOT / "instructions_cache")
+        instruction_dir = (
+            Path(state["cache_path"]) if state and state.get("cache_path")
+            else APP_ROOT / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS"
+        )
+        if not (instruction_dir / "manifest.json").is_file():
+            logging.warning("No verified or bundled ChatGPT instruction set is available for workspace publishing")
+            return
+        cloud_config = self.config.snapshot().get("cloud_agent", {})
+        worker = InstructionsPublishThread(
+            instruction_dir, cloud_config,
+            APP_ROOT / "bootstrap" / "sync_backups", self,
+        )
+        self._instructions_publish_busy = True
+        worker.published.connect(self._on_instructions_published)
+        worker.failed.connect(self._on_instructions_publish_failed)
+        worker.finished.connect(self._on_instructions_publish_finished)
+        self._instructions_publish_thread = worker
+        worker.start()
+        self._refresh_global_operation()
+
+    def _on_instructions_published(self, result: dict) -> None:
+        version = str(result.get("instruction_version") or "неизвестна")
+        rows = list(result.get("results") or [])
+        published = [item for item in rows if item.get("status") in {"published", "current"}]
+        errors = [item for item in rows if item.get("status") == "error"]
+        details = "; ".join(
+            f"{item.get('repository')} / {item.get('branch') or 'default'}: "
+            f"{len(item.get('written') or [])} файл(ов)"
+            for item in published
+        )
+        message = (
+            f"Инструкции v{version}: проверено рабочих репозиториев {len(published)}/{len(rows)}. "
+            + (details if details else "Нет доступных рабочих репозиториев для публикации.")
+        )
+        if errors:
+            error_text = "; ".join(
+                f"{item.get('repository')}: {item.get('error')}" for item in errors
+            )
+            message += " Ошибки: " + error_text
+        self._refresh_instruction_cache_status(message)
+        logging.info(
+            "Workspace instruction publishing finished: version=%s total=%s published=%s failed=%s",
+            version, result.get("total"), result.get("published"), result.get("failed"),
+        )
+
+    def _on_instructions_publish_failed(self, message: str) -> None:
+        logging.warning("Workspace instruction publishing failed: %s", message)
+        self._refresh_instruction_cache_status(f"Не удалось опубликовать инструкции в рабочие репозитории: {message}")
+
+    def _on_instructions_publish_finished(self) -> None:
+        self._instructions_publish_busy = False
+        self._instructions_publish_thread = None
+        self._refresh_global_operation()
 
     def _refresh_connection_summary(self) -> None:
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
@@ -1866,8 +1930,6 @@ class MainWindow(QMainWindow):
         self._agent_starting = True
         self.agent_progress.show()
         self.status_label.setText("Подключаюсь к GitHub и запускаю локальную песочницу…")
-        self.activity_label.setText("Cloud Agent устанавливает соединение и запускает обработчик очереди.")
-        self.overview_activity.setText("Подключение к GitHub…")
         self.sidebar_status.setText("Подключение…")
         self.pause_button.setEnabled(True)
         self.restart_button.hide()
@@ -1892,8 +1954,6 @@ class MainWindow(QMainWindow):
             self.agent_progress.setRange(0, 0)
             self.agent_progress.setTextVisible(False)
         self.status_label.setText(message)
-        self.activity_label.setText(message)
-        self.overview_activity.setText(message)
         self.sidebar_status.setText("На паузе" if self._paused else "Работает")
         self.tray.setToolTip(f"Cloud Agent — {message[:100]}")
         self._refresh_global_operation()
@@ -1914,8 +1974,6 @@ class MainWindow(QMainWindow):
         if not self._allow_real_close:
             message = "Агент остановлен. Можно запустить его снова или проверить журнал."
             self.status_label.setText(message)
-            self.activity_label.setText(message)
-            self.overview_activity.setText(message)
             self.sidebar_status.setText("Остановлен")
             self.pause_button.setEnabled(False)
             self.restart_button.show()
@@ -1958,8 +2016,6 @@ class MainWindow(QMainWindow):
         self.pause_action.setText("Возобновить получение заданий" if self._paused else "Приостановить получение заданий")
         message = "Получение заданий приостановлено." if self._paused else "Получение заданий возобновлено."
         self.status_label.setText(message)
-        self.activity_label.setText(message)
-        self.overview_activity.setText(message)
         self.sidebar_status.setText("На паузе" if self._paused else "Работает")
 
     def _set_sync_busy(self, busy: bool, message: str = "") -> None:
@@ -1983,8 +2039,6 @@ class MainWindow(QMainWindow):
                 self.sync_progress.setTextVisible(False)
         if hasattr(self, "sync_status_label") and message:
             self.sync_status_label.setText(message)
-        if hasattr(self, "overview_activity") and busy:
-            self.overview_activity.setText(message or "Синхронизация комплекта…")
         self._refresh_global_operation()
 
     def _on_sync_progress(self, phase: str, current: int, total: int, detail: str) -> None:
@@ -1997,19 +2051,12 @@ class MainWindow(QMainWindow):
             self.sync_progress.setValue(value)
             self.sync_progress.setTextVisible(True)
             self.sync_progress.setFormat(f"{percent}% · {current}/{total}")
-            self.operation_progress.setRange(0, 1000)
-            self.operation_progress.setValue(value)
-            self.operation_progress.setTextVisible(True)
-            self.operation_progress.setFormat(f"{percent}% · {current}/{total}")
         else:
             self.sync_progress.setRange(0, 0)
             self.sync_progress.setTextVisible(False)
-            self.operation_progress.setRange(0, 0)
-            self.operation_progress.setTextVisible(False)
         label = f"{phase}: {detail}" if detail else str(phase)
         self.sync_status_label.setText(label)
         self.operation_label.setText(label)
-        self.overview_activity.setText(label)
         self._refresh_global_operation()
 
     def _finish_sync(self, message: str = "Проверка завершена.") -> None:
@@ -2140,11 +2187,16 @@ class MainWindow(QMainWindow):
         self._refresh_global_operation()
 
     def _refresh_global_operation(self) -> None:
-        busy = self._sync_busy or self._github_busy or self._agent_job_busy
+        busy = (
+            self._sync_busy or self._github_busy or self._agent_job_busy
+            or self._instructions_sync_busy or self._instructions_publish_busy
+        )
         if not hasattr(self, "operation_label"):
             return
 
-        if self._sync_busy:
+        if self._instructions_publish_busy or self._instructions_sync_busy:
+            message = "Проверка и публикация инструкций…"
+        elif self._sync_busy:
             message = self.sync_status_label.text() if hasattr(self, "sync_status_label") else "Синхронизация…"
         elif self._github_busy:
             message = self.github_status_label.text() if hasattr(self, "github_status_label") else "Проверка GitHub…"
@@ -2157,13 +2209,9 @@ class MainWindow(QMainWindow):
         # Keep the compact header legible; the full status remains available
         # through the tooltip when the available width is limited.
         self.operation_label.setText(message if len(message) <= 20 else message[:19].rstrip() + "…")
-        self.operation_progress.setVisible(busy)
+        self.operation_dot.setVisible(busy)
         if busy:
-            self.operation_progress.setRange(0, 0)
-            self.operation_progress.setTextVisible(False)
         else:
-            self.operation_progress.setRange(0, 100)
-            self.operation_progress.setValue(0)
 
     def _save_github_connection(self) -> None:
         if self._github_busy or self._sync_busy:
@@ -2462,7 +2510,7 @@ class MainWindow(QMainWindow):
         if not token:
             QMessageBox.information(self, "Токен не настроен", "Сначала добавь токен доступа к обновлениям.")
             return
-        if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy:
+        if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy or self._instructions_publish_busy:
             QMessageBox.information(
                 self, "Cloud Agent занят",
                 "Дождись завершения текущего задания, проверки GitHub или синхронизации. Затем повтори установку.",
@@ -2531,7 +2579,7 @@ class MainWindow(QMainWindow):
     def _on_agent_progress(self, phase: str, current: int, total: int, detail: str) -> None:
         current = max(0, int(current))
         total = max(0, int(total))
-        for bar in (self.agent_progress, self.operation_progress):
+        for bar in (self.agent_progress,):
             if total > 0:
                 value = min(1000, int(current * 1000 / total))
                 percent = min(100, int(current * 100 / total))
@@ -2545,8 +2593,6 @@ class MainWindow(QMainWindow):
                 bar.setRange(0, 0)
                 bar.setTextVisible(False)
         summary = f"{phase}: {detail}" if detail else str(phase)
-        self.activity_label.setText(summary)
-        self.overview_activity.setText(summary)
         if self._agent_job_busy:
             self._agent_job_message = summary
         self.operation_label.setText(summary)
@@ -2643,7 +2689,6 @@ class MainWindow(QMainWindow):
         self._agent_starting = True
         self.agent_progress.show()
         self.status_label.setText("Подключение сохранено. Ожидаю безопасного завершения текущего задания перед перезапуском…")
-        self.overview_activity.setText(self.status_label.text())
         self.sidebar_status.setText("Перезапуск…")
         self._restart_poll_timer = QTimer(self)
         self._restart_poll_timer.timeout.connect(self._poll_agent_restart)
@@ -2709,7 +2754,7 @@ class MainWindow(QMainWindow):
     def exit_application(self) -> None:
         if self._allow_real_close:
             return
-        if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy:
+        if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy:
             QMessageBox.information(
                 self, "Операция ещё выполняется",
                 "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки GitHub, обновления или инструкций.",
