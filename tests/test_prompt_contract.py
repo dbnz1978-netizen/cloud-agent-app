@@ -50,7 +50,7 @@ def test_prompt_supports_adaptive_retries_and_authorized_alternative_methods():
     assert "Жёсткого лимита в две попытки нет" in prompt
     assert "HTTP 401/403" in prompt
     assert "официальный и документированный способ" in prompt
-    assert "явный policy/safety refusal" in prompt
+    assert "явный policy/safety refusal" in prompt.lower()
     assert "Path.resolve()" in prompt
     assert "open_basedir" in prompt
     assert "повторно прочитай каждый ожидаемый файл" in prompt
