@@ -1,0 +1,177 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+from app.cloud_agent.instruction_publisher import publish_instruction_bundle
+
+
+DOCS = [
+    "CHATGPT_CLOUD_AGENT_PROMPT_RU.md",
+    "CLOUD_AGENT_PROTOCOL_RU.md",
+    "LARGE_BACKUP_WORKFLOW_RU.md",
+    "SANDBOX_CAPABILITIES_RU.md",
+    "SECURITY_RULES_RU.md",
+    "SITE_PROJECT_CONTEXT_RU.md",
+    "START_HERE.md",
+]
+
+
+class FakeGitHub:
+    def __init__(self, files=None):
+        self.repository = "other-owner/private-queue"
+        self.branch = "work"
+        self.files = dict(files or {})
+        self.head = "head-1"
+        self.commits = []
+
+    def get_recursive_tree(self):
+        return self.head, {
+            path: {"path": path, "type": "blob", "sha": hashlib.sha1(data).hexdigest()}
+            for path, data in self.files.items()
+        }
+
+    def read_bytes(self, path, max_bytes=50 * 1024 * 1024):
+        data = self.files[path]
+        assert len(data) <= max_bytes
+        return data
+
+    def commit_tree_changes(self, files, delete_paths, message, *, expected_head_sha=None):
+        assert expected_head_sha == self.head
+        for path, data in files.items():
+            self.files[path] = bytes(data)
+        for path in delete_paths:
+            self.files.pop(path, None)
+        self.head = "head-2"
+        self.commits.append((dict(files), list(delete_paths), message))
+        return {"commit": self.head, "files": list(files), "deleted": list(delete_paths)}
+
+
+def _make_bundle(root: Path, version: str = "1.2.2") -> Path:
+    root.mkdir(parents=True)
+    documents = []
+    for name in DOCS:
+        data = f"# {name}\nVerified instruction content.\n".encode("utf-8")
+        (root / name).write_bytes(data)
+        documents.append({
+            "path": name,
+            "size_bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        })
+    manifest = {
+        "schema": "cloud-agent-instructions/v1",
+        "instruction_version": version,
+        "published_at": "2026-11-21T00:00:00Z",
+        "source_repository": "dbnz1978-netizen/cloud-agent-app",
+        "source_branch": "main",
+        "documents": documents,
+    }
+    (root / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return root
+
+
+def test_instruction_publisher_targets_selected_repo_and_keeps_queue_files(tmp_path):
+    from app.updater.instructions import INSTRUCTIONS_DIRECTORY
+
+    old_path = f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md"
+    old = b"old instruction text"
+    queue_file = "inbox/keep-this-job.json"
+    gh = FakeGitHub({old_path: old, queue_file: b'{"job_id":"keep"}'})
+    backup_root = tmp_path / "backups"
+
+    result = publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle"), backup_root)
+
+    assert result["status"] == "published"
+    assert result["instruction_version"] == "1.2.2"
+    assert result["repository"] == "other-owner/private-queue"
+    assert result["branch"] == "work"
+    assert len(result["written"]) == 8
+    assert result["backed_up"] == [old_path]
+    target_manifest = json.loads(gh.files[f"{INSTRUCTIONS_DIRECTORY}/manifest.json"])
+    assert target_manifest["source_repository"] == "other-owner/private-queue"
+    assert target_manifest["source_branch"] == "work"
+    assert gh.files[queue_file] == b'{"job_id":"keep"}'
+    saved = list(backup_root.rglob("START_HERE.md"))
+    assert len(saved) == 1 and saved[0].read_bytes() == old
+
+
+def test_instruction_publisher_does_not_create_commit_when_bundle_is_current(tmp_path):
+    from app.updater.instructions import INSTRUCTIONS_DIRECTORY
+
+    bundle = _make_bundle(tmp_path / "bundle")
+    gh = FakeGitHub()
+    publish_instruction_bundle(gh, bundle, tmp_path / "backups")
+    gh.commits.clear()
+
+    result = publish_instruction_bundle(gh, bundle, tmp_path / "backups")
+
+    assert result["status"] == "current"
+    assert result["written"] == []
+    assert gh.commits == []
+
+
+def test_instruction_publisher_refuses_changed_document_hash(tmp_path):
+    import pytest
+    from app.updater.instructions import InstructionsSyncError
+
+    bundle = _make_bundle(tmp_path / "bundle")
+    document = bundle / "START_HERE.md"
+    original = document.read_bytes()
+    document.write_bytes(b"X" + original[1:])
+    gh = FakeGitHub()
+
+    with pytest.raises(InstructionsSyncError, match="SHA-256"):
+        publish_instruction_bundle(gh, bundle, tmp_path / "backups")
+
+
+def test_select_best_instruction_bundle_does_not_let_old_cache_shadow_new_release(tmp_path):
+    from app.cloud_agent.instruction_publisher import select_best_instruction_bundle
+
+    cache_root = tmp_path / "instructions_cache"
+    old_cache = _make_bundle(cache_root / "versions" / "v1.2.1", version="1.2.1")
+    bundled = _make_bundle(tmp_path / "installed" / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS", version="1.2.2")
+    (cache_root / "state.json").write_text(
+        json.dumps({"cache_relative_path": "versions/v1.2.1"}), encoding="utf-8"
+    )
+
+    selected = select_best_instruction_bundle(cache_root, bundled)
+
+    assert selected == bundled.resolve()
+
+
+def test_select_best_instruction_bundle_uses_newer_verified_cache_when_release_is_older(tmp_path):
+    from app.cloud_agent.instruction_publisher import select_best_instruction_bundle
+
+    cache_root = tmp_path / "instructions_cache"
+    new_cache = _make_bundle(cache_root / "versions" / "v1.2.3", version="1.2.3")
+    bundled = _make_bundle(tmp_path / "installed" / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS", version="1.2.2")
+    (cache_root / "state.json").write_text(
+        json.dumps({"cache_relative_path": "versions/v1.2.3"}), encoding="utf-8"
+    )
+
+    selected = select_best_instruction_bundle(cache_root, bundled)
+
+    assert selected == new_cache.resolve()
+
+
+def test_select_best_instruction_bundle_rejects_same_version_divergence(tmp_path):
+    import pytest
+    from app.cloud_agent.instruction_publisher import select_best_instruction_bundle
+    from app.updater.instructions import InstructionsSyncError
+
+    cache_root = tmp_path / "instructions_cache"
+    old_cache = _make_bundle(cache_root / "versions" / "v1.2.2-cache", version="1.2.2")
+    bundled = _make_bundle(tmp_path / "installed" / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS", version="1.2.2")
+    old_manifest_path = old_cache / "manifest.json"
+    old_manifest = json.loads(old_manifest_path.read_text(encoding="utf-8"))
+    old_manifest["published_at"] = "2026-11-22T00:00:00Z"
+    old_manifest_path.write_text(json.dumps(old_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (cache_root / "state.json").write_text(
+        json.dumps({"cache_relative_path": "versions/v1.2.2-cache"}), encoding="utf-8"
+    )
+
+    with pytest.raises(InstructionsSyncError, match="одинаковой версией"):
+        select_best_instruction_bundle(cache_root, bundled)

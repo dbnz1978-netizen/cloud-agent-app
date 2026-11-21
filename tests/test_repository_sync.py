@@ -69,12 +69,12 @@ def make_sync(tmp_path, gh, files):
 def test_bootstrap_adds_missing_adopts_identical_and_local_package_wins_collision(tmp_path):
     local = {
         "README.md": b"local readme\n",
-        "CHATGPT_INSTRUCTIONS/START_HERE.md": b"instructions\n",
+        "templates/START_HERE.md": b"instructions\n",
         "examples/job.json": b"{}\n",
     }
     remote = {
         "README.md": b"old GitHub readme\n",
-        "CHATGPT_INSTRUCTIONS/START_HERE.md": b"instructions\n",
+        "templates/START_HERE.md": b"instructions\n",
     }
     gh = FakeGitHub(remote)
     sync, _package, backup = make_sync(tmp_path, gh, local)
@@ -91,7 +91,7 @@ def test_bootstrap_adds_missing_adopts_identical_and_local_package_wins_collisio
     manifest = json.loads(gh.files[MANIFEST_PATH])
     assert manifest["managed_files"] == {
         "README.md": digest(b"local readme\n"),
-        "CHATGPT_INSTRUCTIONS/START_HERE.md": digest(b"instructions\n"),
+        "templates/START_HERE.md": digest(b"instructions\n"),
         "examples/job.json": digest(b"{}\n"),
     }
     assert result["unresolved_conflicts"] == []
@@ -361,3 +361,33 @@ def test_prompt_sync_apply_is_also_blocked_for_protected_runtime_queue_repositor
 
     assert gh.files == {}
     assert gh.commits == []
+
+
+def test_general_package_sync_never_manages_app_published_chatgpt_instructions(tmp_path):
+    old_instruction = b"published by the dedicated instruction publisher\\n"
+    root_manifest = {
+        "schema": "cloud-agent-manifest/v1",
+        "managed_files": {
+            "CHATGPT_INSTRUCTIONS/START_HERE.md": digest(old_instruction),
+        },
+        "ignored_files": {},
+    }
+    gh = FakeGitHub({
+        "CHATGPT_INSTRUCTIONS/START_HERE.md": old_instruction,
+        MANIFEST_PATH: json.dumps(root_manifest).encode("utf-8"),
+    })
+    sync, _package, _backup = make_sync(tmp_path, gh, {
+        "README.md": b"regular bootstrap asset\\n",
+        "CHATGPT_INSTRUCTIONS/START_HERE.md": b"stale app-local prompt\\n",
+    })
+
+    plan = sync.preview()
+    assert "CHATGPT_INSTRUCTIONS/START_HERE.md" not in plan.local_data
+    assert "CHATGPT_INSTRUCTIONS/START_HERE.md" not in plan.pending_deletes
+    assert "CHATGPT_INSTRUCTIONS/START_HERE.md" not in plan.writes
+
+    sync.apply(plan, allow_deletes=True)
+
+    assert gh.files["CHATGPT_INSTRUCTIONS/START_HERE.md"] == old_instruction
+    updated_manifest = json.loads(gh.files[MANIFEST_PATH])
+    assert "CHATGPT_INSTRUCTIONS/START_HERE.md" not in updated_manifest["managed_files"]

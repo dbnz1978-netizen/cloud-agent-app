@@ -1,0 +1,245 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.core.secret_store import unprotect_secret
+from app.updater.instructions import (
+    INSTRUCTIONS_DIRECTORY,
+    InstructionsSyncError,
+    parse_instructions_manifest,
+)
+from .github_client import GitHubClient, GitHubError
+from .streams import resolve_runtime_streams
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".instruction-backup-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def _load_instruction_bundle(instruction_dir: Path) -> tuple[str, dict, dict[str, bytes]]:
+    root = Path(instruction_dir).resolve()
+    manifest_path = root / "manifest.json"
+    try:
+        manifest_raw = manifest_path.read_bytes()
+        manifest_document = json.loads(manifest_raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InstructionsSyncError(f"Не удалось прочитать локальный манифест инструкций: {exc}") from exc
+
+    manifest = parse_instructions_manifest(manifest_document)
+    files: dict[str, bytes] = {}
+    for item in manifest.documents:
+        path = root / item.filename
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise InstructionsSyncError(f"Не удалось прочитать инструкцию {item.filename}: {exc}") from exc
+        if len(data) != item.size_bytes:
+            raise InstructionsSyncError(f"Размер инструкции {item.filename} не совпадает с manifest.json.")
+        if hashlib.sha256(data).hexdigest() != item.sha256:
+            raise InstructionsSyncError(f"SHA-256 инструкции {item.filename} не совпадает с manifest.json.")
+        files[f"{INSTRUCTIONS_DIRECTORY}/{item.filename}"] = data
+
+    return manifest.version, manifest_document, files
+
+
+def select_best_instruction_bundle(cache_root: Path, bundled_dir: Path) -> Path:
+    """Choose the newest integrity-verified bundle between the update cache and app package.
+
+    An older persisted cache must never shadow a newer instruction set shipped in
+    the application update. Same-version divergence is treated as an integrity
+    ambiguity and fails closed.
+    """
+    candidates: list[tuple[tuple[int, int, int], Path, dict]] = []
+    state_path = Path(cache_root).resolve() / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        relative = str(state.get("cache_relative_path") or "")
+        cache_candidate = (Path(cache_root).resolve() / relative).resolve()
+        cache_candidate.relative_to(Path(cache_root).resolve())
+        candidate_paths = [cache_candidate, Path(bundled_dir).resolve()]
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        candidate_paths = [Path(bundled_dir).resolve()]
+
+    for candidate in candidate_paths:
+        try:
+            version, manifest, _files = _load_instruction_bundle(candidate)
+            version_tuple = tuple(int(part) for part in version.split("."))
+            candidates.append((version_tuple, candidate, manifest))
+        except (InstructionsSyncError, OSError, ValueError):
+            continue
+
+    if not candidates:
+        raise InstructionsSyncError(
+            "Нет локально проверенного комплекта инструкций ни в кэше, ни в пакете приложения."
+        )
+
+    newest = max(item[0] for item in candidates)
+    latest = [item for item in candidates if item[0] == newest]
+    if len(latest) > 1:
+        canonical = json.dumps(latest[0][2], ensure_ascii=False, sort_keys=True)
+        if any(json.dumps(item[2], ensure_ascii=False, sort_keys=True) != canonical for item in latest[1:]):
+            raise InstructionsSyncError(
+                "Найдены разные комплекты инструкций с одинаковой версией; публикация остановлена."
+            )
+    bundled = Path(bundled_dir).resolve()
+    for _version, candidate, _manifest in latest:
+        if candidate == bundled:
+            return candidate
+    return latest[0][1]
+
+
+def publish_instruction_bundle(
+    client: GitHubClient,
+    instruction_dir: Path,
+    backup_root: Path,
+) -> dict:
+    """Publish only the verified ChatGPT instruction bundle to one working repository.
+
+    Queue-owned files and runtime directories are never included in this write.
+    Previous remote versions are backed up locally before the atomic Git commit.
+    """
+    version, source_manifest, document_files = _load_instruction_bundle(instruction_dir)
+    target_manifest = dict(source_manifest)
+    target_manifest["source_repository"] = client.repository
+    target_manifest["source_branch"] = client.branch
+    manifest_bytes = (json.dumps(target_manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    files = {
+        **document_files,
+        f"{INSTRUCTIONS_DIRECTORY}/manifest.json": manifest_bytes,
+    }
+
+    head_sha, tree = client.get_recursive_tree()
+    changed: dict[str, bytes] = {}
+    old_versions: dict[str, bytes] = {}
+    for path, data in files.items():
+        if path not in tree:
+            changed[path] = data
+            continue
+        old_data = client.read_bytes(path, max_bytes=2 * 1024 * 1024)
+        if old_data != data:
+            changed[path] = data
+            old_versions[path] = old_data
+
+    backup_files: list[str] = []
+    if old_versions:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+        repo_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{client.repository}__{client.branch}")
+        for relative, old_data in old_versions.items():
+            backup_path = (
+                Path(backup_root) / repo_key / "instructions_before_publish" / stamp / relative
+            )
+            _atomic_write(backup_path, old_data)
+            backup_files.append(relative)
+
+    commit = None
+    if changed:
+        commit = client.commit_tree_changes(
+            changed,
+            [],
+            f"Cloud Agent: publish ChatGPT instructions v{version}",
+            expected_head_sha=head_sha,
+        )
+
+    return {
+        "repository": client.repository,
+        "branch": client.branch,
+        "instruction_version": version,
+        "status": "published" if changed else "current",
+        "written": sorted(changed),
+        "backed_up": sorted(backup_files),
+        "commit": commit.get("commit") if commit else None,
+    }
+
+
+def publish_instructions_to_streams(
+    instruction_dir: Path,
+    cloud_config: dict,
+    backup_root: Path,
+) -> dict:
+    """Publish the validated instruction bundle to the primary and configured stream repositories."""
+    cloud = dict(cloud_config or {})
+    primary_token = ""
+    token_enc = str(cloud.get("token_enc") or "").strip()
+    if token_enc:
+        try:
+            primary_token = unprotect_secret(token_enc).strip()
+        except Exception:
+            primary_token = ""
+
+    streams = resolve_runtime_streams(cloud, primary_token)
+    results: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    for stream in streams:
+        repository = str(stream.get("repository") or "").strip()
+        requested_branch = str(stream.get("branch") or "").strip()
+        stream_id = str(stream.get("id") or "main")
+        token = str(stream.get("token") or "").strip()
+
+        if stream.get("credential_error"):
+            results.append({
+                "stream_id": stream_id, "repository": repository,
+                "status": "error", "error": str(stream["credential_error"]),
+            })
+            continue
+        if not repository or not token:
+            results.append({
+                "stream_id": stream_id, "repository": repository,
+                "status": "skipped", "error": "Для рабочего потока не настроен GitHub Token.",
+            })
+            continue
+
+        client = None
+        try:
+            client = GitHubClient(token, repository, requested_branch or "main")
+            identity = client.verify()
+            if not identity.get("private") or not identity.get("can_write"):
+                raise GitHubError("Для публикации инструкций нужен приватный репозиторий с Contents: Read and write.")
+            branch = requested_branch or str(identity.get("default_branch") or "main")
+            client.branch = branch
+            key = (repository.casefold(), branch)
+            if key in seen:
+                results.append({
+                    "stream_id": stream_id, "repository": repository, "branch": branch,
+                    "status": "skipped", "error": "Этот репозиторий и ветка уже обработаны другим потоком.",
+                })
+                continue
+            seen.add(key)
+            result = publish_instruction_bundle(client, instruction_dir, backup_root)
+            result["stream_id"] = stream_id
+            results.append(result)
+        except Exception as exc:
+            results.append({
+                "stream_id": stream_id, "repository": repository,
+                "branch": client.branch if client is not None else requested_branch,
+                "status": "error", "error": f"{type(exc).__name__}: {exc}",
+            })
+        finally:
+            if client is not None:
+                client.close()
+
+    return {
+        "instruction_version": results[0].get("instruction_version") if results else "",
+        "total": len(streams),
+        "results": results,
+        "published": sum(item.get("status") in {"published", "current"} for item in results),
+        "failed": sum(item.get("status") == "error" for item in results),
+    }

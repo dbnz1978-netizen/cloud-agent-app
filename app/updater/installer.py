@@ -36,7 +36,6 @@ _PROTECTED_PREFIXES = (
     "sandbox/libs/",
     "sandbox/browser/",
     "sandbox/.deepseekchat_service/",
-    "bootstrap/package/",
     "bootstrap/sync_backups/",
     "jobs/",
     "updates/",
@@ -137,6 +136,12 @@ def _normalize_archive_path(name: str, strip_prefix: str) -> str | None:
     if not normalized:
         return None
     lower = normalized.lower()
+    # Preserve every user-managed bootstrap/package asset except the official
+    # instruction bundle, which is an explicit part of application releases.
+    if lower.startswith("bootstrap/package/") and not lower.startswith(
+        "bootstrap/package/chatgpt_instructions/"
+    ):
+        return None
     if any(lower.startswith(prefix.lower()) for prefix in _PROTECTED_PREFIXES):
         return None
     base = PurePosixPath(normalized).name.lower()

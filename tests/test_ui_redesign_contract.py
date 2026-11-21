@@ -94,7 +94,7 @@ def test_sync_runs_in_background_and_guards_duplicate_or_exit_during_upload():
         "self._sync_preview_thread.start()",
         "self._sync_apply_thread.start()",
         "if self._sync_busy or self._github_busy:",
-        "if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy:",
+        "if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy:",
         "Операция ещё выполняется",
         "self.sync_progress.setVisible(busy)",
     ]:
@@ -149,7 +149,7 @@ def test_long_running_local_jobs_publish_phases_and_show_global_spinner():
     assert "self._agent_job_busy = False" in main_source
     assert "self._agent_job_busy or" in main_source or "or self._agent_job_busy" in main_source
     assert 'self.operation_label = QLabel("Ожидание")' in main_source
-    assert "self.operation_progress.setVisible(busy)" in main_source
+    assert "self.operation_dot.setVisible(busy)" in main_source
     assert "self.operation_banner.setVisible(busy)" not in main_source
 
 
@@ -212,7 +212,7 @@ def test_larger_navigation_and_theme_svg_assets_are_packaged():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
-    for name in ("overview.svg", "github.svg", "sync.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg"):
+    for name in ("overview.svg", "github.svg", "sync.svg", "instructions.svg", "instructions-white.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg"):
         assert (root / "app" / "ui" / "icons" / name).is_file()
         assert name in spec
     assert "setIconSize(QSize(30, 30))" in main
@@ -268,9 +268,9 @@ def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
     assert "self._set_active_visibility(False)" in hide_method
     assert "QWidget.setVisible(self, self._active)" in progress
     assert "self._set_active_visibility(False)" in progress.split("def __init__", 1)[1].split("def setRange", 1)[0]
-    assert "from app.ui.progress import ProgressIndicator" in main
+    assert "from app.ui.progress import ActivityDot, FadingLabel, ProgressIndicator" in main
     assert "QProgressBar()" not in main
-    assert main.count("ProgressIndicator()") >= 6
+    assert main.count("ProgressIndicator()") >= 5
 
 
 def test_saved_updater_token_is_masked_locked_and_requires_confirmed_removal():
@@ -291,13 +291,14 @@ def test_stream_selector_has_a_theme_specific_object_name():
     assert 'self.list_widget.setObjectName("StreamList")' in source
     assert "self.list_widget.setWordWrap(True)" in source
 
-def test_operation_progress_stays_in_the_fixed_header_without_pushing_pages():
+def test_blinking_dot_stays_in_the_fixed_header_without_pushing_pages():
     root = Path(__file__).resolve().parents[1]
     source = (root / "app" / "main.py").read_text(encoding="utf-8")
     assert "self.operation_banner" not in source
     assert 'self.operation_label = QLabel("Ожидание")' in source
-    assert "self.operation_progress.setFixedWidth(126)" in source
-    assert "self.operation_progress.setVisible(busy)" in source
+    assert "self.operation_dot = ActivityDot()" in source
+    assert "self.operation_dot.setVisible(busy)" in source
+    assert "self.setFixedSize(7, 7)" in (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
     assert "self.operation_label.setToolTip(message)" in source
 
 
@@ -330,3 +331,37 @@ def test_progress_indicator_hide_collapses_the_complete_widget():
     app.processEvents()
     assert not indicator.isHidden()
     indicator.hide()
+
+
+def test_overview_removes_duplicate_executor_line_and_last_state_card():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    progress = (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
+    overview = main.split("def _build_overview_page", 1)[1].split("def _build_github_page", 1)[0]
+    assert '"Последнее состояние"' not in overview
+    assert "overview_activity" not in main
+    assert "activity_label" not in main
+    assert "self.status_label = FadingLabel(" in overview
+    assert "self.status_label.setWordWrap(False)" in overview
+    assert "class FadingLabel(QLabel):" in progress
+    assert "QLinearGradient" in progress
+    assert "self.setToolTip(value)" in progress
+
+
+def test_navigation_and_primary_instruction_icons_use_requested_colors():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    streams = (root / "app" / "ui" / "icons" / "streams.svg").read_text(encoding="utf-8")
+    instructions = (root / "app" / "ui" / "icons" / "instructions.svg").read_text(encoding="utf-8")
+    white_instructions = (root / "app" / "ui" / "icons" / "instructions-white.svg").read_text(encoding="utf-8")
+    assert 'stroke="#3978E8"' in streams
+    assert 'stroke="#3978E8"' in instructions
+    assert 'stroke="#FFFFFF"' in white_instructions
+    assert 'resource_path("app", "ui", "icons", "instructions-white.svg")' in main
+
+
+def test_activity_dot_has_theme_aware_style():
+    root = Path(__file__).resolve().parents[1]
+    theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+    assert "QWidget#ActivityDot" in theme
+    assert "background: {p['accent']}" in theme

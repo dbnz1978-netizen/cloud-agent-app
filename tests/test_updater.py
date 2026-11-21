@@ -89,6 +89,9 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
     (root / "sandbox" / "python" / "python.exe").write_bytes(b"local runtime")
     local_prompt = root / "bootstrap" / "package" / "custom_instructions.md"
     local_prompt.write_text("local user instructions", encoding="utf-8")
+    local_instruction = root / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS" / "START_HERE.md"
+    local_instruction.parent.mkdir(parents=True)
+    local_instruction.write_text("previous official instructions", encoding="utf-8")
 
     archive = tmp_path / "update.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
@@ -98,6 +101,8 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
         bundle.writestr("CloudAgent_Portable/cloud_agent_stats.json", '{"accepted":0}')
         bundle.writestr("CloudAgent_Portable/sandbox/python/python.exe", b"new runtime")
         bundle.writestr("CloudAgent_Portable/bootstrap/package/custom_instructions.md", "release defaults must not overwrite local copy")
+        bundle.writestr("CloudAgent_Portable/bootstrap/package/CHATGPT_INSTRUCTIONS/manifest.json", '{"instruction_version":"1.2.2"}')
+        bundle.writestr("CloudAgent_Portable/bootstrap/package/CHATGPT_INSTRUCTIONS/START_HERE.md", "new official instructions")
         bundle.writestr("CloudAgent_Portable/CloudAgent.exe", b"fake test executable")
         bundle.writestr("CloudAgent_Portable/VERSION", "1.3.0\n")
         bundle.writestr("CloudAgent_Portable/_internal/app/sandbox/shared_service.py", b"service code")
@@ -126,9 +131,12 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
     assert (root / "cloud_agent_stats.json").read_text(encoding="utf-8") == '{"accepted":7}'
     assert (root / "sandbox" / "python" / "python.exe").read_bytes() == b"local runtime"
     assert local_prompt.read_text(encoding="utf-8") == "local user instructions"
+    assert local_instruction.read_text(encoding="utf-8") == "new official instructions"
+    assert (backup / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS" / "START_HERE.md").read_text(encoding="utf-8") == "previous official instructions"
     assert (backup / "app" / "main.py").read_text(encoding="utf-8") == "old app"
     backup_manifest = json.loads((backup / "backup_manifest.json").read_text(encoding="utf-8"))
-    assert all(not entry["path"].startswith("bootstrap/package/") for entry in backup_manifest["files"])
+    assert any(entry["path"] == "bootstrap/package/CHATGPT_INSTRUCTIONS/START_HERE.md" for entry in backup_manifest["files"])
+    assert all(entry["path"] != "bootstrap/package/custom_instructions.md" for entry in backup_manifest["files"])
     receipt = json.loads((root / "updates" / "installed_version.json").read_text(encoding="utf-8"))
     assert receipt["version"] == "1.3.0"
     assert receipt["integrity_schema"] == "cloud-agent-installed-files/v1"

@@ -285,6 +285,12 @@ def test_copyable_chat_context_has_stream_route_but_no_credentials():
     assert "production" in context
     assert "https://shop.example" in context
     assert "not-included" not in context
+    assert "owner/shop-queue" in context
+    assert "GitHub-репозиторий очереди: owner/shop-queue" in context
+    assert "Каталог инструкций: bootstrap/package/CHATGPT_INSTRUCTIONS/" in context
+    assert "source_repository/source_branch" in context
+    assert "dbnz1978-netizen/cloud-agent-app" not in context
+    assert "Не изменяй" in context
 
 
 def test_copyable_chat_context_resolves_primary_defaults():
