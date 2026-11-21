@@ -134,6 +134,7 @@ jobs:
             'VERSION',
             '_internal/app/sandbox/shared_service.py',
             '_internal/sandbox/handler.py',
+            '_internal/sandbox/task_dispatcher.py',
             '_internal/sandbox/shared_client.py',
             '_internal/sandbox/sbx.py',
             '_internal/sandbox/sbx_ipc.py',
