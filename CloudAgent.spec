@@ -3,7 +3,7 @@
 # Bundle the small helpers. Python, Selenium and Chrome are installed on first
 # launch into the sibling sandbox folder next to CloudAgent.exe for portability.
 sandbox_files = (
-    "handler.py", "sbx.py", "sbx_ipc.py", "shared_client.py",
+    "handler.py", "sbx.py", "sbx_ipc.py", "shared_client.py", "task_dispatcher.py",
     "appcontainer_runner.py", "appcontainer_broker.py", "network_gateway.py",
     "sandbox.ico",
 )
