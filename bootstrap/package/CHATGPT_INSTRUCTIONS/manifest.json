@@ -1,13 +1,13 @@
 {
   "schema": "cloud-agent-instructions/v1",
   "instruction_version": "1.2.0",
-  "published_at": "2026-11-21T10:51:27.006Z",
+  "published_at": "2026-11-21T17:45:00.000Z",
   "source_repository": "dbnz1978-netizen/cloud-agent-app",
   "source_branch": "main",
   "documents": [
     {
       "path": "CHATGPT_CLOUD_AGENT_PROMPT_RU.md",
-      "sha256": "b7c0c771902c8d97ce91192b85b46abda9f8d31fa92b521c7e0b65ee83e94702",
+      "sha256": "c6e5620cc97a6b8b3eb808e9e2862afc348661b190a4b6a50c4809a207da9e11",
       "size_bytes": 70338
     },
     {
