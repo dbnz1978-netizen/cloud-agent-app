@@ -26,6 +26,24 @@
 5. После выполнения агент собирает как файлы из `CLOUD_AGENT_OUTPUT_DIR`, так и стандартные артефакты, которые внутренний исполнитель песочницы вернул в свой каталог задания. Все эти файлы загружаются в `artifacts/<job_id>/`; локальная временная запись песочницы подтверждается и очищается только после сбора файлов. Затем агент записывает отчёт в `results/<job_id>.json`, затем создаёт `completed/<job_id>.json`.
 6. ChatGPT читает `completed/<job_id>.json` и `results/<job_id>.json`, затем загружает нужные выходные файлы из `artifacts/<job_id>/`.
 
+## JSON-задание v3 (предпочтительно для типовых операций)
+
+Cloud Agent 1.6.4+ принимает `schema: "chat-cloud-job/v3"` с `operation: "task"`. Поле `task` содержит одну операцию, либо `tasks` — массив до 32 последовательных операций. Каждый элемент использует `name` из списка разрешённых обработчиков и объект `parameters`.
+
+Пример:
+```json
+{
+  "schema": "chat-cloud-job/v3",
+  "job_id": "example-20261121-001",
+  "operation": "task",
+  "timeout_seconds": 1800,
+  "task": {"name": "archive.inspect",
+           "parameters": {"path": "C:/Users/Example/Desktop/proba.zip", "verify": true}}
+}
+```
+
+Поддерживаются `system.capabilities`, файловые операции `filesystem.list/find/stat/hash/read_text/copy_to_output/write_text` и ZIP-операции `archive.inspect/extract/create`. Используй абсолютные пути или относительные пути внутри `CLOUD_AGENT_INPUT_DIR`; результаты записывай в `CLOUD_AGENT_OUTPUT_DIR`. Запись не перезаписывает существующие файлы. Секреты в параметры не помещай. JSON-диспетчер вызывает только заранее написанные обработчики; выполнение кода из параметров невозможно. Для нестандартных задач сохраняется v1/v2 с `operation: "python"`. Файловые JSON-операции требуют `full_access`; при AppContainer Cloud Agent отклоняет их, не меняя настройки изоляции.
+
 ## Формат задания v2
 
 ```json
