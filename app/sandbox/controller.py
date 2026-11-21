@@ -393,6 +393,29 @@ class SandboxController:
         except OSError as exc:
             raise RuntimeError(f"Не удалось установить актуальный обработчик заданий в sandbox: {exc}") from exc
 
+
+    def _install_task_dispatcher(self) -> None:
+        """Install the allow-listed JSON dispatcher without touching legacy user files."""
+        target = self.root / "deepseekchat_task_dispatcher.py"
+        source = _find_bundled_sandbox_file("task_dispatcher.py")
+        if source is None:
+            raise RuntimeError(
+                "В сборке отсутствует встроенный JSON-диспетчер sandbox/task_dispatcher.py. "
+                "Переустанови обновлённую версию Cloud Agent."
+            )
+        try:
+            if target.is_file() and not _is_link_or_junction(target) and target.read_bytes() == source.read_bytes():
+                return
+            if _is_link_or_junction(target):
+                raise RuntimeError("Файл deepseekchat_task_dispatcher.py является ссылкой/junction; обновление отменено.")
+            temporary = target.with_name(target.name + f".{uuid.uuid4().hex}.tmp")
+            shutil.copy2(source, temporary)
+            os.replace(temporary, target)
+        except RuntimeError:
+            raise
+        except OSError as exc:
+            raise RuntimeError(f"Не удалось установить JSON-диспетчер в sandbox: {exc}") from exc
+
     def _install_appcontainer_helpers(self) -> None:
         """Install private, app-managed isolation helpers without replacing legacy sbx files."""
         helpers = {
@@ -483,6 +506,7 @@ class SandboxController:
             # the service. This makes the selected runtime ready for third-party local apps too.
             self._install_shared_client()
             self._install_service_handler()
+            self._install_task_dispatcher()
             self._install_appcontainer_helpers()
             # Update the on-disk service entry point even when an older service is still running.
             # The new lifecycle protocol must be explicitly activated after closing all older
