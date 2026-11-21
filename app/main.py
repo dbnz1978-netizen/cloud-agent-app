@@ -2211,8 +2211,6 @@ class MainWindow(QMainWindow):
         # through the tooltip when the available width is limited.
         self.operation_label.setText(message if len(message) <= 20 else message[:19].rstrip() + "…")
         self.operation_dot.setVisible(busy)
-        if busy:
-        else:
 
     def _save_github_connection(self) -> None:
         if self._github_busy or self._sync_busy:
