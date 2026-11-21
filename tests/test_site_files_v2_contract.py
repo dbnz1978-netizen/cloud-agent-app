@@ -177,3 +177,100 @@ def test_walk_all_refuses_to_claim_complete_list_without_snapshot_cursor():
     ])
     with pytest.raises(SbxError, match="no scan_id"):
         walker.walk_all("content/veh")
+
+
+
+def test_site_file_overwrite_saves_verified_backup_before_upload(tmp_path):
+    import base64
+    import hashlib
+    from sandbox.sbx import _SiteFilesV2
+    source = tmp_path / "new.txt"
+    source.write_bytes(b"new content")
+    backup_file = tmp_path / "old.txt.bak"
+    backup_file.write_bytes(b"old content")
+    backup = {
+        "schema":"cloud-agent-site-file-backup/v1", "remote_path":"assets/main.txt",
+        "backup_path":str(backup_file), "size_bytes":len(b"old content"),
+        "sha256":hashlib.sha256(b"old content").hexdigest(),
+    }
+    calls = []
+    received = bytearray()
+    class FakeLegacy:
+        @staticmethod
+        def _path(path, allow_root=False):
+            return path
+        def _call(self, payload):
+            calls.append(payload)
+            if payload["op"] == "upload_begin":
+                return {"fs":{"upload_id":"upload-1","next_offset":0}}
+            if payload["op"] == "upload_chunk":
+                block = base64.b64decode(payload["content_base64"])
+                received.extend(block)
+                return {"fs":{"received_bytes":len(received)}}
+            if payload["op"] == "upload_commit":
+                return {"fs":{"bytes":len(received),"sha256":hashlib.sha256(received).hexdigest()}}
+            raise AssertionError(payload["op"])
+    api = _SiteFilesV2(FakeLegacy())
+    api._data = lambda response: response["fs"]
+    order = []
+    def backup_first(path):
+        order.append("backup")
+        assert path == "assets/main.txt"
+        return backup
+    api._backup_remote_file = backup_first
+    original_call = api._call
+    def ordered_call(payload):
+        order.append(payload["op"])
+        return original_call(payload)
+    api._call = ordered_call
+    result = api.write_file("assets/main.txt", source, overwrite=True, chunk_size=64)
+    assert order[:2] == ["backup","upload_begin"]
+    begin = next(call for call in calls if call["op"] == "upload_begin")
+    assert begin["expected_target_sha256"] == backup["sha256"]
+    assert bytes(received) == b"new content"
+    assert result["backup"]["backup_path"] == str(backup_file)
+
+
+def test_site_file_overwrite_stops_when_backup_fails(tmp_path):
+    from sandbox.sbx import SbxError, _SiteFilesV2
+    source = tmp_path / "new.txt"
+    source.write_bytes(b"new content")
+    calls = []
+    class FakeLegacy:
+        @staticmethod
+        def _path(path, allow_root=False):
+            return path
+        def _call(self, payload):
+            calls.append(payload)
+            raise AssertionError("Upload must not start without a backup.")
+    api = _SiteFilesV2(FakeLegacy())
+    api._data = lambda response: response["fs"]
+    def fail_backup(path):
+        raise SbxError("old file cannot be backed up")
+    api._backup_remote_file = fail_backup
+    with pytest.raises(SbxError, match="cannot be backed up"):
+        api.write_file("assets/main.txt", source, overwrite=True)
+    assert calls == []
+
+
+def test_local_write_creates_verified_backup_and_restore_keeps_undo_copy(tmp_path, monkeypatch):
+    import hashlib
+    from pathlib import Path
+    from sandbox import sbx
+    sandbox_root = tmp_path / "sandbox"
+    sandbox_root.mkdir()
+    monkeypatch.setattr(sbx, "BASE", sandbox_root)
+    target = tmp_path / "site" / "config.txt"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"before")
+    result = sbx.write_local_file(target, "after", encoding="utf-8")
+    assert target.read_bytes() == b"after"
+    backup_path = Path(result["backup"]["backup_path"])
+    assert backup_path.read_bytes() == b"before"
+    assert result["backup"]["sha256"] == hashlib.sha256(b"before").hexdigest()
+    backups = sbx.list_local_file_backups()
+    assert backups and backups[0]["verified"] is True
+    restored = sbx.restore_local_file_backup(backup_path)
+    assert target.read_bytes() == b"before"
+    assert restored["undo_backup"] is not None
+    assert len(sbx.list_local_file_backups()) >= 2

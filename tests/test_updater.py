@@ -131,6 +131,14 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
     assert all(not entry["path"].startswith("bootstrap/package/") for entry in backup_manifest["files"])
     receipt = json.loads((root / "updates" / "installed_version.json").read_text(encoding="utf-8"))
     assert receipt["version"] == "1.3.0"
+    assert receipt["integrity_schema"] == "cloud-agent-installed-files/v1"
+    assert any(item["path"] == "app/main.py" for item in receipt["files"])
+    from app.updater.integrity import verify_installed_integrity
+    assert verify_installed_integrity(root)["status"] == "ok"
+    (root / "app" / "main.py").write_text("corrupted", encoding="utf-8")
+    report = verify_installed_integrity(root)
+    assert report["status"] == "mismatch"
+    assert any("SHA-256" in item for item in report["problems"])
 
 
 

@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable
 
+from app.updater.integrity import verify_installed_integrity
+
 
 class InstallerError(RuntimeError):
     pass
@@ -436,22 +438,35 @@ def apply_update(
         staged_files = _stage_archive(archive_path, stage_root)
         _validate_staged_package(staged_files, version, restart_mode)
         backup_manifest: list[dict[str, object]] = []
+        installed_integrity_files: list[dict[str, object]] = []
 
         for relative, staged in staged_files:
             destination = _safe_destination(target_root, relative)
             previous: Path | None = None
+            staged_size = staged.stat().st_size
+            staged_hash = sha256_file(staged)
+            manifest_entry: dict[str, object] = {
+                "path": relative, "installed_size_bytes": staged_size,
+                "installed_sha256": staged_hash, "previous": False,
+            }
             if destination.exists():
                 if destination.is_dir():
                     raise InstallerError(f"Пакет пытается заменить каталог файлом: {relative}")
                 previous = backup_root.joinpath(*PurePosixPath(relative).parts)
                 previous.parent.mkdir(parents=True, exist_ok=True)
+                previous_size = destination.stat().st_size
+                previous_hash = sha256_file(destination)
                 shutil.copy2(destination, previous)
-                backup_manifest.append({"path": relative, "previous": True})
-            else:
-                backup_manifest.append({"path": relative, "previous": False})
+                if previous.stat().st_size != previous_size or sha256_file(previous) != previous_hash:
+                    raise InstallerError(f"Резервная копия не прошла проверку SHA-256: {relative}. Исходный файл не заменён.")
+                manifest_entry.update({"previous":True,"previous_size_bytes":previous_size,"previous_sha256":previous_hash})
 
             os.replace(staged, destination)
             installed.append((destination, previous))
+            if destination.stat().st_size != staged_size or sha256_file(destination) != staged_hash:
+                raise InstallerError(f"Установленный файл не прошёл проверку целостности: {relative}.")
+            installed_integrity_files.append({"path":relative,"size_bytes":staged_size,"sha256":staged_hash})
+            backup_manifest.append(manifest_entry)
 
         backup_root.mkdir(parents=True, exist_ok=True)
         (backup_root / "backup_manifest.json").write_text(
@@ -471,9 +486,15 @@ def apply_update(
             "installed_at": datetime.now(timezone.utc).isoformat(),
             "archive_sha256": digest,
             "backup": str(backup_root),
+            "integrity_schema": "cloud-agent-installed-files/v1",
+            "files": installed_integrity_files,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         receipt_touched = True
         os.replace(receipt_tmp, receipt_path)
+        integrity_result = verify_installed_integrity(target_root)
+        if integrity_result.get("status") != "ok":
+            details = "; ".join(integrity_result.get("problems") or [])
+            raise InstallerError("Новая установка не прошла итоговую проверку целостности. " + details)
 
     except Exception as exc:
         _restore_installed_files(installed)

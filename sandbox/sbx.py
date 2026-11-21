@@ -441,6 +441,79 @@ class _SiteFilesV2:
         except Exception as exc:
             raise SbxError(f"Download interrupted; verified partial data is retained at {partial}: {exc}") from exc
 
+    def _backup_root(self):
+        configured = str(os.environ.get("CLOUD_AGENT_BACKUP_DIR") or "").strip()
+        root = pathlib.Path(configured).expanduser() if configured else BASE.parent / "backups"
+        result = root / "site_files"
+        result.mkdir(parents=True, exist_ok=True)
+        return result
+
+    def _backup_remote_file(self, path):
+        from datetime import datetime, timezone
+        remote_path = self._legacy._path(path)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "-" + os.urandom(3).hex()
+        relative = pathlib.PurePosixPath(remote_path)
+        backup_path = self._backup_root() / stamp / pathlib.Path(*relative.parts)
+        backup_path.parent.mkdir(parents=True, exist_ok=True)
+        backup_path = backup_path.with_name(backup_path.name + ".bak")
+        downloaded = self.read_to_file(remote_path, backup_path)
+        metadata = {
+            "schema": "cloud-agent-site-file-backup/v1", "remote_path": remote_path,
+            "backup_path": str(backup_path), "created_at": datetime.now(timezone.utc).isoformat(),
+            "size_bytes": int(downloaded["bytes"]), "sha256": str(downloaded["sha256"]),
+        }
+        self._save_resume_state(pathlib.Path(str(backup_path) + ".json"), metadata)
+        self._verify_backup_record(metadata)
+        return metadata
+
+    @staticmethod
+    def _verify_backup_record(metadata):
+        import hashlib
+        if not isinstance(metadata, dict):
+            raise SbxError("Overwrite resume state has no verified backup record.")
+        backup_path = pathlib.Path(str(metadata.get("backup_path") or ""))
+        if not backup_path.is_file():
+            raise SbxError("The local pre-overwrite backup is missing; remote replacement was not resumed.")
+        if backup_path.stat().st_size != int(metadata.get("size_bytes", -1)):
+            raise SbxError("The local pre-overwrite backup size does not match its metadata.")
+        digest = hashlib.sha256()
+        with backup_path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != str(metadata.get("sha256") or ""):
+            raise SbxError("The local pre-overwrite backup SHA-256 does not match.")
+        return backup_path
+
+    def site_file_backups(self, limit=100):
+        root = self._backup_root()
+        results = []
+        metadata_paths = list(root.rglob("*.bak.json"))
+        metadata_paths.sort(key=lambda item: item.stat().st_mtime if item.exists() else 0, reverse=True)
+        for metadata_path in metadata_paths:
+            try:
+                item = self._load_resume_state(metadata_path)
+                if item is None:
+                    continue
+                try:
+                    self._verify_backup_record(item)
+                    item["verified"] = True
+                except (OSError, SbxError, TypeError, ValueError):
+                    item["verified"] = False
+                results.append(item)
+            except OSError:
+                continue
+            if len(results) >= max(1, int(limit)):
+                break
+        return results
+
+    def restore_site_file_backup(self, backup_path, chunk_size=1024*1024):
+        backup = pathlib.Path(backup_path).expanduser().resolve()
+        metadata = self._load_resume_state(pathlib.Path(str(backup) + ".json"))
+        if not metadata:
+            raise SbxError("Backup metadata is unavailable; cannot determine the original site path.")
+        self._verify_backup_record(metadata)
+        return self.write_file(str(metadata.get("remote_path") or ""), backup, overwrite=True, chunk_size=chunk_size)
+
     def upload_status(self, upload_id):
         return self._data(self._call({"op":"upload_status","upload_id":str(upload_id)}))
 
@@ -448,8 +521,10 @@ class _SiteFilesV2:
         return self._data(self._call({"op":"upload_abort","upload_id":str(upload_id)}))
 
     def write_file(self, path, source, overwrite=False, upload_id=None, chunk_size=1024*1024):
-        """Upload with a persistent resume manifest and SHA-256 verification."""
+        """Upload with resume/SHA-256; overwrite first creates a verified local backup."""
         import hashlib
+        if type(overwrite) is not bool:
+            raise SbxError("overwrite must be a boolean.")
         src=pathlib.Path(source)
         if not src.is_file(): raise SbxError(f"Upload source does not exist: {src}")
         total=src.stat().st_size
@@ -464,7 +539,8 @@ class _SiteFilesV2:
         state=self._load_resume_state(state_path)
         if upload_id is None and state is not None:
             if (state.get("source")==str(src.resolve()) and state.get("path")==remote_path
-                and state.get("total_bytes")==total and state.get("sha256")==sha):
+                and state.get("total_bytes")==total and state.get("sha256")==sha
+                and state.get("overwrite",False)==overwrite):
                 upload_id=str(state.get("upload_id") or "") or None
             else:
                 previous=str(state.get("upload_id") or "")
@@ -474,7 +550,11 @@ class _SiteFilesV2:
                 state_path.unlink(missing_ok=True)
                 state=None
 
+        backup_info = None
         if upload_id:
+            if overwrite:
+                backup_info = (state or {}).get("backup")
+                self._verify_backup_record(backup_info)
             remote_state=self.upload_status(upload_id)
             if (remote_state.get("path")!=remote_path or int(remote_state.get("total_bytes",-1))!=total
                 or remote_state.get("sha256") not in ("",sha)):
@@ -483,16 +563,16 @@ class _SiteFilesV2:
         else:
             expected=""
             if overwrite:
-                try: expected=self.hash(path).get("sha256","")
-                except SbxError: expected=""
+                backup_info = self._backup_remote_file(remote_path)
+                expected = str(backup_info["sha256"])
             begin={"op":"upload_begin","path":remote_path,"total_bytes":total,"sha256":sha,
-                   "create_parents":True,"overwrite":bool(overwrite)}
+                   "create_parents":True,"overwrite":overwrite}
             if expected: begin["expected_target_sha256"]=expected
             created=self._data(self._call(begin))
             upload_id=str(created["upload_id"])
             offset=int(created.get("next_offset",0))
         state={"upload_id":upload_id,"source":str(src.resolve()),"path":remote_path,
-               "total_bytes":total,"sha256":sha}
+               "total_bytes":total,"sha256":sha,"overwrite":overwrite,"backup":backup_info}
         self._save_resume_state(state_path,state)
         with src.open("rb") as stream:
             while offset<total:
@@ -527,7 +607,6 @@ class _SiteFilesV2:
                             continue
                         if remote_offset<0 or remote_offset>total:
                             raise SbxError("Server returned an invalid upload offset.")
-                        # The server session is authoritative; resume at its exact byte boundary.
                         offset=remote_offset
                         sent=True
                         break
@@ -539,6 +618,8 @@ class _SiteFilesV2:
         if int(result.get("bytes",-1))!=total or result.get("sha256")!=sha:
             raise SbxError("Committed file size or SHA-256 does not match the source; resume state retained.")
         state_path.unlink(missing_ok=True)
+        if backup_info is not None:
+            result["backup"] = backup_info
         return result
 
     def backup_list(self, limit=100, cursor=0):
@@ -648,6 +729,139 @@ class _SiteFilesV2:
         except Exception as exc:
             raise SbxError(f"Database export interrupted; resume ID {export_id} retained: {exc}") from exc
 
+
+
+def _local_backup_root() -> pathlib.Path:
+    configured = str(os.environ.get("CLOUD_AGENT_BACKUP_DIR") or "").strip()
+    root = pathlib.Path(configured).expanduser() if configured else BASE.parent / "backups"
+    result = root / "local_files"
+    result.mkdir(parents=True, exist_ok=True)
+    return result
+
+
+def _local_sha256(path: pathlib.Path) -> str:
+    import hashlib
+    digest = hashlib.sha256()
+    with pathlib.Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _backup_local_file(path: pathlib.Path) -> dict:
+    import shutil
+    from datetime import datetime, timezone
+    target = pathlib.Path(path).expanduser().resolve()
+    if not target.is_file():
+        raise SbxError(f"Cannot back up a non-file path: {target}")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "-" + os.urandom(3).hex()
+    anchor = target.anchor.replace(":", "").replace("\\", "_").replace("/", "_") or "relative"
+    parts = [anchor, *target.parts[1:]] if target.is_absolute() else list(target.parts)
+    backup_path = _local_backup_root() / stamp / pathlib.Path(*parts)
+    backup_path.parent.mkdir(parents=True, exist_ok=True)
+    backup_path = backup_path.with_name(backup_path.name + ".bak")
+    original_size = target.stat().st_size
+    original_hash = _local_sha256(target)
+    shutil.copy2(target, backup_path)
+    if backup_path.stat().st_size != original_size or _local_sha256(backup_path) != original_hash:
+        backup_path.unlink(missing_ok=True)
+        raise SbxError(f"Local backup verification failed; original was not replaced: {target}")
+    metadata = {
+        "schema": "cloud-agent-local-file-backup/v1",
+        "original_path": str(target), "backup_path": str(backup_path),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "size_bytes": original_size, "sha256": original_hash,
+    }
+    _SiteFilesV2._save_resume_state(pathlib.Path(str(backup_path) + ".json"), metadata)
+    return metadata
+
+
+def write_local_file(path, content, encoding="utf-8") -> dict:
+    """Atomically write a local file, backing up and verifying any existing file first."""
+    import shutil
+    target = pathlib.Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() and not target.is_file():
+        raise SbxError(f"Cannot replace a directory or non-file path: {target}")
+    backup = _backup_local_file(target) if target.is_file() else None
+    if isinstance(content, str):
+        try:
+            raw = content.encode(encoding)
+        except (LookupError, UnicodeError) as exc:
+            raise SbxError(f"Cannot encode local file content using {encoding}: {exc}") from exc
+    elif isinstance(content, (bytes, bytearray, memoryview)):
+        raw = bytes(content)
+    else:
+        raise SbxError("write_local_file content must be str or bytes-like.")
+    import hashlib
+    digest = hashlib.sha256(raw).hexdigest()
+    temporary = target.with_name(f".{target.name}.cloudagent-{os.urandom(6).hex()}.tmp")
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if temporary.stat().st_size != len(raw) or _local_sha256(temporary) != digest:
+            raise SbxError(f"Temporary file verification failed before replacement: {target}")
+        os.replace(temporary, target)
+        if target.stat().st_size != len(raw) or _local_sha256(target) != digest:
+            if backup:
+                shutil.copy2(backup["backup_path"], target)
+            raise SbxError(f"Written file failed size/SHA-256 verification: {target}")
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return {"path": str(target.resolve()), "bytes": len(raw), "sha256": digest, "backup": backup}
+
+
+def list_local_file_backups(limit=100) -> list[dict]:
+    root = _local_backup_root()
+    results = []
+    metadata_paths = list(root.rglob("*.bak.json"))
+    metadata_paths.sort(key=lambda item: item.stat().st_mtime if item.exists() else 0, reverse=True)
+    for metadata_path in metadata_paths:
+        try:
+            item = json.loads(metadata_path.read_text(encoding="utf-8"))
+            backup = pathlib.Path(str(item.get("backup_path") or ""))
+            item["verified"] = (
+                backup.is_file()
+                and backup.stat().st_size == int(item.get("size_bytes", -1))
+                and _local_sha256(backup) == str(item.get("sha256") or "")
+            )
+            results.append(item)
+        except (OSError, ValueError, TypeError):
+            continue
+        if len(results) >= max(1, int(limit)):
+            break
+    return results
+
+
+def restore_local_file_backup(backup_path) -> dict:
+    import shutil
+    backup = pathlib.Path(backup_path).expanduser().resolve()
+    metadata_path = pathlib.Path(str(backup) + ".json")
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SbxError(f"Backup metadata is unavailable: {metadata_path}") from exc
+    if not backup.is_file() or backup.stat().st_size != int(metadata.get("size_bytes", -1)):
+        raise SbxError("Local backup is missing or has a different size.")
+    if _local_sha256(backup) != str(metadata.get("sha256") or ""):
+        raise SbxError("Local backup SHA-256 verification failed.")
+    target = pathlib.Path(str(metadata.get("original_path") or "")).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    undo = _backup_local_file(target) if target.is_file() else None
+    temporary = target.with_name(f".{target.name}.restore-{os.urandom(6).hex()}.tmp")
+    try:
+        shutil.copy2(backup, temporary)
+        if temporary.stat().st_size != backup.stat().st_size or _local_sha256(temporary) != str(metadata["sha256"]):
+            raise SbxError("Restored temporary file failed SHA-256 verification.")
+        os.replace(temporary, target)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return {"path": str(target.resolve()), "restored_from": str(backup),
+            "sha256": str(metadata["sha256"]), "undo_backup": undo}
 
 
 

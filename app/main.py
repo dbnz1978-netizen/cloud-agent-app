@@ -36,6 +36,7 @@ from app.ui.theme import stylesheet
 from app.ui.streams import StreamsPage
 from app.ui.progress import ProgressIndicator
 from app.updater.client import UpdateClient, UpdateError
+from app.updater.integrity import verify_installed_integrity
 from app.updater.instructions import get_instruction_cache_status, sync_instruction_cache
 from app.updater.models import UpdateCheckResult, UpdateManifest
 from app.updater.version import get_current_version
@@ -2801,6 +2802,15 @@ def main() -> int:
         return 0
 
     configure_logging(clear_existing=True)
+    integrity_report = verify_installed_integrity(APP_ROOT)
+    if integrity_report.get("status") == "ok":
+        logging.info("Installed code integrity OK: version=%s, files=%s",
+                     integrity_report.get("version"), integrity_report.get("checked_files"))
+    elif integrity_report.get("status") == "mismatch":
+        logging.error("Installed code integrity mismatch: version=%s, problems=%s",
+                      integrity_report.get("version"), integrity_report.get("problems"))
+    else:
+        logging.info("Installed code integrity manifest is not available yet (legacy installation).")
     try:
         import faulthandler
         crash_stream = (APP_ROOT / "cloud_agent_crash.log").open("a", encoding="utf-8")
@@ -2876,6 +2886,18 @@ def main() -> int:
         window = MainWindow(config, process_supervisor, speech)
         app.aboutToQuit.connect(window.shutdown_agent)
         window.show()
+        if integrity_report.get("status") == "mismatch":
+            problems = integrity_report.get("problems") or []
+            details = "\n".join(f"• {item}" for item in problems[:10])
+            if len(problems) > 10:
+                details += f"\n… и ещё {len(problems) - 10}"
+            message = (
+                "Проверка обнаружила изменённые или отсутствующие компоненты Cloud Agent. "
+                "Приложение продолжит работу, но рекомендуется установить обновление или восстановить файлы.\n\n"
+                + details
+            )
+            QTimer.singleShot(700, lambda parent=window, message_text=message:
+                QMessageBox.warning(parent, "Проверка целостности Cloud Agent", message_text))
         return app.exec()
     finally:
         if window is not None:
