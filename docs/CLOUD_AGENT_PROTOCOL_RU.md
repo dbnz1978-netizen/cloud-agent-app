@@ -44,7 +44,7 @@ Cloud Agent 1.6.4+ принимает `schema: "chat-cloud-job/v3"` с `operatio
 
 Поддерживаются `system.capabilities`, файловые операции `filesystem.list/find/stat/hash/read_text/copy_to_output/write_text` и ZIP-операции `archive.inspect/extract/create`. Используй абсолютные пути или относительные пути внутри `CLOUD_AGENT_INPUT_DIR`; результаты записывай в `CLOUD_AGENT_OUTPUT_DIR`. Запись не перезаписывает существующие файлы. Секреты в параметры не помещай. JSON-диспетчер вызывает только заранее написанные обработчики; выполнение кода из параметров невозможно. Для нестандартных задач сохраняется v1/v2 с `operation: "python"`. Файловые JSON-операции требуют `full_access`; при AppContainer Cloud Agent отклоняет их, не меняя настройки изоляции.
 
-## Формат задания v2
+## Формат legacy-задания v2
 
 ```json
 {
@@ -93,7 +93,8 @@ Cloud Agent 1.6.4+ принимает `schema: "chat-cloud-job/v3"` с `operatio
 
 ## Ограничения
 
-- `operation` в этой версии должен быть `python`.
+- Для JSON-диспетчера: `schema: chat-cloud-job/v3`, `operation: task`.
+- Для legacy v1/v2: `operation: python` и `python_code`.
 - Максимальный JSON задания: 900 КБ.
 - Входной/выходной файл: не более 50 МиБ.
 - Общий объём входов/выходов на одно задание: не более 100 МиБ.
