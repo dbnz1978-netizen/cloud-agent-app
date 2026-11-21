@@ -1,14 +1,17 @@
-"""Declarative, allow-listed task dispatcher for Cloud Agent JSON jobs.
+"""Declarative allow-listed task dispatcher for Cloud Agent.
 
-JSON selects a registered operation and supplies validated data. It never supplies
+JSON selects registered operations and supplies validated data. It never supplies
 Python source, import names, shell commands, or callable expressions.
 """
 from __future__ import annotations
 
+import fnmatch
+import hashlib
 import os
 import re
 import shutil
 import stat
+import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -19,17 +22,25 @@ MAX_ARCHIVE_FILES = 250
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_BYTES = 100 * 1024 * 1024
 MAX_LIST_ENTRIES = 1000
+MAX_TASKS = 32
 CHUNK_SIZE = 1024 * 1024
 
 _TASKS = {
-    "system.capabilities": "Return the task names and runtime limits.",
-    "filesystem.list": "List one directory without following links or junctions.",
+    "system.capabilities": "Return supported operations and runtime limits.",
+    "filesystem.list": "List a directory, optionally recursively, without following links.",
+    "filesystem.find": "Find files and folders by a filename pattern.",
     "filesystem.stat": "Read metadata for one file or directory.",
-    "filesystem.read_text": "Read a bounded UTF-8 or explicitly encoded text file.",
-    "filesystem.copy_to_output": "Copy one file into the task output folder; the source is not changed.",
-    "filesystem.write_text": "Create a text file inside the task output folder.",
+    "filesystem.hash": "Calculate SHA-256 for one regular file.",
+    "filesystem.read_text": "Read a bounded text file.",
+    "filesystem.copy_to_output": "Copy one file into the task output folder; source remains unchanged.",
+    "filesystem.write_text": "Create a new text file inside the task output folder.",
     "archive.inspect": "List ZIP contents and optionally verify CRC data.",
     "archive.extract": "Safely extract a bounded ZIP into the task output folder.",
+    "archive.create": "Create a ZIP from a directory and save it into the task output folder.",
+}
+_SECRET_KEYS = {
+    "api_key", "apikey", "secret", "password", "token", "authorization",
+    "cookie", "set_cookie", "access_token", "refresh_token", "client_secret",
 }
 
 
@@ -38,6 +49,16 @@ def _is_link(path: Path) -> bool:
         return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
     except OSError:
         return True
+
+
+def _reject_link_chain(path: Path) -> None:
+    current = path
+    while True:
+        if _is_link(current):
+            raise ValueError(f"Symlinks and junctions are not supported: {current}")
+        if current.parent == current:
+            break
+        current = current.parent
 
 
 def _require_object(value: object, label: str) -> dict:
@@ -63,6 +84,18 @@ def _text(value: object, label: str, limit: int = 4096) -> str:
     return value.strip()
 
 
+def _reject_secrets(value: object, location: str = "task") -> None:
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            normalized = str(key).strip().lower().replace("-", "_")
+            if normalized in _SECRET_KEYS:
+                raise ValueError(f"Secret-bearing field is not allowed in JSON tasks: {location}.{key}")
+            _reject_secrets(nested, f"{location}.{key}")
+    elif isinstance(value, list):
+        for index, nested in enumerate(value):
+            _reject_secrets(nested, f"{location}[{index}]")
+
+
 def _resolve_source(raw: object, input_root: Path) -> Path:
     value = _text(raw, "path")
     candidate = Path(value).expanduser()
@@ -71,13 +104,11 @@ def _resolve_source(raw: object, input_root: Path) -> Path:
         if not parts or any(part in {"", ".", ".."} for part in parts):
             raise ValueError("Relative source paths cannot contain '.', '..' or empty components.")
         candidate = input_root.joinpath(*parts)
+    _reject_link_chain(candidate)
     try:
         resolved = candidate.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"Source path is unavailable: {value}") from exc
-    # Do not silently read through a final symlink or Windows junction.
-    if _is_link(candidate):
-        raise ValueError("Source symlinks and junctions are not supported.")
     if not resolved.exists():
         raise ValueError(f"Source path does not exist: {value}")
     return resolved
@@ -119,89 +150,153 @@ def _inside_output(output_root: Path, relative: Path) -> Path:
     return destination
 
 
+def _bounded_limit(value: object, label: str, minimum: int, maximum: int, default: int) -> int:
+    if value is None:
+        return default
+    if type(value) is not int:
+        raise ValueError(f"{label} must be an integer.")
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{label} must be between {minimum} and {maximum}.")
+    return value
+
+
 def _list_directory(params: dict, input_root: Path) -> dict:
     _require_keys(params, {"path", "recursive", "max_entries"}, {"path"}, "parameters")
     source = _resolve_source(params["path"], input_root)
-    if not source.is_dir() or _is_link(source):
+    if not source.is_dir():
         raise ValueError("filesystem.list path must be a directory.")
     recursive = params.get("recursive", False)
     if type(recursive) is not bool:
         raise ValueError("recursive must be a boolean.")
-    try:
-        limit = int(params.get("max_entries", MAX_LIST_ENTRIES))
-    except (TypeError, ValueError):
-        raise ValueError("max_entries must be an integer.") from None
-    if not 1 <= limit <= MAX_LIST_ENTRIES:
-        raise ValueError(f"max_entries must be between 1 and {MAX_LIST_ENTRIES}.")
+    limit = _bounded_limit(params.get("max_entries"), "max_entries", 1, MAX_LIST_ENTRIES, MAX_LIST_ENTRIES)
     entries: list[dict] = []
-    skipped_links = 0
+    links_skipped = 0
+    truncated = False
 
-    def add_item(item: Path, relative: str) -> None:
-        nonlocal skipped_links
+    def add_item(item: Path, relative: str) -> bool:
+        nonlocal links_skipped, truncated
         if _is_link(item):
-            skipped_links += 1
-            return
+            links_skipped += 1
+            return False
         try:
             info = item.stat(follow_symlinks=False)
         except OSError:
-            return
+            return False
+        if len(entries) >= limit:
+            truncated = True
+            return True
         entries.append({
             "path": relative.replace("\\", "/"),
             "type": "directory" if stat.S_ISDIR(info.st_mode) else "file" if stat.S_ISREG(info.st_mode) else "other",
             "size_bytes": int(info.st_size) if stat.S_ISREG(info.st_mode) else None,
         })
+        return False
 
     if recursive:
-        for current, dirs, files in os.walk(source, followlinks=False):
+        for current, dirs, filenames in os.walk(source, followlinks=False):
             base = Path(current)
             safe_dirs = []
             for name in sorted(dirs, key=str.casefold):
                 item = base / name
                 if _is_link(item):
-                    skipped_links += 1
+                    links_skipped += 1
                 else:
                     safe_dirs.append(name)
-                    add_item(item, item.relative_to(source).as_posix())
+                    if add_item(item, item.relative_to(source).as_posix()):
+                        break
             dirs[:] = safe_dirs
-            for name in sorted(files, key=str.casefold):
-                add_item(base / name, (base / name).relative_to(source).as_posix())
-                if len(entries) >= limit:
+            if truncated:
+                break
+            for name in sorted(filenames, key=str.casefold):
+                if add_item(base / name, (base / name).relative_to(source).as_posix()):
                     break
-            if len(entries) >= limit:
+            if truncated:
                 break
     else:
-        for item in sorted(source.iterdir(), key=lambda p: p.name.casefold()):
-            add_item(item, item.name)
-            if len(entries) >= limit:
+        for item in sorted(source.iterdir(), key=lambda path: path.name.casefold()):
+            if add_item(item, item.name):
                 break
     return {"path": str(source), "entries": entries, "count": len(entries),
-            "truncated": len(entries) >= limit, "links_skipped": skipped_links}
+            "truncated": truncated, "links_skipped": links_skipped}
+
+
+def _find(params: dict, input_root: Path) -> dict:
+    _require_keys(params, {"path", "pattern", "recursive", "max_entries"}, {"path", "pattern"}, "parameters")
+    source = _resolve_source(params["path"], input_root)
+    if not source.is_dir():
+        raise ValueError("filesystem.find path must be a directory.")
+    pattern = _text(params["pattern"], "pattern", 200)
+    recursive = params.get("recursive", True)
+    if type(recursive) is not bool:
+        raise ValueError("recursive must be a boolean.")
+    limit = _bounded_limit(params.get("max_entries"), "max_entries", 1, MAX_LIST_ENTRIES, MAX_LIST_ENTRIES)
+    entries: list[dict] = []
+    truncated = False
+    if recursive:
+        for current, dirs, filenames in os.walk(source, followlinks=False):
+            base = Path(current)
+            dirs[:] = [name for name in dirs if not _is_link(base / name)]
+            for name in sorted([*dirs, *filenames], key=str.casefold):
+                item = base / name
+                if _is_link(item) or not fnmatch.fnmatch(name.casefold(), pattern.casefold()):
+                    continue
+                if len(entries) >= limit:
+                    truncated = True
+                    break
+                try:
+                    info = item.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                entries.append({
+                    "path": item.relative_to(source).as_posix(),
+                    "type": "directory" if stat.S_ISDIR(info.st_mode) else "file",
+                    "size_bytes": int(info.st_size) if stat.S_ISREG(info.st_mode) else None,
+                })
+            if truncated:
+                break
+    else:
+        for item in sorted(source.iterdir(), key=lambda path: path.name.casefold()):
+            if _is_link(item) or not fnmatch.fnmatch(item.name.casefold(), pattern.casefold()):
+                continue
+            if len(entries) >= limit:
+                truncated = True
+                break
+            info = item.stat(follow_symlinks=False)
+            entries.append({
+                "path": item.name, "type": "directory" if stat.S_ISDIR(info.st_mode) else "file",
+                "size_bytes": int(info.st_size) if stat.S_ISREG(info.st_mode) else None,
+            })
+    return {"path": str(source), "pattern": pattern, "entries": entries,
+            "count": len(entries), "truncated": truncated}
 
 
 def _stat(params: dict, input_root: Path) -> dict:
     _require_keys(params, {"path"}, {"path"}, "parameters")
     source = _resolve_source(params["path"], input_root)
-    if _is_link(source):
-        raise ValueError("Symlinks and junctions are not supported.")
     info = source.stat()
-    return {
-        "path": str(source),
-        "type": "directory" if source.is_dir() else "file" if source.is_file() else "other",
-        "size_bytes": int(info.st_size),
-        "modified_time_ns": int(info.st_mtime_ns),
-    }
+    return {"path": str(source),
+            "type": "directory" if source.is_dir() else "file" if source.is_file() else "other",
+            "size_bytes": int(info.st_size), "modified_time_ns": int(info.st_mtime_ns)}
+
+
+def _hash(params: dict, input_root: Path) -> dict:
+    _require_keys(params, {"path"}, {"path"}, "parameters")
+    source = _resolve_source(params["path"], input_root)
+    size = _require_file(source)
+    if size > MAX_FILE_BYTES:
+        raise ValueError("File exceeds the 50 MiB task file limit.")
+    digest = hashlib.sha256()
+    with source.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(CHUNK_SIZE), b""):
+            digest.update(chunk)
+    return {"path": str(source), "size_bytes": size, "sha256": digest.hexdigest()}
 
 
 def _read_text(params: dict, input_root: Path) -> dict:
     _require_keys(params, {"path", "encoding", "max_bytes"}, {"path"}, "parameters")
     source = _resolve_source(params["path"], input_root)
     size = _require_file(source)
-    try:
-        limit = int(params.get("max_bytes", DEFAULT_TEXT_BYTES))
-    except (TypeError, ValueError):
-        raise ValueError("max_bytes must be an integer.") from None
-    if not 1 <= limit <= MAX_TEXT_BYTES:
-        raise ValueError(f"max_bytes must be between 1 and {MAX_TEXT_BYTES}.")
+    limit = _bounded_limit(params.get("max_bytes"), "max_bytes", 1, MAX_TEXT_BYTES, DEFAULT_TEXT_BYTES)
     if size > limit:
         raise ValueError(f"File is {size} bytes; configured read limit is {limit}.")
     encoding = _text(params.get("encoding", "utf-8"), "encoding", 80)
@@ -232,7 +327,11 @@ def _write_text(params: dict, output_root: Path) -> dict:
     _require_keys(params, {"output_path", "text", "encoding"}, {"output_path", "text"}, "parameters")
     if not isinstance(params["text"], str):
         raise ValueError("text must be a string.")
-    data = params["text"].encode(_text(params.get("encoding", "utf-8"), "encoding", 80))
+    encoding = _text(params.get("encoding", "utf-8"), "encoding", 80)
+    try:
+        data = params["text"].encode(encoding)
+    except (LookupError, UnicodeError) as exc:
+        raise ValueError(f"Cannot encode text: {exc}") from exc
     if len(data) > MAX_TEXT_BYTES:
         raise ValueError(f"Text output exceeds {MAX_TEXT_BYTES} bytes.")
     relative = _safe_relative(params["output_path"])
@@ -250,11 +349,16 @@ def _archive_entries(archive: zipfile.ZipFile) -> tuple[list[zipfile.ZipInfo], i
     if len(infos) > MAX_ARCHIVE_FILES:
         raise ValueError(f"ZIP contains more than {MAX_ARCHIVE_FILES} entries.")
     total = 0
-    safe_infos = []
+    safe_infos: list[zipfile.ZipInfo] = []
+    seen: set[str] = set()
     for info in infos:
         if info.is_dir():
             continue
         relative = _safe_relative(info.filename, "ZIP member")
+        folded = relative.as_posix().casefold()
+        if folded in seen:
+            raise ValueError(f"ZIP contains duplicate file paths: {info.filename}")
+        seen.add(folded)
         mode = (info.external_attr >> 16) & 0xFFFF
         if stat.S_ISLNK(mode):
             raise ValueError(f"ZIP contains a symbolic link: {info.filename}")
@@ -282,12 +386,10 @@ def _inspect_archive(params: dict, input_root: Path) -> dict:
             bad_member = archive.testzip() if verify else None
             if bad_member:
                 raise ValueError(f"ZIP CRC check failed for: {bad_member}")
-            return {
-                "path": str(source), "archive_size_bytes": size, "file_count": len(infos),
-                "expanded_size_bytes": total, "crc_verified": verify,
-                "entries": [{"path": info.filename, "size_bytes": int(info.file_size),
-                             "compressed_size_bytes": int(info.compress_size)} for info in infos],
-            }
+            return {"path": str(source), "archive_size_bytes": size, "file_count": len(infos),
+                    "expanded_size_bytes": total, "crc_verified": verify,
+                    "entries": [{"path": info.filename, "size_bytes": int(info.file_size),
+                                 "compressed_size_bytes": int(info.compress_size)} for info in infos]}
     except zipfile.BadZipFile as exc:
         raise ValueError(f"Invalid ZIP archive: {exc}") from exc
 
@@ -310,9 +412,11 @@ def _extract_archive(params: dict, input_root: Path, output_root: Path) -> dict:
                 bad_member = archive.testzip()
                 if bad_member:
                     raise ValueError(f"ZIP CRC check failed for: {bad_member}")
-            if root.exists() and any(root.iterdir()):
-                raise ValueError("Extraction destination is not empty; refusing to overwrite files.")
-            root.mkdir(parents=True, exist_ok=True)
+            if root.exists():
+                if not root.is_dir() or any(root.iterdir()):
+                    raise ValueError("Extraction destination is not empty; refusing to overwrite files.")
+            else:
+                root.mkdir(parents=True, exist_ok=False)
             extracted = []
             for info in infos:
                 relative = _safe_relative(info.filename, "ZIP member")
@@ -340,31 +444,103 @@ def _extract_archive(params: dict, input_root: Path, output_root: Path) -> dict:
         raise ValueError(f"Invalid ZIP archive: {exc}") from exc
 
 
-def dispatch(spec: object, *, input_root: Path, output_root: Path) -> dict[str, Any]:
-    """Validate a task specification and execute one registered built-in handler."""
-    spec = _require_object(spec, "task")
-    _require_keys(spec, {"name", "parameters"}, {"name"}, "task")
-    name = _text(spec["name"], "task.name", 100)
-    params = _require_object(spec.get("parameters", {}), "task.parameters")
-    input_root = Path(input_root).resolve()
-    output_root = Path(output_root).resolve()
+def _create_archive(params: dict, input_root: Path, output_root: Path) -> dict:
+    _require_keys(params, {"path", "output_path"}, {"path", "output_path"}, "parameters")
+    source = _resolve_source(params["path"], input_root)
+    if not source.is_dir():
+        raise ValueError("archive.create path must be a directory.")
+    relative = _safe_relative(params["output_path"])
+    destination = _inside_output(output_root, relative)
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("Refusing to overwrite an existing ZIP file.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source_resolved = source.resolve()
+    candidates: list[tuple[Path, str]] = []
+    total = 0
+    for current, dirs, filenames in os.walk(source_resolved, followlinks=False):
+        base = Path(current)
+        dirs[:] = [name for name in dirs if not _is_link(base / name)]
+        for name in sorted(filenames, key=str.casefold):
+            item = base / name
+            if _is_link(item) or item.resolve(strict=True) == destination:
+                continue
+            size = _require_file(item)
+            if size > MAX_FILE_BYTES:
+                raise ValueError(f"Source file exceeds 50 MiB: {item.name}")
+            total += size
+            if total > MAX_TOTAL_BYTES:
+                raise ValueError("Archive source exceeds 100 MiB total.")
+            candidates.append((item, item.relative_to(source_resolved).as_posix()))
+            if len(candidates) > MAX_ARCHIVE_FILES:
+                raise ValueError(f"Directory contains more than {MAX_ARCHIVE_FILES} files.")
+    temporary = destination.with_name(destination.name + f".{uuid.uuid4().hex}.tmp")
+    try:
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for item, archive_name in candidates:
+                archive.write(item, archive_name)
+        archive_size = temporary.stat().st_size
+        if archive_size > MAX_FILE_BYTES:
+            raise ValueError("Created ZIP exceeds the 50 MiB output file limit.")
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    digest = hashlib.sha256()
+    with destination.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(CHUNK_SIZE), b""):
+            digest.update(chunk)
+    return {"source": str(source), "output": relative.as_posix(), "file_count": len(candidates),
+            "expanded_size_bytes": total, "archive_size_bytes": archive_size,
+            "sha256": digest.hexdigest()}
+
+
+def _dispatch_one(task: object, input_root: Path, output_root: Path) -> dict[str, Any]:
+    task = _require_object(task, "task")
+    _require_keys(task, {"id", "name", "parameters"}, {"name"}, "task")
+    name = _text(task["name"], "task.name", 100)
+    params = _require_object(task.get("parameters", {}), "task.parameters")
     if name not in _TASKS:
         raise ValueError(f"Unknown task '{name}'. Supported tasks: {', '.join(sorted(_TASKS))}")
-
     handlers = {
         "system.capabilities": lambda: {
             "tasks": [{"name": key, "description": value} for key, value in sorted(_TASKS.items())],
-            "limits": {"text_read_bytes": MAX_TEXT_BYTES, "archive_files": MAX_ARCHIVE_FILES,
-                       "file_bytes": MAX_FILE_BYTES, "total_output_bytes": MAX_TOTAL_BYTES,
-                       "list_entries": MAX_LIST_ENTRIES},
+            "limits": {"tasks_per_job": MAX_TASKS, "text_read_bytes": MAX_TEXT_BYTES,
+                       "archive_files": MAX_ARCHIVE_FILES, "file_bytes": MAX_FILE_BYTES,
+                       "total_output_bytes": MAX_TOTAL_BYTES, "list_entries": MAX_LIST_ENTRIES},
         },
         "filesystem.list": lambda: _list_directory(params, input_root),
+        "filesystem.find": lambda: _find(params, input_root),
         "filesystem.stat": lambda: _stat(params, input_root),
+        "filesystem.hash": lambda: _hash(params, input_root),
         "filesystem.read_text": lambda: _read_text(params, input_root),
         "filesystem.copy_to_output": lambda: _copy_to_output(params, input_root, output_root),
         "filesystem.write_text": lambda: _write_text(params, output_root),
         "archive.inspect": lambda: _inspect_archive(params, input_root),
         "archive.extract": lambda: _extract_archive(params, input_root, output_root),
+        "archive.create": lambda: _create_archive(params, input_root, output_root),
     }
     result = handlers[name]()
-    return {"status": "completed", "task": name, "result": result}
+    return {"status": "completed", "id": task.get("id"), "task": name, "result": result}
+
+
+def dispatch_many(spec: object, *, input_root: Path, output_root: Path) -> dict[str, Any]:
+    """Validate and execute one task or a small ordered list; stop at first failure."""
+    spec = _require_object(spec, "task specification")
+    _require_keys(spec, {"task", "tasks"}, set(), "task specification")
+    if ("task" in spec) == ("tasks" in spec):
+        raise ValueError("Specify exactly one of 'task' or 'tasks'.")
+    tasks = [spec["task"]] if "task" in spec else spec["tasks"]
+    if not isinstance(tasks, list) or not tasks or len(tasks) > MAX_TASKS:
+        raise ValueError(f"tasks must contain between 1 and {MAX_TASKS} operations.")
+    _reject_secrets(tasks)
+    input_root = Path(input_root).resolve()
+    output_root = Path(output_root).resolve()
+    results: list[dict[str, Any]] = []
+    for index, task in enumerate(tasks):
+        try:
+            results.append(_dispatch_one(task, input_root, output_root))
+        except Exception as exc:
+            return {"status": "failed", "completed_tasks": len(results),
+                    "failed_index": index,
+                    "failed_task": task.get("name") if isinstance(task, dict) else None,
+                    "error": f"{type(exc).__name__}: {exc}", "results": results}
+    return {"status": "completed", "completed_tasks": len(results), "results": results}
