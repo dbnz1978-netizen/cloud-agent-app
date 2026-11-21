@@ -67,6 +67,18 @@ def test_site_context_uses_dynamic_path_scope_and_excludes_database_config():
     assert "templates/auth-original-page.php" not in context
 
 
+def test_cloud_agent_prompt_prefers_json_task_v3_and_keeps_python_fallback():
+    protocol = read("bootstrap/package/CHATGPT_INSTRUCTIONS/CLOUD_AGENT_PROTOCOL_RU.md")
+    prompt = read("bootstrap/package/CHATGPT_INSTRUCTIONS/CHATGPT_CLOUD_AGENT_PROMPT_RU.md")
+    assert 'schema: "chat-cloud-job/v3"' in protocol
+    assert 'operation: "task"' in protocol
+    assert 'operation: "python"' in protocol
+    assert "JSON прежде Python" in prompt
+    assert "не выполняет Python-код, переданный внутри JSON" in read(
+        "bootstrap/package/CHATGPT_INSTRUCTIONS/SANDBOX_CAPABILITIES_RU.md"
+    )
+
+
 def test_sandbox_capabilities_does_not_claim_universal_execution():
     capabilities = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SANDBOX_CAPABILITIES_RU.md")
     assert "умеет абсолютно всё" in capabilities
