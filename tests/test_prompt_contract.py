@@ -51,6 +51,10 @@ def test_prompt_supports_adaptive_retries_and_authorized_alternative_methods():
     assert "HTTP 401/403" in prompt
     assert "официальный и документированный способ" in prompt
     assert "явный policy/safety refusal" in prompt.lower()
+    assert "Перекрёстная проверка инструментов при блокировке" in prompt
+    assert "Python недоступен" in prompt
+    assert "JSON-диспетчер или коннектор не поддерживает" in prompt
+    assert "менять инструмент только для получения результата" in prompt
     assert "Path.resolve()" in prompt
     assert "open_basedir" in prompt
     assert "повторно прочитай каждый ожидаемый файл" in prompt
