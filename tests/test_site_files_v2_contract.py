@@ -274,3 +274,66 @@ def test_local_write_creates_verified_backup_and_restore_keeps_undo_copy(tmp_pat
     assert target.read_bytes() == b"before"
     assert restored["undo_backup"] is not None
     assert len(sbx.list_local_file_backups()) >= 2
+
+
+
+def test_site_files_v2_distinguishes_missing_file_from_other_errors():
+    from sandbox.sbx import SbxError, SbxFileNotFoundError, _SiteFilesV2
+
+    class FakeLegacy:
+        @staticmethod
+        def _path(path, allow_root=False):
+            return path
+
+        def _call(self, payload):
+            if payload["path"] == "public/missing.jpg":
+                return {
+                    "status": 404,
+                    "ok": False,
+                    "json": {
+                        "ok": False,
+                        "error_code": "file_not_found",
+                        "operation": payload["op"],
+                        "path": payload["path"],
+                        "message": "Файл не найден.",
+                    },
+                }
+            if payload["path"] == "public/forbidden.jpg":
+                return {
+                    "status": 403,
+                    "ok": False,
+                    "json": {
+                        "ok": False,
+                        "error_code": "site_files_operation_rejected",
+                        "message": "Доступ запрещён.",
+                    },
+                }
+            return {
+                "status": 200,
+                "ok": True,
+                "json": {
+                    "ok": True,
+                    "fs": {
+                        "path": payload["path"],
+                        "type": "file",
+                        "size": 12,
+                        "sha256": "a" * 64,
+                    },
+                },
+            }
+
+    api = _SiteFilesV2(FakeLegacy())
+    assert api.exists("public/present.jpg") is True
+    assert api.stat("public/present.jpg")["size"] == 12
+    assert api.hash("public/present.jpg")["sha256"] == "a" * 64
+
+    assert api.exists("public/missing.jpg") is False
+    with pytest.raises(SbxFileNotFoundError) as error:
+        api.hash("public/missing.jpg")
+    assert error.value.error_code == "file_not_found"
+    assert error.value.path == "public/missing.jpg"
+
+    with pytest.raises(SbxFileNotFoundError):
+        api.stat("public/missing.jpg")
+    with pytest.raises(SbxError, match="Доступ запрещён"):
+        api.exists("public/forbidden.jpg")

@@ -108,3 +108,13 @@ def test_standalone_runtime_is_separate_from_chatgpt_policy_decisions():
     site = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SITE_PROJECT_CONTEXT_RU.md")
     assert "не являются runtime-проверкой автономного приложения" in security
     assert "локальная работа не должна зависеть от решения OpenAI" in site
+
+
+
+def test_site_file_delete_verification_treats_file_not_found_as_expected_postcondition():
+    protocol = read("bootstrap/package/CHATGPT_INSTRUCTIONS/CLOUD_AGENT_PROTOCOL_RU.md")
+    assert "Удаление файлов и подтверждение результата" in protocol
+    assert "error_code=file_not_found" in protocol
+    assert "sbx.SbxFileNotFoundError" in protocol
+    assert "ожидаемое отсутствие" in protocol
+    assert "list_all(parent_dir)" in protocol

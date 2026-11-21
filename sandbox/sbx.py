@@ -45,6 +45,16 @@ class SbxError(Exception):
     pass
 
 
+class SbxFileNotFoundError(SbxError):
+    """A requested site file/path is absent; this is distinct from access failures."""
+
+    error_code = "file_not_found"
+
+    def __init__(self, path: str, message: str = "Site file was not found.") -> None:
+        super().__init__(message)
+        self.path = path
+
+
 def _config():
     if _appcontainer_mode() or _broker_enabled():
         raise SbxError("В режиме AppContainer конфигурация и ключ доступны только доверенному IPC-брокеру.")
@@ -284,7 +294,10 @@ class _SiteFilesV2:
         if not isinstance(body, dict):
             raise SbxError(response.get("text") or "Site Files API returned an unreadable response.")
         if not response.get("ok", False) or not body.get("ok", False):
-            raise SbxError(str(body.get("message") or response.get("text") or "Site Files API request failed."))
+            message = str(body.get("message") or response.get("text") or "Site Files API request failed.")
+            if body.get("error_code") == "file_not_found":
+                raise SbxFileNotFoundError(str(body.get("path") or ""), message)
+            raise SbxError(message)
         fs = body.get("fs")
         if not isinstance(fs, dict):
             raise SbxError("Site Files API response does not contain fs data.")
@@ -367,8 +380,21 @@ class _SiteFilesV2:
             except Exception:
                 pass
 
+    def stat(self, path):
+        """Return path metadata or raise SbxFileNotFoundError when the path is absent."""
+        return self._data(self._call({"op": "stat", "path": self._legacy._path(path)}))
+
+    def exists(self, path):
+        """Return False only for a confirmed file_not_found response; propagate other errors."""
+        try:
+            self.stat(path)
+        except SbxFileNotFoundError:
+            return False
+        return True
+
     def hash(self, path):
-        return self._data(self._call({"op":"hash","path":self._legacy._path(path)}))
+        """Return size and SHA-256; missing paths raise SbxFileNotFoundError."""
+        return self._data(self._call({"op": "hash", "path": self._legacy._path(path)}))
 
     @staticmethod
     def _save_resume_state(path, value):

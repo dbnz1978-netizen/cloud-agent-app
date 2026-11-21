@@ -1,7 +1,7 @@
 {
   "schema": "cloud-agent-instructions/v1",
-  "instruction_version": "1.2.2",
-  "published_at": "2026-11-21T18:05:24.776Z",
+  "instruction_version": "1.2.3",
+  "published_at": "2026-11-21T20:54:50Z",
   "source_repository": "dbnz1978-netizen/cloud-agent-app",
   "source_branch": "main",
   "documents": [
@@ -12,8 +12,8 @@
     },
     {
       "path": "CLOUD_AGENT_PROTOCOL_RU.md",
-      "size_bytes": 23812,
-      "sha256": "fec2dd1309d6aaa290eef6d94554824a6e5c1b147004bb50852174d35e5d085f"
+      "size_bytes": 26220,
+      "sha256": "b9e29940721cc5042c475e43acb06ed11dc1b02cce33d8e29bf032a2d3605daa"
     },
     {
       "path": "LARGE_BACKUP_WORKFLOW_RU.md",
