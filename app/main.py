@@ -955,6 +955,7 @@ class MainWindow(QMainWindow):
         self._instructions_sync_busy = False
         self._instructions_sync_thread: InstructionsSyncThread | None = None
         self._instructions_publish_busy = False
+        self._instructions_publish_pending = False
         self._instructions_publish_thread: InstructionsPublishThread | None = None
         self._update_check_busy = False
         self._update_download_busy = False
@@ -1359,6 +1360,7 @@ class MainWindow(QMainWindow):
     def _on_streams_changed(self) -> None:
         self._request_agent_restart()
         self.status_label.setText("Настройки потоков сохранены. Перезапускаю обработчик очередей…")
+        self._publish_cached_instructions()
 
     def _build_instructions_page(self) -> None:
         page = QWidget()
@@ -1818,8 +1820,10 @@ class MainWindow(QMainWindow):
         self._refresh_global_operation()
 
     def _publish_cached_instructions(self) -> None:
-        if self._instructions_publish_busy:
+        if self._instructions_publish_busy or self._sync_busy or self._github_busy:
+            self._instructions_publish_pending = True
             return
+        self._instructions_publish_pending = False
         try:
             instruction_dir = select_best_instruction_bundle(
                 APP_ROOT / "instructions_cache",
@@ -1881,6 +1885,8 @@ class MainWindow(QMainWindow):
         self._instructions_publish_busy = False
         self._instructions_publish_thread = None
         self._refresh_global_operation()
+        if self._instructions_publish_pending:
+            self._publish_cached_instructions()
 
     def _refresh_connection_summary(self) -> None:
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
@@ -2083,6 +2089,8 @@ class MainWindow(QMainWindow):
             self.sync_button.setText("Синхронизировать комплект")
         if hasattr(self, "sync_page_button"):
             self.sync_page_button.setText("Проверить и синхронизировать")
+        if self._instructions_publish_pending:
+            self._publish_cached_instructions()
 
     def sync_repository_package(self) -> None:
         if self._sync_busy or self._github_busy:
@@ -2193,6 +2201,8 @@ class MainWindow(QMainWindow):
         if message:
             self.github_status_label.setText(message)
         self._refresh_global_operation()
+        if not busy and getattr(self, "_instructions_publish_pending", False):
+            self._publish_cached_instructions()
 
     def _refresh_global_operation(self) -> None:
         busy = (
@@ -2283,6 +2293,7 @@ class MainWindow(QMainWindow):
         self._set_github_busy(False)
         QMessageBox.information(self, "GitHub подключён", f"Репозиторий: {identity.get('full_name') or repository}\nВетка: {branch}\nПрава записи подтверждены.")
         self._request_agent_restart()
+        self._publish_cached_instructions()
 
     def _on_poll_interval_value_changed(self, value: int) -> None:
         value = normalize_poll_seconds(value)
