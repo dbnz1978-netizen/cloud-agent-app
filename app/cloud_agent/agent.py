@@ -545,8 +545,11 @@ class CloudAgent:
             else:
                 self._speak("receive", "Получено новое задание из облака. Начинаю обработку.")
             phase = "processing"
-            mode_label = "JSON-диспетчера" if json_task_mode else "Python"
-            self._status(f"Выполняется задание: {job_id} — запуск {mode_label} в локальной песочнице…")
+            if json_task_mode:
+                phase_text = "запуск JSON-диспетчера в локальной песочнице…"
+            else:
+                phase_text = "запуск Python в локальной песочнице…"
+            self._status(f"Выполняется задание: {job_id} — {phase_text}")
             wrapped_code = self._add_job_environment(code, job_id, input_dir, output_dir, active_stream)
             report, local_job_id = self.sandbox.run_code(
                 wrapped_code,
