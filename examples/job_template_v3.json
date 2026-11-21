@@ -1,0 +1,12 @@
+{
+  "schema": "chat-cloud-job/v3",
+  "job_id": "replace-with-unique-id",
+  "operation": "task",
+  "timeout_seconds": 1800,
+  "tasks": [
+    {"id":"discover","name":"filesystem.find",
+     "parameters":{"path":"C:/Users/Example/Desktop","pattern":"*.zip","recursive":false,"max_entries":100}},
+    {"id":"inspect","name":"archive.inspect",
+     "parameters":{"path":"C:/Users/Example/Desktop/proba.zip","verify":true}}
+  ]
+}
