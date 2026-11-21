@@ -186,7 +186,7 @@ def build_stream_chat_context(stream: dict, primary_repository: str, primary_bra
     if not branch:
         branch = (
             primary_branch if repository == primary_repository
-            else "(default branch; для чтения инструкций используй ветку по умолчанию)"
+            else "(default branch)"
         )
     lines = [
         "Актуальные инструкции ChatGPT и рабочая очередь Cloud Agent находятся в одном приватном GitHub-репозитории:",
