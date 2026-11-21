@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QPropertyAnimation, Qt
+from PySide6.QtCore import QAbstractAnimation, QPropertyAnimation, Qt
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect, QLabel, QProgressBar, QSizePolicy, QWidget,
@@ -26,7 +26,7 @@ class ActivityDot(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if self._blink.state() != QPropertyAnimation.State.Running:
+        if self._blink.state() != QAbstractAnimation.State.Running:
             self._blink.start()
 
     def hideEvent(self, event) -> None:
@@ -73,7 +73,7 @@ class FadingLabel(QLabel):
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setFont(self.font())
         painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
-        painter.drawText(rect, int(self.alignment() | Qt.TextFlag.TextSingleLine), text)
+        painter.drawText(rect, int(self.alignment()) | int(Qt.TextFlag.TextSingleLine), text)
         painter.end()
 
         fade_width = min(34, max(18, rect.width() // 5))
