@@ -95,7 +95,7 @@ def test_cloud_agent_has_standalone_mode_without_openai_runtime_dependency():
     security = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SECURITY_RULES_RU.md")
     start = read("bootstrap/package/CHATGPT_INSTRUCTIONS/START_HERE.md")
     assert "Режим A — самостоятельный Cloud Agent без OpenAI" in prompt
-    assert "не должно реализовывать её policy gate" in security
+    assert "не должно проверять одобрение задач OpenAI" in security
     assert "не нужен OpenAI, ChatGPT или доступ к OpenAI API" in start
     assert "это ограничение текущего управляющего канала" in prompt
 
@@ -103,5 +103,5 @@ def test_cloud_agent_has_standalone_mode_without_openai_runtime_dependency():
 def test_standalone_runtime_is_separate_from_chatgpt_policy_decisions():
     security = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SECURITY_RULES_RU.md")
     site = read("bootstrap/package/CHATGPT_INSTRUCTIONS/SITE_PROJECT_CONTEXT_RU.md")
-    assert "не является runtime-проверкой автономного приложения" in security
-    assert "не проверяет решения OpenAI" in site
+    assert "не являются runtime-проверкой автономного приложения" in security
+    assert "локальная работа не должна зависеть от решения OpenAI" in site
