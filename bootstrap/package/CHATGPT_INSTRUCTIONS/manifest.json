@@ -1,39 +1,39 @@
 {
   "schema": "cloud-agent-instructions/v1",
-  "instruction_version": "1.2.0",
-  "published_at": "2026-11-21T17:45:00.000Z",
+  "instruction_version": "1.2.1",
+  "published_at": "2026-11-21T15:44:00.000Z",
   "source_repository": "dbnz1978-netizen/cloud-agent-app",
   "source_branch": "main",
   "documents": [
     {
       "path": "CHATGPT_CLOUD_AGENT_PROMPT_RU.md",
-      "sha256": "c6e5620cc97a6b8b3eb808e9e2862afc348661b190a4b6a50c4809a207da9e11",
-      "size_bytes": 70338
+      "sha256": "5c488493407c770d8c51b13f91c02f45337707228e29bd480bd47c62167e817e",
+      "size_bytes": 75015
     },
     {
       "path": "CLOUD_AGENT_PROTOCOL_RU.md",
-      "sha256": "1a1589919bbeeb7b4c78c7551a9258019f1be0a434d5ba82f999255d4f2f04c9",
-      "size_bytes": 20010
+      "sha256": "ef2287a2311aecf3047a2ca2db307e15a7223f29d6b889253197d48d4035583f",
+      "size_bytes": 22837
     },
     {
       "path": "LARGE_BACKUP_WORKFLOW_RU.md",
-      "sha256": "30be66677f9e8a76d1b2879ea70c8a2165b4c3af75dc80767b45d0c6c333b6d7",
-      "size_bytes": 14649
+      "sha256": "00d6c24f986119b8184d3284f37f5e9a34a0ec8246b33e0d0272df7446c4efe0",
+      "size_bytes": 15223
     },
     {
       "path": "SANDBOX_CAPABILITIES_RU.md",
-      "sha256": "042d48a408fd1ca21bc552c11d9760e775d065a7e7ff711179d0503dfb13d781",
-      "size_bytes": 15343
+      "sha256": "8a11648339620f22bae7a3c188569f6af6e5bbd39ecaedd7efc8dd0b1aac237b",
+      "size_bytes": 20490
     },
     {
       "path": "SECURITY_RULES_RU.md",
-      "sha256": "f9dcfc1ba8f07995ea45b5aa3685f260b14af85f52855087d4befa392727a147",
-      "size_bytes": 14770
+      "sha256": "2a2865a8231f49388ef42d8b59d08852127f14669a3351c2beb4d5f0c2143c13",
+      "size_bytes": 18183
     },
     {
       "path": "SITE_PROJECT_CONTEXT_RU.md",
-      "sha256": "85ab4521e8e06c1bea3fcea865ab352419013e46a5638f48ed740e76a8e16503",
-      "size_bytes": 35963
+      "sha256": "411e5f58d2ffcf2736a2e0cd51584adb8ffcd08fbece998147d0c612b37166d6",
+      "size_bytes": 38010
     },
     {
       "path": "START_HERE.md",
