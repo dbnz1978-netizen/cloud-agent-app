@@ -118,7 +118,9 @@ def test_instruction_publisher_refuses_changed_document_hash(tmp_path):
     from app.updater.instructions import InstructionsSyncError
 
     bundle = _make_bundle(tmp_path / "bundle")
-    (bundle / "START_HERE.md").write_text("tampered", encoding="utf-8")
+    document = bundle / "START_HERE.md"
+    original = document.read_bytes()
+    document.write_bytes(b"X" + original[1:])
     gh = FakeGitHub()
 
     with pytest.raises(InstructionsSyncError, match="SHA-256"):
