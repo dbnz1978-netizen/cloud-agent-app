@@ -48,7 +48,7 @@ class FakeGitHub:
         return {"commit": self.head, "files": list(files), "deleted": list(delete_paths)}
 
 
-def _make_bundle(root: Path) -> Path:
+def _make_bundle(root: Path, version: str = "1.2.2") -> Path:
     root.mkdir(parents=True)
     documents = []
     for name in DOCS:
@@ -61,7 +61,7 @@ def _make_bundle(root: Path) -> Path:
         })
     manifest = {
         "schema": "cloud-agent-instructions/v1",
-        "instruction_version": "1.2.2",
+        "instruction_version": version,
         "published_at": "2026-11-21T00:00:00Z",
         "source_repository": "dbnz1978-netizen/cloud-agent-app",
         "source_branch": "main",
@@ -123,3 +123,50 @@ def test_instruction_publisher_refuses_changed_document_hash(tmp_path):
 
     with pytest.raises(InstructionsSyncError, match="SHA-256"):
         publish_instruction_bundle(gh, bundle, tmp_path / "backups")
+
+
+def test_select_best_instruction_bundle_does_not_let_old_cache_shadow_new_release(tmp_path):
+    from app.cloud_agent.instruction_publisher import select_best_instruction_bundle
+
+    cache_root = tmp_path / "instructions_cache"
+    old_cache = _make_bundle(cache_root / "versions" / "v1.2.1", version="1.2.1")
+    bundled = _make_bundle(tmp_path / "installed" / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS", version="1.2.2")
+    (cache_root / "state.json").write_text(
+        json.dumps({"cache_relative_path": "versions/v1.2.1"}), encoding="utf-8"
+    )
+
+    selected = select_best_instruction_bundle(cache_root, bundled)
+
+    assert selected == bundled.resolve()
+
+
+def test_select_best_instruction_bundle_uses_newer_verified_cache_when_release_is_older(tmp_path):
+    from app.cloud_agent.instruction_publisher import select_best_instruction_bundle
+
+    cache_root = tmp_path / "instructions_cache"
+    new_cache = _make_bundle(cache_root / "versions" / "v1.2.3", version="1.2.3")
+    bundled = _make_bundle(tmp_path / "installed" / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS", version="1.2.2")
+    (cache_root / "state.json").write_text(
+        json.dumps({"cache_relative_path": "versions/v1.2.3"}), encoding="utf-8"
+    )
+
+    selected = select_best_instruction_bundle(cache_root, bundled)
+
+    assert selected == new_cache.resolve()
+
+
+def test_select_best_instruction_bundle_rejects_same_version_divergence(tmp_path):
+    import pytest
+    from app.cloud_agent.instruction_publisher import select_best_instruction_bundle
+    from app.updater.instructions import InstructionsSyncError
+
+    cache_root = tmp_path / "instructions_cache"
+    old_cache = _make_bundle(cache_root / "versions" / "v1.2.2-cache", version="1.2.2")
+    bundled = _make_bundle(tmp_path / "installed" / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS", version="1.2.2")
+    (old_cache / "START_HERE.md").write_text("different same-version content", encoding="utf-8")
+    (cache_root / "state.json").write_text(
+        json.dumps({"cache_relative_path": "versions/v1.2.2-cache"}), encoding="utf-8"
+    )
+
+    with pytest.raises(InstructionsSyncError, match="одинаковой версией"):
+        select_best_instruction_bundle(cache_root, bundled)
