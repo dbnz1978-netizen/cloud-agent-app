@@ -1213,7 +1213,7 @@ class MainWindow(QMainWindow):
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         self.github_card = self._card("GitHub", "Подключение", f"{cloud_cfg.get('repository') or APP_REPOSITORY}", "◈")
         self.sandbox_card = self._card("Локальное окружение", "Песочница", "Python · Selenium · Chrome", "▣")
-        self.instructions_card = self._card("Центральные инструкции", "Ожидание загрузки", "cloud-agent-app · SHA-256", "▤")
+        self.instructions_card = self._card("Инструкции ChatGPT", "Ожидание синхронизации", "Проверка SHA-256 · рабочие репозитории", "▤")
         poll_seconds = normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15))
         self.queue_card = self._card("Очередь заданий", "Ожидание", f"Получение заданий каждые {poll_seconds} секунд", "≡")
         for card in (self.github_card, self.sandbox_card, self.instructions_card, self.queue_card):
@@ -1371,7 +1371,7 @@ class MainWindow(QMainWindow):
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(24, 22, 24, 22)
         card_layout.setSpacing(12)
-        card_layout.addWidget(self._make_label("Единый источник инструкций ChatGPT", "CardTitle"))
+        card_layout.addWidget(self._make_label("Синхронизация инструкций ChatGPT", "CardTitle"))
 
         self.instructions_source_label = QLabel(
             "Копия в рабочих репозиториях: bootstrap/package/CHATGPT_INSTRUCTIONS/"
@@ -1751,7 +1751,8 @@ class MainWindow(QMainWindow):
         try:
             token = self._get_saved_update_access_token()
         except Exception as exc:
-            self._refresh_instruction_cache_status(f"Не удалось прочитать токен обновлений: {exc}")
+            self._refresh_instruction_cache_status(f"Не удалось прочитать токен обновлений: {exc}. Проверяю комплект, встроенный в приложение.")
+            self._publish_cached_instructions()
             return
         if not token:
             message = "Не настроен токен источника обновлений. Будет опубликована последняя локально проверенная копия инструкций."
@@ -1846,6 +1847,7 @@ class MainWindow(QMainWindow):
         rows = list(result.get("results") or [])
         published = [item for item in rows if item.get("status") in {"published", "current"}]
         errors = [item for item in rows if item.get("status") == "error"]
+        skipped = [item for item in rows if item.get("status") == "skipped"]
         details = "; ".join(
             f"{item.get('repository')} / {item.get('branch') or 'default'}: "
             f"{len(item.get('written') or [])} файл(ов)"
@@ -1860,6 +1862,11 @@ class MainWindow(QMainWindow):
                 f"{item.get('repository')}: {item.get('error')}" for item in errors
             )
             message += " Ошибки: " + error_text
+        if skipped:
+            skipped_text = "; ".join(
+                f"{item.get('repository')}: {item.get('error')}" for item in skipped
+            )
+            message += " Пропущено: " + skipped_text
         self._refresh_instruction_cache_status(message)
         logging.info(
             "Workspace instruction publishing finished: version=%s total=%s published=%s failed=%s",
