@@ -1,44 +1,44 @@
 {
   "schema": "cloud-agent-instructions/v1",
-  "instruction_version": "1.2.1",
-  "published_at": "2026-11-21T15:44:00.000Z",
+  "instruction_version": "1.2.2",
+  "published_at": "2026-11-21T17:00:00.000Z",
   "source_repository": "dbnz1978-netizen/cloud-agent-app",
   "source_branch": "main",
   "documents": [
     {
       "path": "CHATGPT_CLOUD_AGENT_PROMPT_RU.md",
-      "sha256": "5c488493407c770d8c51b13f91c02f45337707228e29bd480bd47c62167e817e",
-      "size_bytes": 75015
+      "size_bytes": 75739,
+      "sha256": "0a68676a5c93711ec0539d2c3933b4b771b28731bb0b1cd5c5a473f85de5940a"
     },
     {
       "path": "CLOUD_AGENT_PROTOCOL_RU.md",
-      "sha256": "ef2287a2311aecf3047a2ca2db307e15a7223f29d6b889253197d48d4035583f",
-      "size_bytes": 22837
+      "size_bytes": 23812,
+      "sha256": "fec2dd1309d6aaa290eef6d94554824a6e5c1b147004bb50852174d35e5d085f"
     },
     {
       "path": "LARGE_BACKUP_WORKFLOW_RU.md",
-      "sha256": "00d6c24f986119b8184d3284f37f5e9a34a0ec8246b33e0d0272df7446c4efe0",
-      "size_bytes": 15223
+      "size_bytes": 15381,
+      "sha256": "3b0b21d8636b480aac7edb497318575b9e64d20db0aec9eee07202f3cafb736f"
     },
     {
       "path": "SANDBOX_CAPABILITIES_RU.md",
-      "sha256": "8a11648339620f22bae7a3c188569f6af6e5bbd39ecaedd7efc8dd0b1aac237b",
-      "size_bytes": 20490
+      "size_bytes": 21673,
+      "sha256": "9a88e8608fa9b3dc633457a387b9c040b2ef279a7d6e1509ce88e6d74da27e51"
     },
     {
       "path": "SECURITY_RULES_RU.md",
-      "sha256": "2a2865a8231f49388ef42d8b59d08852127f14669a3351c2beb4d5f0c2143c13",
-      "size_bytes": 18183
+      "size_bytes": 18919,
+      "sha256": "771f48df0b6971aa6f8d3f71613c30155825dc9a686772079985fbb4301185ca"
     },
     {
       "path": "SITE_PROJECT_CONTEXT_RU.md",
-      "sha256": "411e5f58d2ffcf2736a2e0cd51584adb8ffcd08fbece998147d0c612b37166d6",
-      "size_bytes": 38010
+      "size_bytes": 38010,
+      "sha256": "411e5f58d2ffcf2736a2e0cd51584adb8ffcd08fbece998147d0c612b37166d6"
     },
     {
       "path": "START_HERE.md",
-      "sha256": "7e97c0c2840a1bf848d62f2090e1aaea9d6ee1a822060255675f5be52c56ce33",
-      "size_bytes": 7995
+      "size_bytes": 13626,
+      "sha256": "8455478d1bbf0d8d3b9514b879a746b9b93b1db35d1583f880dc37b77d113ac9"
     }
   ]
 }
