@@ -59,11 +59,15 @@ def verify_installed_integrity(root: Path) -> dict:
                 problems.append(f"Файл отсутствует: {relative}.")
                 continue
             actual_size = candidate.stat().st_size
+            actual_hash = _sha256_file(candidate)
+            valid = True
             if actual_size != expected_size:
                 problems.append(f"Размер не совпадает: {relative} (ожидалось {expected_size}, получено {actual_size}).")
-                continue
-            if _sha256_file(candidate) != expected_hash:
+                valid = False
+            if actual_hash != expected_hash:
                 problems.append(f"SHA-256 не совпадает: {relative}.")
+                valid = False
+            if not valid:
                 continue
             checked += 1
         except OSError as exc:
