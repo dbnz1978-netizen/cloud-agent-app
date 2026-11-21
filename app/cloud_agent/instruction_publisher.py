@@ -60,6 +60,52 @@ def _load_instruction_bundle(instruction_dir: Path) -> tuple[str, dict, dict[str
     return manifest.version, manifest_document, files
 
 
+def select_best_instruction_bundle(cache_root: Path, bundled_dir: Path) -> Path:
+    """Choose the newest integrity-verified bundle between the update cache and app package.
+
+    An older persisted cache must never shadow a newer instruction set shipped in
+    the application update. Same-version divergence is treated as an integrity
+    ambiguity and fails closed.
+    """
+    candidates: list[tuple[tuple[int, int, int], Path, dict]] = []
+    state_path = Path(cache_root).resolve() / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        relative = str(state.get("cache_relative_path") or "")
+        cache_candidate = (Path(cache_root).resolve() / relative).resolve()
+        cache_candidate.relative_to(Path(cache_root).resolve())
+        candidate_paths = [cache_candidate, Path(bundled_dir).resolve()]
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        candidate_paths = [Path(bundled_dir).resolve()]
+
+    for candidate in candidate_paths:
+        try:
+            version, manifest, _files = _load_instruction_bundle(candidate)
+            version_tuple = tuple(int(part) for part in version.split("."))
+            candidates.append((version_tuple, candidate, manifest))
+        except (InstructionsSyncError, OSError, ValueError):
+            continue
+
+    if not candidates:
+        raise InstructionsSyncError(
+            "Нет локально проверенного комплекта инструкций ни в кэше, ни в пакете приложения."
+        )
+
+    newest = max(item[0] for item in candidates)
+    latest = [item for item in candidates if item[0] == newest]
+    if len(latest) > 1:
+        canonical = json.dumps(latest[0][2], ensure_ascii=False, sort_keys=True)
+        if any(json.dumps(item[2], ensure_ascii=False, sort_keys=True) != canonical for item in latest[1:]):
+            raise InstructionsSyncError(
+                "Найдены разные комплекты инструкций с одинаковой версией; публикация остановлена."
+            )
+    bundled = Path(bundled_dir).resolve()
+    for _version, candidate, _manifest in latest:
+        if candidate == bundled:
+            return candidate
+    return latest[0][1]
+
+
 def publish_instruction_bundle(
     client: GitHubClient,
     instruction_dir: Path,
