@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
+# Cloud Agent v1.6.5 release integrity checks.
+
 
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
