@@ -531,12 +531,12 @@ def dispatch_many(spec: object, *, input_root: Path, output_root: Path) -> dict[
     tasks = [spec["task"]] if "task" in spec else spec["tasks"]
     if not isinstance(tasks, list) or not tasks or len(tasks) > MAX_TASKS:
         raise ValueError(f"tasks must contain between 1 and {MAX_TASKS} operations.")
-    _reject_secrets(tasks)
     input_root = Path(input_root).resolve()
     output_root = Path(output_root).resolve()
     results: list[dict[str, Any]] = []
     for index, task in enumerate(tasks):
         try:
+            _reject_secrets(task, f"task[{index}]")
             results.append(_dispatch_one(task, input_root, output_root))
         except Exception as exc:
             return {"status": "failed", "completed_tasks": len(results),
