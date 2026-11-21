@@ -1722,6 +1722,7 @@ class MainWindow(QMainWindow):
     def _refresh_instruction_cache_status(self, status_message: str | None = None) -> None:
         cache_root = APP_ROOT / "instructions_cache"
         cache_state = get_instruction_cache_status(cache_root)
+        detail = "Проверенная копия · SHA-256"
         try:
             selected = select_best_instruction_bundle(
                 cache_root, APP_ROOT / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS"
@@ -1766,7 +1767,7 @@ class MainWindow(QMainWindow):
                 )
             if hasattr(self, "instructions_card"):
                 self.instructions_card.value_label.setText(version)
-                self.instructions_card.detail_label.setText(detail if "detail" in locals() else "Проверенная копия · SHA-256")
+                self.instructions_card.detail_label.setText(detail)
         else:
             if hasattr(self, "instructions_version_label"):
                 self.instructions_version_label.setText("Версия инструкций: недоступна")
