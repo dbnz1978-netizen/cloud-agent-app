@@ -383,6 +383,18 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
     assert not (tmp_path / "jobs" / job_id).exists()
 
 
+
+def test_json_task_runner_embeds_json_as_data_not_python_source():
+    spec = {"tasks": [{"name": "filesystem.list", "parameters": {"path": "C:/Users/Test/Desktop"}}]}
+    code = CloudAgent._build_json_task_runner_code(spec)
+    compile(code, "json-task-runner.py", "exec")
+    assert "deepseekchat_task_dispatcher" in code
+    assert "dispatch_many" in code
+    assert "filesystem.list" in code
+    assert "exec(" not in code
+    assert "eval(" not in code
+
+
 def test_poll_interval_is_clamped_to_supported_range(tmp_path, monkeypatch):
     from app.core.secret_store import protect_secret
 
