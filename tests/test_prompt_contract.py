@@ -74,7 +74,7 @@ def test_cloud_agent_prompt_prefers_json_task_v3_and_keeps_python_fallback():
     assert 'operation: "task"' in protocol
     assert 'operation: "python"' in protocol
     assert "JSON прежде Python" in prompt
-    assert "не выполняет Python-код, переданный внутри JSON" in read(
+    assert "не исполняет Python-код, переданный внутри JSON" in read(
         "bootstrap/package/CHATGPT_INSTRUCTIONS/SANDBOX_CAPABILITIES_RU.md"
     )
 
