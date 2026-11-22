@@ -364,11 +364,13 @@ class StreamsPage(QWidget):
             branch = str(record.get("branch") or (main_branch if repo == main_repo else "по умолчанию"))
             token_label = "индивидуальный токен" if record.get("token_enc") else "основной токен"
             state = "включён" if record.get("enabled", True) else "отключён"
+            size = self._storage_results.get(stream_id)
+            if size and not size.get("error") and size.get("branch"):
+                branch = str(size["branch"])
             line = (
                 f"{record.get('name') or stream_id}  ·  ID: {stream_id}  ·  "
                 f"{repo} / {branch}  ·  {token_label}  ·  {state}"
             )
-            size = self._storage_results.get(stream_id)
             if size:
                 if size.get("error"):
                     line += f"  ·  размер: недоступен"
