@@ -31,8 +31,9 @@ from app.core.paths import APP_ROOT, CONTROL_PATH, LOG_PATH, SANDBOX_ROOT, VAULT
 from app.core.statistics import AgentStatistics
 from app.core.process_lifecycle import ChildProcessSupervisor, create_process_supervisor
 from app.core.secret_store import (
-    protect_secret, unprotect_secret, configure_default_vault, vault_exists,
-    create_vault, unlock_vault, lock_vault, change_vault_password, VaultUnlockError,
+    protect_secret, unprotect_secret, configure_default_vault,
+    unlock_vault, unlock_automatic_vault, convert_vault_to_automatic,
+    lock_vault, VaultUnlockError, VaultMigrationRequired,
 )
 from app.core.secret_migration import migrate_legacy_secrets
 from app.core.speech import SpeechNotifier
@@ -58,57 +59,45 @@ def resource_path(*parts: str) -> Path:
 
 
 def _unlock_portable_vault(config: ConfigStore) -> bool:
-    """Create/unlock the folder-local vault before any credential is accessed."""
+    """Open the portable vault without a startup password; migrate legacy v1 once."""
     configure_default_vault(VAULT_PATH)
-    if vault_exists():
+    try:
+        unlock_automatic_vault()
+    except VaultMigrationRequired:
+        # The old v1 file cannot be decrypted without the password it was
+        # originally protected with. Ask once, then replace it with a random
+        # portable key stored next to the encrypted vault.
         while True:
             password, accepted = QInputDialog.getText(
-                None, "Защищённое хранилище Cloud Agent",
-                "Введи мастер-пароль для разблокировки секретов:",
+                None, "Однократный перенос хранилища",
+                "Введи старый мастер-пароль один последний раз. "
+                "После переноса пароль больше никогда не потребуется:",
                 QLineEdit.EchoMode.Password,
             )
             if not accepted:
                 return False
             try:
                 unlock_vault(password)
+                convert_vault_to_automatic()
+                QMessageBox.information(
+                    None, "Хранилище переведено на автоматический режим",
+                    "Старый пароль больше не используется. При следующих запусках Cloud Agent "
+                    "будет открывать хранилище автоматически.",
+                )
                 break
             except VaultUnlockError as exc:
-                QMessageBox.warning(None, "Не удалось разблокировать хранилище", str(exc))
+                QMessageBox.warning(None, "Не удалось перенести хранилище", str(exc))
             except Exception as exc:
-                QMessageBox.critical(None, "Ошибка хранилища", str(exc))
+                QMessageBox.critical(None, "Ошибка переноса хранилища", str(exc))
                 return False
-    else:
-        while True:
-            password, accepted = QInputDialog.getText(
-                None, "Создание переносимого хранилища",
-                "Придумай мастер-пароль (не менее 12 символов). Он понадобится при запуске на любом компьютере:",
-                QLineEdit.EchoMode.Password,
-            )
-            if not accepted:
-                return False
-            if len(password) < 12:
-                QMessageBox.warning(None, "Слишком короткий пароль", "Используй не менее 12 символов.")
-                continue
-            confirmation, confirmed = QInputDialog.getText(
-                None, "Подтверждение мастер-пароля", "Введи мастер-пароль ещё раз:",
-                QLineEdit.EchoMode.Password,
-            )
-            if not confirmed:
-                return False
-            if password != confirmation:
-                QMessageBox.warning(None, "Пароли не совпадают", "Повтори создание хранилища.")
-                continue
-            try:
-                create_vault(password)
-                break
-            except Exception as exc:
-                QMessageBox.critical(None, "Не удалось создать хранилище", str(exc))
-                return False
-        QMessageBox.information(
-            None, "Хранилище создано",
-            "Переносимое зашифрованное хранилище создано внутри папки Cloud Agent. "
-            "Не теряй мастер-пароль: восстановить секреты без него невозможно.",
+    except Exception as exc:
+        logging.exception("Could not automatically unlock the portable vault")
+        QMessageBox.critical(
+            None, "Не удалось открыть хранилище секретов",
+            f"{exc}\n\nНе удаляй data/vault/secrets.vault и data/vault/secrets.vault.key. "
+            "Восстанови оба файла из резервной копии, если один из них повреждён.",
         )
+        return False
 
     try:
         report = migrate_legacy_secrets(config, SANDBOX_ROOT / "sbx_config.json")
@@ -2755,40 +2744,39 @@ class MainWindow(QMainWindow):
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(24, 22, 24, 22)
         card_layout.setSpacing(12)
-        card_layout.addWidget(self._make_label("Переносимое хранилище секретов", "CardTitle"))
+        card_layout.addWidget(self._make_label("Хранилище секретов", "CardTitle"))
 
         description = QLabel(
-            "API-ключи ИИ-провайдеров, GitHub-токены, ключи обработчиков, пароли FTP/SFTP и баз данных "
-            "хранятся в зашифрованном файле внутри папки Cloud Agent. Основной ИИ и история чатов не получают "
-            "значения этих секретов."
+            "API-ключи, GitHub-токены, ключи обработчиков и другие секреты хранятся в зашифрованном "
+            "файле. Cloud Agent открывает его автоматически — мастер-пароль при обычном запуске не нужен."
         )
         description.setWordWrap(True)
         description.setObjectName("PageSubtitle")
         card_layout.addWidget(description)
 
-        self.vault_status_label = QLabel("Хранилище разблокировано на время работы приложения.")
+        self.vault_status_label = QLabel("Хранилище автоматически разблокируется при запуске.")
         self.vault_status_label.setObjectName("StatusValue")
         card_layout.addWidget(self.vault_status_label)
 
-        path_label = QLabel(f"Файл хранилища: {VAULT_PATH}")
+        path_label = QLabel(
+            f"Файл данных: {VAULT_PATH}\n"
+            f"Автоматический ключ: {VAULT_PATH.name}.key"
+        )
         path_label.setWordWrap(True)
         path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         card_layout.addWidget(path_label)
 
         transfer_note = QLabel(
-            "Для переноса на другой компьютер закрой Cloud Agent и скопируй всю папку приложения. "
-            "На другом компьютере введи тот же мастер-пароль. Повторно добавлять API-ключи и пароли не придётся. "
-            "Мастер-пароль нигде не сохраняется; при его утере расшифровать vault невозможно."
+            "При переносе приложения на другой компьютер копируй всю папку Cloud Agent вместе с обоими файлами "
+            "хранилища. Пароль вводить не потребуется. Важно: ключ хранится рядом с зашифрованным файлом, "
+            "поэтому любой, кто получит доступ к обоим файлам, сможет прочитать сохранённые секреты. "
+            "Защищай папку средствами Windows и не отправляй её посторонним."
         )
         transfer_note.setWordWrap(True)
         transfer_note.setObjectName("PageSubtitle")
         card_layout.addWidget(transfer_note)
 
         actions = QHBoxLayout()
-        self.change_vault_password_button = QPushButton("Сменить мастер-пароль")
-        self.change_vault_password_button.setProperty("primary", True)
-        self.change_vault_password_button.clicked.connect(self._change_vault_master_password)
-        actions.addWidget(self.change_vault_password_button)
         open_data_button = QPushButton("Открыть папку данных")
         open_data_button.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(VAULT_PATH.parent.parent)))
@@ -2804,32 +2792,6 @@ class MainWindow(QMainWindow):
     def _build_agents_page(self) -> None:
         self.agents_page = AgentsPage(self.config, self)
         self.pages.addWidget(self.agents_page)
-
-    def _change_vault_master_password(self) -> None:
-        password, accepted = QInputDialog.getText(
-            self, "Смена мастер-пароля", "Новый мастер-пароль (не менее 12 символов):",
-            QLineEdit.EchoMode.Password,
-        )
-        if not accepted:
-            return
-        if len(password) < 12:
-            QMessageBox.warning(self, "Слишком короткий пароль", "Используй не менее 12 символов.")
-            return
-        confirmation, confirmed = QInputDialog.getText(
-            self, "Подтверждение", "Введи новый мастер-пароль ещё раз:",
-            QLineEdit.EchoMode.Password,
-        )
-        if not confirmed:
-            return
-        if password != confirmation:
-            QMessageBox.warning(self, "Пароли не совпадают", "Мастер-пароль не изменён.")
-            return
-        try:
-            change_vault_password(password)
-        except Exception as exc:
-            QMessageBox.critical(self, "Не удалось сменить мастер-пароль", str(exc))
-            return
-        self.vault_status_label.setText("Мастер-пароль изменён. Хранилище полностью перешифровано.")
 
     def open_log(self) -> None:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
