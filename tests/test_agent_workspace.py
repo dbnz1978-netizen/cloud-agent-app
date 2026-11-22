@@ -45,7 +45,8 @@ def test_agent_runner_loads_only_the_preinstalled_local_module_and_passes_scoped
         stream={"id": "main", "repository": "owner/queue"},
         root=tmp_path,
     )
-    assert str(script) in code
+    assert script.name in code
+    assert "DEEPSEEK_API_KEY" in code
     assert "python_code" not in code
     exec(compile(code, "agent-runner.py", "exec"), {})
     result = json.loads(capsys.readouterr().out)
