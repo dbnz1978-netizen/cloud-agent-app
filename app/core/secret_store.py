@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-"""Portable encrypted secret storage for Cloud Agent.
+"""Automatically unlocked portable secret storage for Cloud Agent.
 
-The vault travels with the portable application folder. It is encrypted with
-AES-256-GCM; the key is derived from a user-supplied master password using
-scrypt. The password is never persisted. Legacy DPAPI values remain readable
-on the computer/profile where they were created so they can be migrated once.
+Secrets remain AES-256-GCM encrypted. A random 256-bit key is stored in a
+sidecar file beside the vault so the complete application folder can move
+between computers without a password. Anyone with both files can decrypt the
+secrets; use normal Windows account and folder permissions to protect them.
+An obsolete password-protected vault is deleted when automatic mode is first
+enabled; no backup or password prompt is created. Legacy DPAPI values remain
+readable for migration.
 """
 
 import base64
@@ -31,8 +34,9 @@ _PREFIX_DPAPI = "dpapi:v1:"
 _PREFIX_LEGACY_PORTABLE = "portable-test:v1:"
 _PREFIX_VAULT = "vault:v1:"
 _VAULT_FORMAT = "cloud-agent-portable-vault"
-_VAULT_VERSION = 1
+_VAULT_VERSION = 2
 _AAD = b"CloudAgent portable secret vault v1"
+_AAD_AUTO = b"CloudAgent portable secret vault v2"
 _SCRYPT_N = 1 << 15
 _SCRYPT_R = 8
 _SCRYPT_P = 1
@@ -85,13 +89,15 @@ def _b64d(value: object, field: str) -> bytes:
 
 
 class PortableVault:
-    """Encrypted key/value store saved entirely inside the application folder."""
+    """AES-GCM secret store with a generated, portable key and no startup password."""
 
     def __init__(self, path: Path):
         self.path = Path(path)
+        self.key_path = self.path.with_name(self.path.name + ".key")
         self._lock = threading.RLock()
         self._key: bytearray | None = None
         self._salt: bytes | None = None
+        self._password_based = False
         self._secrets: dict[str, dict[str, str]] = {}
 
     @property
@@ -113,16 +119,82 @@ class PortableVault:
 
     @staticmethod
     def _derive_key(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
-        # Do not accept arbitrary KDF parameters from a file: cap their cost to
-        # prevent a tampered vault from causing excessive resource consumption.
         if n not in {1 << 14, 1 << 15, 1 << 16, 1 << 17} or r != 8 or p != 1:
             raise VaultError("Параметры шифрования хранилища не поддерживаются.")
         return Scrypt(salt=salt, length=_KEY_LENGTH, n=n, r=r, p=p).derive(
             password.encode("utf-8")
         )
 
+    def _read_document(self) -> dict:
+        if self.path.is_symlink():
+            raise VaultError("Файл хранилища не может быть символической ссылкой.")
+        if not self.exists:
+            raise VaultError("Файл зашифрованного хранилища не найден.")
+        size = self.path.stat().st_size
+        if size <= 0 or size > _MAX_VAULT_BYTES:
+            raise VaultError("Размер файла зашифрованного хранилища недопустим.")
+        try:
+            document = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError, UnicodeDecodeError) as exc:
+            raise VaultError(f"Не удалось прочитать хранилище: {exc}") from exc
+        if not isinstance(document, dict) or document.get("format") != _VAULT_FORMAT:
+            raise VaultError("Формат хранилища не распознан.")
+        if document.get("version") not in {1, 2}:
+            raise VaultError("Версия зашифрованного хранилища не поддерживается.")
+        return document
+
+    @staticmethod
+    def _validate_secrets(payload: object) -> dict[str, dict[str, str]]:
+        stored = payload.get("secrets") if isinstance(payload, dict) else None
+        if not isinstance(stored, dict):
+            raise VaultError("Содержимое хранилища имеет неверный формат.")
+        for secret_id, entry in stored.items():
+            if not _SECRET_ID_RE.fullmatch(str(secret_id)) or not isinstance(entry, dict):
+                raise VaultError("В хранилище обнаружена некорректная запись.")
+            if not isinstance(entry.get("value"), str):
+                raise VaultError("Значение секрета имеет неверный формат.")
+        return stored
+
+    def _write_key_file(self, key: bytes) -> None:
+        if len(key) != _KEY_LENGTH:
+            raise VaultError("Длина ключа хранилища недопустима.")
+        if self.key_path.is_symlink():
+            raise VaultError("Файл ключа хранилища не может быть символической ссылкой.")
+        self.key_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(prefix=".vault-key-", suffix=".tmp", dir=self.key_path.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(key)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if self.key_path.exists():
+                raise VaultError("Файл автоматического ключа уже существует.")
+            os.replace(temp_name, self.key_path)
+            if os.name != "nt":
+                try:
+                    self.key_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+                except OSError:
+                    pass
+        finally:
+            try:
+                os.unlink(temp_name)
+            except FileNotFoundError:
+                pass
+
+    def _read_key_file(self) -> bytes:
+        if self.key_path.is_symlink() or not self.key_path.is_file():
+            raise VaultError("Не найден автоматический ключ хранилища. Не удаляй файл secrets.vault.key.")
+        try:
+            key = self.key_path.read_bytes()
+        except OSError as exc:
+            raise VaultError(f"Не удалось прочитать автоматический ключ хранилища: {exc}") from exc
+        if len(key) != _KEY_LENGTH:
+            raise VaultError("Файл автоматического ключа хранилища повреждён.")
+        return key
+
     @_synchronized
     def create(self, password: str) -> None:
+        """Create a legacy v1 vault for backwards-compatibility tests only."""
         if self.exists:
             raise VaultExistsError("Зашифрованное хранилище уже существует.")
         password = self._validate_password(password)
@@ -131,6 +203,7 @@ class PortableVault:
         self._key = bytearray(
             self._derive_key(password, self._salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
         )
+        self._password_based = True
         self._secrets = {}
         try:
             self._write()
@@ -139,53 +212,132 @@ class PortableVault:
             raise
 
     @_synchronized
-    def unlock(self, password: str) -> None:
-        self.lock()
-        if self.path.is_symlink():
-            raise VaultError("Файл хранилища не может быть символической ссылкой.")
-        if not self.exists:
-            raise VaultError("Файл зашифрованного хранилища не найден.")
+    def create_automatic(self) -> None:
+        """Create a passwordless portable vault and its random sidecar key."""
+        if self.exists or self.key_path.exists():
+            raise VaultExistsError("Файл хранилища или его ключ уже существует.")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        key = secrets.token_bytes(_KEY_LENGTH)
+        self._write_key_file(key)
+        self._key = bytearray(key)
+        self._salt = None
+        self._password_based = False
+        self._secrets = {}
         try:
-            size = self.path.stat().st_size
-            if size <= 0 or size > _MAX_VAULT_BYTES:
-                raise VaultError("Размер файла зашифрованного хранилища недопустим.")
-            document = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(document, dict):
-                raise VaultError("Формат хранилища не распознан.")
-            if document.get("format") != _VAULT_FORMAT or document.get("version") != _VAULT_VERSION:
-                raise VaultError("Версия зашифрованного хранилища не поддерживается.")
-            kdf = document.get("kdf")
-            cipher = document.get("cipher")
-            if not isinstance(kdf, dict) or not isinstance(cipher, dict):
-                raise VaultError("В хранилище отсутствуют параметры шифрования.")
-            if kdf.get("name") != "scrypt" or cipher.get("name") != "AES-256-GCM":
-                raise VaultError("Алгоритм шифрования хранилища не поддерживается.")
-            salt = _b64d(kdf.get("salt"), "kdf.salt")
-            nonce = _b64d(cipher.get("nonce"), "cipher.nonce")
-            ciphertext = _b64d(cipher.get("ciphertext"), "cipher.ciphertext")
-            if len(salt) != _SALT_LENGTH or len(nonce) != _NONCE_LENGTH:
-                raise VaultError("Длина криптографических параметров хранилища неверна.")
-            n, r, p = int(kdf.get("n", 0)), int(kdf.get("r", 0)), int(kdf.get("p", 0))
-            password = str(password or "")
-            key = self._derive_key(password, salt, n, r, p)
-            plaintext = AESGCM(key).decrypt(nonce, ciphertext, _AAD)
-            payload = json.loads(plaintext.decode("utf-8"))
-            stored = payload.get("secrets") if isinstance(payload, dict) else None
-            if not isinstance(stored, dict):
-                raise VaultError("Содержимое хранилища имеет неверный формат.")
-            for secret_id, entry in stored.items():
-                if not _SECRET_ID_RE.fullmatch(str(secret_id)) or not isinstance(entry, dict):
-                    raise VaultError("В хранилище обнаружена некорректная запись.")
-                if not isinstance(entry.get("value"), str):
-                    raise VaultError("Значение секрета имеет неверный формат.")
+            self._write()
+        except Exception:
             self.lock()
-            self._salt = salt
-            self._key = bytearray(key)
-            self._secrets = stored
+            try:
+                self.key_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    @_synchronized
+    def unlock_automatic(self) -> None:
+        """Automatically unlock v2 vaults; signal once-only migration for v1."""
+        if not self.exists:
+            # A sidecar without a vault contains no credentials and can be
+            # safely regenerated (for example, after an interrupted first run).
+            if self.key_path.is_symlink():
+                raise VaultError("Файл ключа хранилища не может быть символической ссылкой.")
+            self.key_path.unlink(missing_ok=True)
+            self.create_automatic()
+            return
+        document = self._read_document()
+        if document.get("version") == 1:
+            # The owner confirmed that no keys were entered. Drop the obsolete
+            # password-protected file instead of asking for, or retaining, its
+            # password/contents. There is deliberately no backup copy.
+            self.lock()
+            self.path.unlink()
+            if self.key_path.is_symlink():
+                raise VaultError("Файл ключа хранилища не может быть символической ссылкой.")
+            self.key_path.unlink(missing_ok=True)
+            self.create_automatic()
+            return
+        cipher = document.get("cipher")
+        if not isinstance(cipher, dict) or cipher.get("name") != "AES-256-GCM":
+            raise VaultError("Алгоритм шифрования хранилища не поддерживается.")
+        nonce = _b64d(cipher.get("nonce"), "cipher.nonce")
+        ciphertext = _b64d(cipher.get("ciphertext"), "cipher.ciphertext")
+        if len(nonce) != _NONCE_LENGTH:
+            raise VaultError("Длина криптографических параметров хранилища неверна.")
+        key = self._read_key_file()
+        try:
+            plaintext = AESGCM(key).decrypt(nonce, ciphertext, _AAD_AUTO)
+            stored = self._validate_secrets(json.loads(plaintext.decode("utf-8")))
+        except InvalidTag as exc:
+            raise VaultError("Автоматический ключ не соответствует файлу хранилища или файл повреждён.") from exc
+        except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise VaultError(f"Содержимое хранилища повреждено: {exc}") from exc
+        self.lock()
+        self._key = bytearray(key)
+        self._salt = None
+        self._password_based = False
+        self._secrets = stored
+
+    @_synchronized
+    def unlock(self, password: str) -> None:
+        """Compatibility path used only for the one-time v1-to-v2 migration."""
+        self.lock()
+        document = self._read_document()
+        if document.get("version") == 2:
+            self.unlock_automatic()
+            return
+        kdf = document.get("kdf")
+        cipher = document.get("cipher")
+        if not isinstance(kdf, dict) or not isinstance(cipher, dict):
+            raise VaultError("В хранилище отсутствуют параметры шифрования.")
+        if kdf.get("name") != "scrypt" or cipher.get("name") != "AES-256-GCM":
+            raise VaultError("Алгоритм шифрования хранилища не поддерживается.")
+        salt = _b64d(kdf.get("salt"), "kdf.salt")
+        nonce = _b64d(cipher.get("nonce"), "cipher.nonce")
+        ciphertext = _b64d(cipher.get("ciphertext"), "cipher.ciphertext")
+        if len(salt) != _SALT_LENGTH or len(nonce) != _NONCE_LENGTH:
+            raise VaultError("Длина криптографических параметров хранилища неверна.")
+        try:
+            key = self._derive_key(
+                self._validate_password(password), salt,
+                int(kdf.get("n", 0)), int(kdf.get("r", 0)), int(kdf.get("p", 0)),
+            )
+            plaintext = AESGCM(key).decrypt(nonce, ciphertext, _AAD)
+            stored = self._validate_secrets(json.loads(plaintext.decode("utf-8")))
         except InvalidTag as exc:
             raise VaultUnlockError("Мастер-пароль неверен или файл хранилища повреждён.") from exc
         except (OSError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise VaultError(f"Не удалось прочитать хранилище: {exc}") from exc
+        self._salt = salt
+        self._key = bytearray(key)
+        self._password_based = True
+        self._secrets = stored
+
+    @_synchronized
+    def convert_to_automatic(self) -> None:
+        """Re-encrypt an unlocked legacy vault with a random portable key."""
+        if self._key is None or not self._password_based:
+            raise VaultError("Для переноса нужно сначала разблокировать старое хранилище.")
+        if self.key_path.exists():
+            raise VaultError("Файл автоматического ключа уже существует; автоматический перенос остановлен для сохранения данных.")
+        old_key, old_salt, old_mode = self._key, self._salt, self._password_based
+        new_key = secrets.token_bytes(_KEY_LENGTH)
+        self._write_key_file(new_key)
+        self._key = bytearray(new_key)
+        self._salt = None
+        self._password_based = False
+        try:
+            self._write()
+        except Exception:
+            for index in range(len(self._key)):
+                self._key[index] = 0
+            self._key, self._salt, self._password_based = old_key, old_salt, old_mode
+            try:
+                self.key_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        for index in range(len(old_key)):
+            old_key[index] = 0
 
     @_synchronized
     def lock(self) -> None:
@@ -194,36 +346,44 @@ class PortableVault:
                 self._key[index] = 0
         self._key = None
         self._salt = None
+        self._password_based = False
         self._secrets.clear()
 
     @_synchronized
-    def _require_unlocked(self) -> tuple[bytes, bytes]:
-        if self._key is None or self._salt is None:
-            raise VaultLockedError("Зашифрованное хранилище заблокировано. Перезапусти Cloud Agent и введи мастер-пароль.")
-        return bytes(self._key), self._salt
+    def _require_unlocked(self) -> bytes:
+        if self._key is None:
+            raise VaultLockedError("Хранилище секретов не разблокировано.")
+        return bytes(self._key)
 
     @_synchronized
     def _write(self) -> None:
-        key, salt = self._require_unlocked()
+        key = self._require_unlocked()
         plaintext = json.dumps(
-            {"secrets": self._secrets},
-            ensure_ascii=False,
-            separators=(",", ":"),
+            {"secrets": self._secrets}, ensure_ascii=False, separators=(",", ":")
         ).encode("utf-8")
         nonce = secrets.token_bytes(_NONCE_LENGTH)
-        ciphertext = AESGCM(key).encrypt(nonce, plaintext, _AAD)
-        document = {
-            "format": _VAULT_FORMAT,
-            "version": _VAULT_VERSION,
-            "kdf": {
-                "name": "scrypt", "n": _SCRYPT_N, "r": _SCRYPT_R,
-                "p": _SCRYPT_P, "salt": _b64e(salt),
-            },
-            "cipher": {
-                "name": "AES-256-GCM", "nonce": _b64e(nonce),
-                "ciphertext": _b64e(ciphertext),
-            },
-        }
+        if self._password_based:
+            if self._salt is None:
+                raise VaultError("У старого хранилища отсутствует соль шифрования.")
+            ciphertext = AESGCM(key).encrypt(nonce, plaintext, _AAD)
+            document = {
+                "format": _VAULT_FORMAT, "version": 1,
+                "kdf": {
+                    "name": "scrypt", "n": _SCRYPT_N, "r": _SCRYPT_R,
+                    "p": _SCRYPT_P, "salt": _b64e(self._salt),
+                },
+                "cipher": {"name": "AES-256-GCM", "nonce": _b64e(nonce),
+                           "ciphertext": _b64e(ciphertext)},
+            }
+        else:
+            if self._read_key_file() != key:
+                raise VaultError("Файл автоматического ключа не совпадает с ключом открытого хранилища.")
+            ciphertext = AESGCM(key).encrypt(nonce, plaintext, _AAD_AUTO)
+            document = {
+                "format": _VAULT_FORMAT, "version": 2,
+                "cipher": {"name": "AES-256-GCM", "nonce": _b64e(nonce),
+                           "ciphertext": _b64e(ciphertext)},
+            }
         encoded = json.dumps(document, ensure_ascii=True, separators=(",", ":")).encode("ascii")
         if len(encoded) > _MAX_VAULT_BYTES:
             raise VaultError("Хранилище превышает допустимый размер 16 МБ.")
@@ -295,25 +455,12 @@ class PortableVault:
 
     @_synchronized
     def change_password(self, new_password: str) -> None:
-        new_password = self._validate_password(new_password)
-        _old_key, _old_salt = self._require_unlocked()
-        new_salt = secrets.token_bytes(_SALT_LENGTH)
-        new_key = self._derive_key(new_password, new_salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
-        old_key, old_salt = self._key, self._salt
-        self._key = bytearray(new_key)
-        self._salt = new_salt
-        try:
-            self._write()
-        except Exception:
-            if self._key is not None:
-                for index in range(len(self._key)):
-                    self._key[index] = 0
-            self._key = old_key
-            self._salt = old_salt
-            raise
-        if old_key is not None:
-            for index in range(len(old_key)):
-                old_key[index] = 0
+        raise VaultError("Мастер-пароли больше не используются. Хранилище автоматически разблокируется при запуске.")
+
+
+class VaultMigrationRequired(VaultError):
+    """Raised when an old password-protected vault needs its one-time conversion."""
+
 
 
 def _default_vault_path() -> Path:
@@ -357,6 +504,14 @@ def create_vault(password: str, path: Path | None = None) -> None:
 
 def unlock_vault(password: str, path: Path | None = None) -> None:
     configure_default_vault(path).unlock(password)
+
+
+def unlock_automatic_vault(path: Path | None = None) -> None:
+    configure_default_vault(path).unlock_automatic()
+
+
+def convert_vault_to_automatic(path: Path | None = None) -> None:
+    configure_default_vault(path).convert_to_automatic()
 
 
 def lock_vault() -> None:

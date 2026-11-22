@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 
 from app.core.agents import (
-    DEFAULT_ALLOWED_TASKS,
     build_agent_chat_prompt,
     normalize_agent_records,
     resolve_agent_for_job,
@@ -13,15 +12,11 @@ from app.core.agents import (
 
 def _profile(**overrides):
     value = {
-        "id": "file-helper",
-        "name": "Файловый помощник",
-        "role": "Работа с файлами",
-        "description": "Проверяет файлы на компьютере.",
-        "instructions": "Сначала найди нужный файл, затем проверь его свойства.",
-        "allowed_tasks": ["filesystem.list", "filesystem.find", "archive.inspect"],
-        "allow_python": False,
-        "stream_ids": ["main"],
-        "max_timeout_seconds": 900,
+        "id": "site-specialist",
+        "name": "Специалист по сайтам",
+        "role": "Разработка и обслуживание сайтов",
+        "description": "Работает с сайтами и их файлами.",
+        "instructions": "Выполняй поручения основного ИИ, проверяй изменения и сообщай результат.",
         "enabled": True,
     }
     value.update(overrides)
@@ -33,78 +28,76 @@ def test_slugify_agent_id_is_ascii_and_stable():
     assert slugify_agent_id("Web / Research Agent") == "web-research-agent"
 
 
-def test_normalize_agent_records_validates_unique_ids_and_permissions():
-    records = normalize_agent_records({"agents": [_profile()]})
-    assert records[0]["id"] == "file-helper"
-    assert records[0]["allowed_tasks"] == ["filesystem.list", "filesystem.find", "archive.inspect"]
+def test_normalize_agent_records_validates_unique_ids_and_ignores_old_restrictions():
+    legacy_profile = _profile(
+        allowed_tasks=["filesystem.list"],
+        allow_python=False,
+        stream_ids=["main"],
+        max_timeout_seconds=120,
+    )
+    records = normalize_agent_records({"agents": [legacy_profile]})
+    assert records[0]["id"] == "site-specialist"
+    assert "allowed_tasks" not in records[0]
+    assert "allow_python" not in records[0]
+    assert "stream_ids" not in records[0]
+    assert "max_timeout_seconds" not in records[0]
+
     with pytest.raises(ValueError, match="повторяется"):
         normalize_agent_records({"agents": [_profile(), _profile(name="Дубликат")]})
-    with pytest.raises(ValueError, match="неизвестная операция"):
-        normalize_agent_records({"agents": [_profile(allowed_tasks=["database.drop_all"])]})
 
 
-def test_profile_must_have_tool_or_python_permission():
-    with pytest.raises(ValueError, match="хотя бы одна операция"):
-        normalize_agent_records({"agents": [_profile(allowed_tasks=[])]})
+def test_enabled_agent_can_run_any_supported_operation_on_any_configured_stream():
+    # Old restrictive fields can remain in an old config; they are ignored.
+    cloud = {"agents": [_profile(
+        allowed_tasks=["filesystem.list"],
+        allow_python=False,
+        stream_ids=["main"],
+        max_timeout_seconds=30,
+    )]}
+    json_job = resolve_agent_for_job(cloud, "site-specialist", "website-a", "task")
+    python_job = resolve_agent_for_job(cloud, "site-specialist", "website-b", "python")
+    assert json_job["name"] == "Специалист по сайтам"
+    assert python_job["name"] == "Специалист по сайтам"
 
 
-def test_resolve_agent_enforces_enabled_state_stream_and_python_permission():
+def test_disabled_or_unknown_agent_is_rejected():
     cloud = {"agents": [_profile()]}
-    assert resolve_agent_for_job(cloud, "file-helper", "main", "task")["name"] == "Файловый помощник"
-    with pytest.raises(ValueError, match="не имеет доступа"):
-        resolve_agent_for_job(cloud, "file-helper", "site-shop", "task")
-    with pytest.raises(ValueError, match="Python-кода"):
-        resolve_agent_for_job(cloud, "file-helper", "main", "python")
     with pytest.raises(ValueError, match="отключён"):
-        resolve_agent_for_job({"agents": [_profile(enabled=False)]}, "file-helper", "main", "task")
+        resolve_agent_for_job({"agents": [_profile(enabled=False)]}, "site-specialist", "main", "task")
     with pytest.raises(ValueError, match="не найден"):
         resolve_agent_for_job(cloud, "missing-agent", "main", "task")
+    with pytest.raises(ValueError, match="не поддерживается"):
+        resolve_agent_for_job(cloud, "site-specialist", "main", "ftp")
 
 
 def test_legacy_job_without_agent_id_remains_compatible():
     assert resolve_agent_for_job({"agents": []}, "", "main", "python") is None
 
 
-def test_profile_boolean_permissions_must_be_boolean_values():
-    with pytest.raises(ValueError, match="логическим значением"):
-        normalize_agent_records({"agents": [_profile(allow_python="false")]})
-    with pytest.raises(ValueError, match="логическим значением"):
-        normalize_agent_records({"agents": [_profile(enabled="false")]})
- 
-
-def test_python_permission_and_stream_wildcard_are_explicit():
-    profile = _profile(allow_python=True, stream_ids=[])
-    resolved = resolve_agent_for_job({"agents": [profile]}, "file-helper", "site-blog", "python")
-    assert resolved["allow_python"] is True
-    assert resolved["stream_ids"] == []
-
-
-def test_json_task_runner_embeds_and_enforces_profile_task_allowlist():
+def test_json_task_runner_has_no_per_agent_operation_allowlist():
     from app.cloud_agent.agent import CloudAgent
 
-    code = CloudAgent._build_json_task_runner_code(
-        {"tasks": [{"id": "step1", "name": "filesystem.list", "parameters": {}}]},
+    code = CloudAgent._build_json_task_runner_code({
+        "tasks": [{"id": "step1", "name": "filesystem.list", "parameters": {"path": "."}}],
+    })
+    assert "_cloud_agent_dispatch" in code
+    assert "_cloud_agent_allowed" not in code
+    assert "Agent profile does not allow task" not in code
+
+
+def test_generated_prompt_gives_full_profile_capabilities_and_all_streams():
+    profile = _profile(
         allowed_tasks=["filesystem.list"],
+        allow_python=False,
+        stream_ids=["main"],
     )
-    assert "_cloud_agent_allowed" in code
-    assert "'filesystem.list'" in code
-    assert "Agent profile does not allow task" in code
-
-    legacy_code = CloudAgent._build_json_task_runner_code(
-        {"tasks": [{"id": "step1", "name": "filesystem.list", "parameters": {}}]}
-    )
-    assert "_cloud_agent_allowed" not in legacy_code
-
-
-def test_copyable_prompt_contains_id_allowed_tasks_streams_and_python_rule():
-    profile = _profile()
     prompt = build_agent_chat_prompt(profile, [
         {"id": "main", "name": "Основной поток", "repository": "owner/queue"},
         {"id": "site-shop", "name": "Магазин", "site_url": "https://shop.example"},
     ])
-    assert "agent_id: file-helper" in prompt
-    assert '"agent_id": "file-helper"' in prompt
-    assert "filesystem.find" in prompt
-    assert "https://shop.example" not in prompt  # profile only has main-stream access
-    assert "Произвольный Python-код запрещён" in prompt
-    assert "Не помещай пароли" in prompt
+    assert "agent_id: site-specialist" in prompt
+    assert '"agent_id": "site-specialist"' in prompt
+    assert "https://shop.example" in prompt
+    assert "нет собственного списка разрешённых операций" in prompt
+    assert "нет персональных ограничений на рабочие потоки" in prompt
+    assert "Python" in prompt

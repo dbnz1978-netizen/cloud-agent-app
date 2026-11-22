@@ -335,8 +335,8 @@ class CloudAgent:
 
 
     @staticmethod
-    def _build_json_task_runner_code(task_spec: dict, allowed_tasks: list[str] | None = None) -> str:
-        """Build a fixed launcher; profile permissions are enforced before dispatch."""
+    def _build_json_task_runner_code(task_spec: dict) -> str:
+        """Build the standard dispatcher launcher, without per-agent allowlists."""
         serialized = json.dumps(task_spec, ensure_ascii=False, separators=(",", ":"))
         literal = repr(serialized)
         lines = [
@@ -345,17 +345,6 @@ class CloudAgent:
             "from pathlib import Path as _CloudAgentPath",
             "from deepseekchat_task_dispatcher import dispatch_many as _cloud_agent_dispatch",
             f"_cloud_agent_spec = _cloud_agent_json.loads({literal})",
-        ]
-        if allowed_tasks is not None:
-            lines.extend([
-                f"_cloud_agent_allowed = {sorted(set(allowed_tasks))!r}",
-                "_cloud_agent_items = [_cloud_agent_spec['task']] if 'task' in _cloud_agent_spec else _cloud_agent_spec['tasks']",
-                "for _cloud_agent_item in _cloud_agent_items:",
-                "    if not isinstance(_cloud_agent_item, dict) or _cloud_agent_item.get('name') not in _cloud_agent_allowed:",
-                "        _cloud_agent_name = _cloud_agent_item.get('name') if isinstance(_cloud_agent_item, dict) else '<invalid>'",
-                "        raise ValueError(f'Agent profile does not allow task: {_cloud_agent_name}')",
-            ])
-        lines.extend([
             "_cloud_agent_result = _cloud_agent_dispatch(",
             "    _cloud_agent_spec,",
             "    input_root=_CloudAgentPath(_cloud_agent_os.environ['CLOUD_AGENT_INPUT_DIR']),",
@@ -364,7 +353,7 @@ class CloudAgent:
             "print(_cloud_agent_json.dumps(_cloud_agent_result, ensure_ascii=False, separators=(',', ':')))",
             "if _cloud_agent_result.get('status') != 'completed':",
             "    raise SystemExit(2)",
-        ])
+        ]
         return "\n".join(lines)
 
     @staticmethod
@@ -526,10 +515,9 @@ class CloudAgent:
                     "JSON filesystem tasks currently require sandbox execution_mode='full_access'. "
                     "AppContainer does not expose arbitrary host paths to the task dispatcher."
                 )
-            code = self._build_json_task_runner_code(
-                task_spec,
-                allowed_tasks=agent_profile["allowed_tasks"] if agent_profile else None,
-            )
+            # Specialist profiles do not have per-agent tool allowlists.
+            # The same dispatcher capabilities apply to every enabled agent.
+            code = self._build_json_task_runner_code(task_spec)
             task_filename = f"{job_id}_json_task.py"
         else:
             if job_schema == "chat-cloud-job/v3" or operation != "python":
@@ -541,9 +529,9 @@ class CloudAgent:
         if not self.config.snapshot().get("sandbox", {}).get("risk_acknowledged", False):
             raise RuntimeError("Execution risk has not been acknowledged in Cloud Agent settings")
 
+        # Execution time is governed by the job request and the global
+        # sandbox maximum, not by a redundant per-agent timeout setting.
         timeout = max(10, min(86400, int(job.get("timeout_seconds", 1800))))
-        if agent_profile:
-            timeout = min(timeout, int(agent_profile["max_timeout_seconds"]))
         running_path = f"running/{filename}"
         client.write_text(running_path, json.dumps({
             "job_id": job_id, "status": "running", "started_at": _utc_now(),
