@@ -578,6 +578,12 @@ class CloudAgent:
                     raise RuntimeError(f"Не удалось получить локальный секрет {secret_name}.") from exc
                 agent_secrets[secret_name] = secret_value
             secret_values = list(agent_secrets.values())
+            serialized_parameters = json.dumps(parameters, ensure_ascii=False, sort_keys=True)
+            if any(value and value in serialized_parameters for value in secret_values):
+                raise ValueError(
+                    "Параметры задания не должны содержать значения локальных секретов. "
+                    "Передавай только имя секрета и обычные параметры запроса."
+                )
             stream_id_for_paths = str(active_stream.get("id") or "main")
             local_workspace = JOBS_ROOT / "streams" / stream_id_for_paths / job_id
             safe_agent_stream = {
