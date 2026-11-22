@@ -312,7 +312,7 @@ def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
     assert "self._set_active_visibility(False)" in progress.split("def __init__", 1)[1].split("def setRange", 1)[0]
     assert "from app.ui.progress import ActivityDot, FadingLabel, ProgressIndicator" in main
     assert "QProgressBar()" not in main
-    assert main.count("ProgressIndicator()") >= 5
+    assert main.count("ProgressIndicator()") >= 4  # instructions page is no longer part of the UI
 
 
 def test_saved_updater_token_is_masked_locked_and_requires_confirmed_removal():
