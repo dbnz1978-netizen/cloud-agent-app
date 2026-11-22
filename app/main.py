@@ -32,8 +32,7 @@ from app.core.statistics import AgentStatistics
 from app.core.process_lifecycle import ChildProcessSupervisor, create_process_supervisor
 from app.core.secret_store import (
     protect_secret, unprotect_secret, configure_default_vault,
-    unlock_vault, unlock_automatic_vault, convert_vault_to_automatic,
-    lock_vault, VaultUnlockError, VaultMigrationRequired,
+    unlock_automatic_vault, lock_vault,
 )
 from app.core.secret_migration import migrate_legacy_secrets
 from app.core.speech import SpeechNotifier
@@ -59,43 +58,16 @@ def resource_path(*parts: str) -> Path:
 
 
 def _unlock_portable_vault(config: ConfigStore) -> bool:
-    """Open the portable vault without a startup password; migrate legacy v1 once."""
+    """Open the automatically unlocked vault; no master password is requested."""
     configure_default_vault(VAULT_PATH)
     try:
         unlock_automatic_vault()
-    except VaultMigrationRequired:
-        # The old v1 file cannot be decrypted without the password it was
-        # originally protected with. Ask once, then replace it with a random
-        # portable key stored next to the encrypted vault.
-        while True:
-            password, accepted = QInputDialog.getText(
-                None, "Однократный перенос хранилища",
-                "Введи старый мастер-пароль один последний раз. "
-                "После переноса пароль больше никогда не потребуется:",
-                QLineEdit.EchoMode.Password,
-            )
-            if not accepted:
-                return False
-            try:
-                unlock_vault(password)
-                convert_vault_to_automatic()
-                QMessageBox.information(
-                    None, "Хранилище переведено на автоматический режим",
-                    "Старый пароль больше не используется. При следующих запусках Cloud Agent "
-                    "будет открывать хранилище автоматически.",
-                )
-                break
-            except VaultUnlockError as exc:
-                QMessageBox.warning(None, "Не удалось перенести хранилище", str(exc))
-            except Exception as exc:
-                QMessageBox.critical(None, "Ошибка переноса хранилища", str(exc))
-                return False
     except Exception as exc:
         logging.exception("Could not automatically unlock the portable vault")
         QMessageBox.critical(
             None, "Не удалось открыть хранилище секретов",
-            f"{exc}\n\nНе удаляй data/vault/secrets.vault и data/vault/secrets.vault.key. "
-            "Восстанови оба файла из резервной копии, если один из них повреждён.",
+            f"{exc}\n\nПроверь файлы data/vault/secrets.vault и data/vault/secrets.vault.key. "
+            "Для переноса на другой компьютер нужно копировать оба файла вместе с папкой приложения.",
         )
         return False
 
@@ -108,7 +80,7 @@ def _unlock_portable_vault(config: ConfigStore) -> bool:
                 + "\n".join(report["warnings"][:10]),
             )
         elif report.get("migrated"):
-            logging.info("Migrated %s legacy secret(s) into the portable vault", report["migrated"])
+            logging.info("Migrated %s legacy secret(s) into the passwordless vault", report["migrated"])
     except Exception:
         logging.exception("Could not migrate legacy credentials into the portable vault")
         QMessageBox.warning(
