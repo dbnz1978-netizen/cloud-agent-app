@@ -100,4 +100,4 @@ def test_copyable_prompt_contains_id_allowed_tasks_streams_and_python_rule():
     assert "filesystem.find" in prompt
     assert "https://shop.example" not in prompt  # profile only has main-stream access
     assert "Произвольный Python-код запрещён" in prompt
-    assert "не помещай пароли" in prompt
+    assert "Не помещай пароли" in prompt
