@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
     QTableWidget,
-    QTableWidgetItem,
     QHeaderView,
 )
 
@@ -192,8 +191,7 @@ class AgentEditDialog(QDialog):
         self.secrets_table.setCellWidget(row, 0, name_input)
         self.secrets_table.setCellWidget(row, 1, placeholder_input)
         self.secrets_table.setCellWidget(row, 2, value_input)
-        self.secrets_table.setItem(row, 0, QTableWidgetItem())
-        self.secrets_table.item(row, 0).setData(Qt.ItemDataRole.UserRole, reference)
+        name_input.setProperty("secret_reference", reference)
         self.secrets_table.setRowHeight(row, 48)
         name_input.textChanged.connect(lambda value, target=placeholder_input: self._set_placeholder(target, value))
         if name:
@@ -232,8 +230,7 @@ class AgentEditDialog(QDialog):
             name = str(name_widget.text() if name_widget else "").strip().upper()
             placeholder = str(placeholder_widget.text() if placeholder_widget else "").strip()
             secret_value = str(value_widget.text() if value_widget else "")
-            item = self.secrets_table.item(row, 0)
-            reference = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+            reference = str(name_widget.property("secret_reference") or "") if name_widget else ""
             if not name and not placeholder and not secret_value and not reference:
                 continue
             if secret_value:
