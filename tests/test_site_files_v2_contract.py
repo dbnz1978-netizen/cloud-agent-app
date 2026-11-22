@@ -40,6 +40,20 @@ def test_site_files_v2_accepts_database_and_backup_restore_requests():
         "statements": [{"sql": "UPDATE products SET price = ? WHERE id = ?", "params": [1200, 7]}],
     })
     assert write["statements"][0]["sql"].startswith("UPDATE")
+    retry_id = "db-operation-20261122-0001"
+    write_with_retry = _validate_site_files_payload({
+        "op": "db_execute", "operation_id": retry_id,
+        "statements": [
+            {"sql": "INSERT INTO products (title) VALUES (?)", "params": ["Item"]},
+            {"sql": "INSERT INTO product_specs (product_id, name) VALUES (?, ?)",
+             "params": [{"$ref": {"statement": 1, "field": "last_insert_id"}}, "Engine"]},
+        ],
+    })
+    assert write_with_retry["operation_id"] == retry_id
+    group = _validate_site_files_payload({
+        "op": "db_backup_restore_group", "backup_ids": ["a" * 32, "b" * 32],
+    })
+    assert len(group["backup_ids"]) == 2
     backup_list = _validate_site_files_payload({"op": "db_backup_list", "limit": 20, "cursor": 0})
     assert backup_list["limit"] == 20
     backup_restore = _validate_site_files_payload({
@@ -64,6 +78,9 @@ def test_site_files_v2_accepts_database_and_backup_restore_requests():
     {"op": "backup_restore", "backup_id": "private-backups/../secret", "destination": "app/a.php"},
     {"op": "db_execute", "statements": []},
     {"op": "db_execute", "statements": ["DROP TABLE products"]},
+    {"op": "db_execute", "operation_id": "short", "statements": ["INSERT INTO t (v) VALUES (?)"]},
+    {"op": "db_backup_restore_group", "backup_ids": []},
+    {"op": "db_backup_restore_group", "backup_ids": ["../invalid"]},
     {"op": "db_backup_restore", "backup_id": "../not-a-backup"},
     {"op": "db_backup_delete", "backup_id": "invalid"},
     {"op": "zip_extract", "path": "backup.zip", "destination": "../outside"},
@@ -71,6 +88,56 @@ def test_site_files_v2_accepts_database_and_backup_restore_requests():
 def test_site_files_v2_rejects_malformed_or_escaping_requests(payload):
     with pytest.raises(NetworkPolicyError):
         _validate_site_files_payload(payload)
+
+
+def test_db_retry_and_group_restore_methods_forward_exact_payloads():
+    from sandbox.sbx import _SiteFilesV2
+
+    class FakeLegacy:
+        def __init__(self):
+            self.calls = []
+
+        @staticmethod
+        def _path(path, allow_root=False):
+            return path
+
+        def _call(self, payload):
+            self.calls.append(payload)
+            return {"ok": True, "json": {"ok": True, "fs": {"accepted": True}}}
+
+    legacy = FakeLegacy()
+    api = _SiteFilesV2(legacy)
+    api.db_execute(
+        [{"sql": "INSERT INTO parent (title) VALUES (?)", "params": ["one"]}],
+        operation_id="db-operation-20261122-0002",
+    )
+    api.db_backup_restore_group(["a" * 32, "b" * 32])
+
+    assert legacy.calls == [
+        {
+            "op": "db_execute",
+            "statements": [{"sql": "INSERT INTO parent (title) VALUES (?)", "params": ["one"]}],
+            "operation_id": "db-operation-20261122-0002",
+        },
+        {"op": "db_backup_restore_group", "backup_ids": ["a" * 32, "b" * 32]},
+    ]
+
+
+def test_db_execute_omits_operation_id_when_not_requested():
+    from sandbox.sbx import _SiteFilesV2
+
+    class FakeLegacy:
+        def __init__(self):
+            self.calls = []
+
+        def _call(self, payload):
+            self.calls.append(payload)
+            return {"ok": True, "json": {"ok": True, "fs": {"accepted": True}}}
+
+    legacy = FakeLegacy()
+    api = _SiteFilesV2(legacy)
+    api.db_execute(["INSERT INTO t (v) VALUES ('x')"])
+    assert legacy.calls == [{"op": "db_execute", "statements": ["INSERT INTO t (v) VALUES ('x')"]}]
 
 
 def _site_files_v2_with_pages(pages):
