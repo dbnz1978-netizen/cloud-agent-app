@@ -2822,7 +2822,7 @@ class MainWindow(QMainWindow):
     def exit_application(self) -> None:
         if self._allow_real_close:
             return
-        if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy:
+        if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy or self._workspace_sync_busy:
             QMessageBox.information(
                 self, "Операция ещё выполняется",
                 "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки подключения, обновления, инструкций или синхронизации рабочих репозиториев.",
