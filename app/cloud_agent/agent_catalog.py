@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -32,9 +33,24 @@ def build_agent_catalog(cloud_config: dict, *, agents_root: Path | None = None) 
             module_ready = False
             if script_available:
                 source = script.read_text(encoding="utf-8")
+                module_tree = ast.parse(source, filename=str(script))
+                run_function = next(
+                    (
+                        node for node in module_tree.body
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and node.name == "run"
+                    ),
+                    None,
+                )
                 module_ready = (
-                    "def run(" in source
-                    and "raise NotImplementedError" not in source
+                    isinstance(run_function, ast.FunctionDef)
+                    and not any(
+                        isinstance(node, ast.Raise)
+                        and isinstance(node.exc, ast.Call)
+                        and isinstance(node.exc.func, ast.Name)
+                        and node.exc.func.id == "NotImplementedError"
+                        for node in ast.walk(run_function)
+                    )
                 )
         except (OSError, UnicodeDecodeError, ValueError):
             script_available = False
