@@ -30,9 +30,10 @@ from app.core.agents import (
     normalize_agent_record,
     normalize_agent_records,
     slugify_agent_id,
+    validate_agent_public_text,
 )
 from app.core.agent_workspace import ensure_agent_workspace, agent_workspace_path
-from app.core.secret_store import protect_secret, delete_secret_reference
+from app.core.secret_store import protect_secret, delete_secret_reference, unprotect_secret
 
 
 class AgentEditDialog(QDialog):
@@ -266,6 +267,11 @@ class AgentEditDialog(QDialog):
                 "secrets": self._read_secrets(),
                 "enabled": self.enabled_input.isChecked(),
             }
+            secret_values = [
+                unprotect_secret(item["reference"])
+                for item in candidate["secrets"]
+            ]
+            validate_agent_public_text(candidate, secret_values)
             self.agent_data = normalize_agent_record(candidate)
         except Exception as exc:
             self.cleanup_pending_secrets()
