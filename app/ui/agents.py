@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtCore import Qt, Signal, QSize, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -20,6 +21,9 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QVBoxLayout,
     QWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
 )
 
 from app.core.agents import (
@@ -28,56 +32,67 @@ from app.core.agents import (
     normalize_agent_records,
     slugify_agent_id,
 )
+from app.core.agent_workspace import ensure_agent_workspace, agent_workspace_path
+from app.core.secret_store import protect_secret, delete_secret_reference
 
 
 class AgentEditDialog(QDialog):
-    """Compact editor for an unrestricted specialist profile."""
+    """Single-page agent editor for profile, instructions and local secrets."""
 
     def __init__(self, cloud_config: dict, agent: dict | None = None, parent=None):
         super().__init__(parent)
         self.agent = deepcopy(agent or {})
         self.setWindowTitle("Изменение агента" if agent else "Создание агента")
-        self.setMinimumSize(650, 600)
-        self.resize(760, 720)
+        self.setMinimumSize(780, 820)
+        self.resize(900, 920)
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         self._auto_id = not bool(agent)
+        self._created_secret_refs: list[str] = []
+        self._old_secret_refs = {
+            str(item.get("reference") or "")
+            for item in self.agent.get("secrets", [])
+            if isinstance(item, dict) and item.get("reference")
+        }
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(12)
 
         intro = QLabel(
-            "Определи специализацию и инструкции агента. Отдельные ограничения на операции и рабочие потоки "
-            "не задаются: агент использует все возможности, доступные основному ИИ и Cloud Agent."
+            "На этой странице задаются роль агента, инструкция и его локальные секреты. "
+            "Настоящие ключи не публикуются в GitHub и не передаются ChatGPT."
         )
         intro.setWordWrap(True)
         intro.setObjectName("PageSubtitle")
         root.addWidget(intro)
 
-        identity = QGroupBox("Профиль специалиста")
+        identity = QGroupBox("Основная информация")
         form = QFormLayout(identity)
         form.setContentsMargins(15, 16, 15, 15)
         form.setHorizontalSpacing(16)
         form.setVerticalSpacing(10)
 
         self.name_input = QLineEdit(str(self.agent.get("name") or ""))
-        self.name_input.setPlaceholderText("Например: Специалист по сайтам")
+        self.name_input.setPlaceholderText("Например: Специалист DeepSeek")
         form.addRow("Название", self.name_input)
 
         self.id_input = QLineEdit(str(self.agent.get("id") or ""))
         self.id_input.setPlaceholderText("Создаётся автоматически из названия")
-        self.id_input.setToolTip("Внутренний идентификатор профиля. Создаётся автоматически.")
+        self.id_input.setToolTip("Внутренний ID и имя локальной папки агента.")
+        if agent:
+            self.id_input.setReadOnly(True)
+            self.id_input.setToolTip("ID уже созданного агента нельзя менять: он связан с локальной папкой кода.")
         form.addRow("ID", self.id_input)
 
         self.role_input = QLineEdit(str(self.agent.get("role") or ""))
-        self.role_input.setPlaceholderText("Например: Разработка и обслуживание сайтов")
+        self.role_input.setPlaceholderText("Например: Запросы к API DeepSeek")
         form.addRow("Специализация", self.role_input)
 
         self.description_input = QLineEdit(str(self.agent.get("description") or ""))
-        self.description_input.setPlaceholderText("Краткое описание задач специалиста")
-        form.addRow("Описание", self.description_input)
+        self.description_input.setPlaceholderText("Кратко: для каких задач нужен агент")
+        form.addRow("Краткое описание", self.description_input)
 
-        self.enabled_input = QCheckBox("Агент включён")
+        self.enabled_input = QCheckBox("Агент включён и доступен для вызова")
         self.enabled_input.setChecked(bool(self.agent.get("enabled", True)))
         form.addRow("Состояние", self.enabled_input)
 
@@ -85,27 +100,63 @@ class AgentEditDialog(QDialog):
         self.id_input.textEdited.connect(self._lock_id)
         root.addWidget(identity)
 
-        instructions_group = QGroupBox("Инструкции для агента")
+        instructions_group = QGroupBox("Инструкция для ChatGPT")
         instructions_layout = QVBoxLayout(instructions_group)
         instructions_layout.setContentsMargins(15, 16, 15, 15)
-
         self.instructions_input = QTextEdit()
-        self.instructions_input.setMinimumHeight(240)
+        self.instructions_input.setMinimumHeight(190)
         self.instructions_input.setPlaceholderText(
-            "Подробно опиши специализацию, порядок работы, требования к качеству, "
-            "как проверять результат и в каком виде отчитываться основному ИИ."
+            "Опиши назначение агента, доступные операции, параметры, которые нужно передавать, "
+            "порядок работы и формат ожидаемого результата. Секреты указывай только через кодовые слова, "
+            "например {{DEEPSEEK_API_KEY}}."
         )
         self.instructions_input.setPlainText(str(self.agent.get("instructions") or ""))
         instructions_layout.addWidget(self.instructions_input)
-
-        instructions_note = QLabel(
-            "Эти инструкции будут добавлены к поручениям основного ИИ. Все доступные приложению инструменты "
-            "и рабочие потоки остаются доступны без отдельных переключателей в профиле."
+        note = QLabel(
+            "Эта инструкция и перечень кодовых слов попадут в каталог GitHub. "
+            "Значения API-ключей и паролей в каталог не попадают."
         )
-        instructions_note.setWordWrap(True)
-        instructions_note.setObjectName("PageSubtitle")
-        instructions_layout.addWidget(instructions_note)
+        note.setWordWrap(True)
+        note.setObjectName("PageSubtitle")
+        instructions_layout.addWidget(note)
         root.addWidget(instructions_group, 1)
+
+        secrets_group = QGroupBox("Секреты агента — только на этом компьютере")
+        secrets_layout = QVBoxLayout(secrets_group)
+        secrets_layout.setContentsMargins(15, 16, 15, 15)
+        self.secrets_table = QTableWidget(0, 3)
+        self.secrets_table.setHorizontalHeaderLabels(["Имя секрета", "Кодовое слово в инструкции", "Значение ключа"])
+        self.secrets_table.verticalHeader().setVisible(False)
+        self.secrets_table.setAlternatingRowColors(True)
+        self.secrets_table.setMinimumHeight(150)
+        self.secrets_table.setWordWrap(True)
+        self.secrets_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.secrets_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.secrets_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        secrets_layout.addWidget(self.secrets_table)
+        secret_actions = QHBoxLayout()
+        add_secret = QPushButton("Добавить секрет")
+        add_secret.clicked.connect(self._add_secret_row)
+        secret_actions.addWidget(add_secret)
+        secret_actions.addStretch(1)
+        secrets_layout.addLayout(secret_actions)
+        secret_note = QLabel(
+            "Имя вводи латинскими заглавными буквами, например DEEPSEEK_API_KEY. "
+            "Кодовое слово создаётся автоматически. При редактировании оставь поле значения пустым, "
+            "чтобы сохранить уже записанный ключ."
+        )
+        secret_note.setWordWrap(True)
+        secret_note.setObjectName("PageSubtitle")
+        secrets_layout.addWidget(secret_note)
+        root.addWidget(secrets_group)
+
+        for item in self.agent.get("secrets", []):
+            if isinstance(item, dict):
+                self._add_secret_row(
+                    name=str(item.get("name") or ""),
+                    placeholder=str(item.get("placeholder") or ""),
+                    reference=str(item.get("reference") or ""),
+                )
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -122,18 +173,108 @@ class AgentEditDialog(QDialog):
     def _lock_id(self, _text: str) -> None:
         self._auto_id = False
 
+    def _add_secret_row(self, *, name: str = "", placeholder: str = "", reference: str = "") -> None:
+        row = self.secrets_table.rowCount()
+        self.secrets_table.insertRow(row)
+        name_input = QLineEdit(name)
+        name_input.setPlaceholderText("DEEPSEEK_API_KEY")
+        placeholder_input = QLineEdit(placeholder)
+        placeholder_input.setPlaceholderText("{{DEEPSEEK_API_KEY}}")
+        placeholder_input.setReadOnly(bool(reference))
+        value_input = QLineEdit()
+        value_input.setEchoMode(QLineEdit.EchoMode.Password)
+        value_input.setPlaceholderText(
+            "Ключ сохранён — пустое поле оставит его без изменений"
+            if reference else "Вставь API-ключ или пароль"
+        )
+        value_input.setClearButtonEnabled(True)
+        remove_button = QPushButton("Удалить")
+        remove_button.clicked.connect(lambda _checked=False, target=row: self._remove_secret_row(target))
+        self.secrets_table.setCellWidget(row, 0, name_input)
+        self.secrets_table.setCellWidget(row, 1, placeholder_input)
+        self.secrets_table.setCellWidget(row, 2, value_input)
+        self.secrets_table.setItem(row, 0, QTableWidgetItem())
+        self.secrets_table.setItem(row, 1, QTableWidgetItem())
+        self.secrets_table.setItem(row, 2, QTableWidgetItem())
+        self.secrets_table.item(row, 0).setData(Qt.ItemDataRole.UserRole, reference)
+        self.secrets_table.setRowHeight(row, 48)
+        name_input.textChanged.connect(lambda value, target=row: self._suggest_placeholder(target, value))
+        if name:
+            self._suggest_placeholder(row, name)
+
+    def _suggest_placeholder(self, row: int, name: str) -> None:
+        if row >= self.secrets_table.rowCount():
+            return
+        placeholder = self.secrets_table.cellWidget(row, 1)
+        if placeholder is None or placeholder.isReadOnly():
+            return
+        normalized = "".join(ch for ch in str(name).upper() if ch.isalnum() or ch == "_")
+        placeholder.setText("{{" + normalized + "}}" if normalized else "")
+
+    def _remove_secret_row(self, row: int) -> None:
+        if 0 <= row < self.secrets_table.rowCount():
+            self.secrets_table.removeRow(row)
+            # Reconnect row-indexed remove buttons after the table shifts.
+            for current in range(self.secrets_table.rowCount()):
+                button = self.secrets_table.cellWidget(current, 2)
+                if isinstance(button, QPushButton):
+                    button.clicked.disconnect()
+            for current in range(self.secrets_table.rowCount()):
+                value_widget = self.secrets_table.cellWidget(current, 2)
+                if value_widget is None:
+                    continue
+                # The delete control is stored as a cell widget in the last column only
+                # when using the compact row layout below; all active rows remain editable.
+            # Removed references are cleaned after the new config is saved.
+
+    def _read_secrets(self) -> list[dict]:
+        rows = []
+        for row in range(self.secrets_table.rowCount()):
+            name_widget = self.secrets_table.cellWidget(row, 0)
+            placeholder_widget = self.secrets_table.cellWidget(row, 1)
+            value_widget = self.secrets_table.cellWidget(row, 2)
+            name = str(name_widget.text() if name_widget else "").strip().upper()
+            placeholder = str(placeholder_widget.text() if placeholder_widget else "").strip()
+            secret_value = str(value_widget.text() if value_widget else "")
+            item = self.secrets_table.item(row, 0)
+            reference = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+            if not name and not placeholder and not secret_value and not reference:
+                continue
+            if secret_value:
+                reference = protect_secret(secret_value, label=f"Секрет агента {self.id_input.text().strip()}: {name}")
+                self._created_secret_refs.append(reference)
+            if not reference:
+                raise ValueError(f"Для секрета {name or 'без имени'} нужно ввести значение.")
+            rows.append({
+                "name": name,
+                "placeholder": placeholder,
+                "label": name,
+                "reference": reference,
+            })
+        return rows
+
+    def cleanup_pending_secrets(self) -> None:
+        for reference in self._created_secret_refs:
+            try:
+                delete_secret_reference(reference)
+            except Exception:
+                pass
+        self._created_secret_refs.clear()
+
     def _validate_and_accept(self) -> None:
-        candidate = {
-            "id": self.id_input.text().strip().lower(),
-            "name": self.name_input.text().strip(),
-            "role": self.role_input.text().strip(),
-            "description": self.description_input.text().strip(),
-            "instructions": self.instructions_input.toPlainText().strip(),
-            "enabled": self.enabled_input.isChecked(),
-        }
         try:
+            candidate = {
+                "id": self.id_input.text().strip().lower(),
+                "name": self.name_input.text().strip(),
+                "role": self.role_input.text().strip(),
+                "description": self.description_input.text().strip(),
+                "instructions": self.instructions_input.toPlainText().strip(),
+                "secrets": self._read_secrets(),
+                "enabled": self.enabled_input.isChecked(),
+            }
             self.agent_data = normalize_agent_record(candidate)
-        except ValueError as exc:
+        except Exception as exc:
+            self.cleanup_pending_secrets()
             QMessageBox.warning(self, "Проверь профиль агента", str(exc))
             return
         self.accept()
@@ -150,22 +291,12 @@ class AgentsPage(QWidget):
         root.setSpacing(12)
 
         intro = QLabel(
-            "Создавай собственных специалистов с отдельными ролями и инструкциями. Все агенты используют "
-            "возможности основного ИИ и Cloud Agent без персональных списков разрешённых операций и потоков."
+            "Создавай агентов на одной странице: описание, инструкция, локальный Python-код и секреты. "
+            "ChatGPT запускает их только по прямому запросу пользователя."
         )
         intro.setObjectName("PageSubtitle")
         intro.setWordWrap(True)
         root.addWidget(intro)
-
-        security = QGroupBox("Как работают агенты")
-        security_layout = QVBoxLayout(security)
-        security_layout.setContentsMargins(15, 13, 15, 13)
-        security_layout.addWidget(QLabel(
-            "Модель и основной диалог выбираются в ChatGPT. Агент выполняет поручения основного ИИ "
-            "и использует все функции и рабочие потоки, доступные Cloud Agent. Общие ограничения "
-            "песочницы, Windows и подключённых сервисов одинаковы для всех агентов."
-        ))
-        root.addWidget(security)
 
         self.list_widget = QListWidget()
         self.list_widget.setObjectName("StreamList")
@@ -186,9 +317,11 @@ class AgentsPage(QWidget):
         self.toggle_button.clicked.connect(self._toggle)
         self.remove_button = QPushButton("Удалить")
         self.remove_button.clicked.connect(self._remove)
+        self.open_code_button = QPushButton("Открыть код агента")
+        self.open_code_button.clicked.connect(self._open_code_folder)
         self.copy_button = QPushButton("Копировать инструкцию")
         self.copy_button.clicked.connect(self._copy_prompt)
-        for button in (self.add_button, self.edit_button, self.toggle_button, self.remove_button, self.copy_button):
+        for button in (self.add_button, self.edit_button, self.toggle_button, self.remove_button, self.open_code_button, self.copy_button):
             actions.addWidget(button)
         actions.addStretch(1)
         root.addLayout(actions)
@@ -219,12 +352,13 @@ class AgentsPage(QWidget):
             return
         selected_row = 0
         for index, record in enumerate(records):
-            status = "включён" if record["enabled"] else "отключён"
+            state = "включён" if record["enabled"] else "отключён"
+            secret_count = len(record.get("secrets", []))
             item = QListWidgetItem(
-                f"{record['name']}  ·  {record['role']}\n"
-                f"ID: {record['id']}  ·  {status}"
+                f"{record['name']} · {record['role']}\n"
+                f"ID: {record['id']} · {state} · секретов: {secret_count}"
             )
-            item.setSizeHint(QSize(0, 62))
+            item.setSizeHint(QSize(0, 66))
             item.setData(Qt.ItemDataRole.UserRole, record["id"])
             item.setToolTip(record["description"] or record["instructions"][:500])
             self.list_widget.addItem(item)
@@ -235,9 +369,10 @@ class AgentsPage(QWidget):
         else:
             self.list_widget.setCurrentRow(-1)
         self.status.setText(
-            f"Создано агентов: {len(records)} из 100. Профили сохраняются в папке приложения и переносятся вместе с ней."
+            f"Создано агентов: {len(records)} из 100. Код и ключи остаются в локальной папке приложения; "
+            "в GitHub публикуются только инструкции и список кодовых слов."
             if records else
-            "Пока нет ни одного агента. Нажми «Добавить агента», чтобы создать первый профиль."
+            "Пока агентов нет. Добавь первого специалиста — локальная папка кода создастся автоматически."
         )
         self._update_actions(self.list_widget.currentRow())
 
@@ -251,24 +386,45 @@ class AgentsPage(QWidget):
     def _update_actions(self, row: int) -> None:
         agent = self._selected() if row >= 0 else None
         enabled = agent is not None
-        for control in (self.edit_button, self.remove_button, self.copy_button):
+        for control in (self.edit_button, self.remove_button, self.copy_button, self.open_code_button):
             control.setEnabled(enabled)
         self.toggle_button.setEnabled(enabled)
         self.toggle_button.setText("Отключить" if agent and agent["enabled"] else "Включить")
 
+    @staticmethod
+    def _secret_refs(records: list[dict]) -> set[str]:
+        return {
+            str(secret.get("reference") or "")
+            for record in records for secret in record.get("secrets", [])
+            if secret.get("reference")
+        }
+
     def _save_records(self, records: list[dict]) -> None:
+        previous = self._records()
         normalized = normalize_agent_records({"agents": records})
+        for record in normalized:
+            ensure_agent_workspace(record["id"])
         self.config.save({"cloud_agent": {"agents": normalized}})
+        previous_refs = self._secret_refs(previous)
+        current_refs = self._secret_refs(normalized)
+        for reference in previous_refs - current_refs:
+            try:
+                delete_secret_reference(reference)
+            except Exception:
+                pass
         self.refresh()
         self.agentsChanged.emit()
 
     def _add(self) -> None:
         dialog = AgentEditDialog(self._cloud_config(), parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            dialog.cleanup_pending_secrets()
             return
         try:
             self._save_records([*self._records(), dialog.agent_data])
+            dialog._created_secret_refs.clear()
         except Exception as exc:
+            dialog.cleanup_pending_secrets()
             QMessageBox.critical(self, "Не удалось сохранить агента", str(exc))
 
     def _edit(self) -> None:
@@ -277,6 +433,7 @@ class AgentsPage(QWidget):
             return
         dialog = AgentEditDialog(self._cloud_config(), selected, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            dialog.cleanup_pending_secrets()
             return
         try:
             records = [
@@ -284,7 +441,9 @@ class AgentsPage(QWidget):
                 for item in self._records()
             ]
             self._save_records(records)
+            dialog._created_secret_refs.clear()
         except Exception as exc:
+            dialog.cleanup_pending_secrets()
             QMessageBox.critical(self, "Не удалось сохранить изменения", str(exc))
 
     def _toggle(self) -> None:
@@ -308,16 +467,37 @@ class AgentsPage(QWidget):
         answer = QMessageBox.question(
             self, "Удалить агента?",
             f"Удалить профиль «{selected['name']}» ({selected['id']})?\n"
-            "Уже созданные задания и результаты в рабочем хранилище не изменятся.",
+            "Локальный Python-код и секреты этого агента также будут удалены. "
+            "Уже отправленные задания и завершённые отчёты не изменятся.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
         try:
-            self._save_records([item for item in self._records() if item["id"] != selected["id"]])
+            remaining = [item for item in self._records() if item["id"] != selected["id"]]
+            self._save_records(remaining)
+            # Remove only this profile's local module folder after the catalog/config save.
+            folder = agent_workspace_path(selected["id"])
+            if folder.exists() and not folder.is_symlink():
+                import shutil
+                shutil.rmtree(folder)
         except Exception as exc:
             QMessageBox.critical(self, "Не удалось удалить агента", str(exc))
+
+    def _open_code_folder(self) -> None:
+        selected = self._selected()
+        if selected is None:
+            return
+        try:
+            folder = ensure_agent_workspace(selected["id"])
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+            self.status.setText(
+                f"Локальный код агента открыт: {folder}. Файл для редактирования: agent.py. "
+                "Этот файл не публикуется в GitHub."
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Не удалось открыть код агента", str(exc))
 
     def _copy_prompt(self) -> None:
         selected = self._selected()
