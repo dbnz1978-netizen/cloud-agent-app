@@ -9,12 +9,13 @@ from pathlib import Path, PurePosixPath
 FORBIDDEN_NAMES = {
     "config.json", "sbx_config.json", ".env",
     "cloud_agent_stats.json", "cloud_agent_control.json",
-    "cloud-agent.lock", ".deepseekchat_service_token",
+    "cloud-agent.lock", ".deepseekchat_service_token", "portable.mode",
 }
 FORBIDDEN_PREFIXES = (
     "sandbox/python/", "sandbox/libs/", "sandbox/browser/",
     "sandbox/.deepseekchat_service/", "bootstrap/sync_backups/",
     "repository_sync/", "jobs/", "updates/", "source-bundle/",
+    "data/", "files/", "backups/", "cache/",
 )
 
 

@@ -62,3 +62,12 @@ def test_updater_never_replaces_user_vault_or_portable_user_data():
     assert _normalize_archive_path("files/generated.png", "") is None
     assert _normalize_archive_path("backups/config-backup.json", "") is None
     assert _normalize_archive_path("cache/temporary.bin", "") is None
+
+
+
+def test_source_package_script_excludes_portable_vault_and_user_data():
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "scripts" / "build_source_package.py").read_text(encoding="utf-8")
+    assert '"data/"' in script
+    assert '"portable.mode"' in script
+    assert '"files/"' in script

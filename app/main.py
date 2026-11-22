@@ -416,20 +416,6 @@ class SettingsDialog(QDialog):
         form.addRow("Интервал получения заданий", self.poll_interval_input)
         connection_layout.addWidget(connection_group)
 
-        vault_group = QGroupBox("Переносимое хранилище секретов")
-        vault_layout = QVBoxLayout(vault_group)
-        vault_note = QLabel(
-            "API-ключи, пароли и ключи хостинга хранятся в зашифрованном файле внутри папки Cloud Agent. "
-            "Для переноса на другой компьютер достаточно скопировать всю папку и ввести тот же мастер-пароль."
-        )
-        vault_note.setWordWrap(True)
-        vault_note.setObjectName("PageSubtitle")
-        vault_layout.addWidget(vault_note)
-        self.change_vault_password_button = QPushButton("Сменить мастер-пароль")
-        self.change_vault_password_button.clicked.connect(self._change_vault_password)
-        vault_layout.addWidget(self.change_vault_password_button, 0, Qt.AlignmentFlag.AlignLeft)
-        connection_layout.addWidget(vault_group)
-
         warning_card = QFrame()
         warning_card.setObjectName("WarningCard")
         warning_layout = QVBoxLayout(warning_card)
@@ -681,35 +667,6 @@ class SettingsDialog(QDialog):
             self._on_setup_failed(worker.error_message)
             return
         self._on_setup_applied(worker.result or {})
-
-    def _change_vault_password(self) -> None:
-        password, accepted = QInputDialog.getText(
-            self, "Смена мастер-пароля", "Новый мастер-пароль (не менее 12 символов):",
-            QLineEdit.EchoMode.Password,
-        )
-        if not accepted:
-            return
-        if len(password) < 12:
-            QMessageBox.warning(self, "Слишком короткий пароль", "Используй не менее 12 символов.")
-            return
-        confirmation, confirmed = QInputDialog.getText(
-            self, "Подтверждение", "Введи новый мастер-пароль ещё раз:",
-            QLineEdit.EchoMode.Password,
-        )
-        if not confirmed:
-            return
-        if password != confirmation:
-            QMessageBox.warning(self, "Пароли не совпадают", "Мастер-пароль не изменён.")
-            return
-        try:
-            change_vault_password(password)
-        except Exception as exc:
-            QMessageBox.critical(self, "Не удалось сменить мастер-пароль", str(exc))
-            return
-        QMessageBox.information(
-            self, "Мастер-пароль изменён",
-            "Хранилище повторно зашифровано. Новый мастер-пароль потребуется при следующем запуске и на других компьютерах.",
-        )
 
     def _on_setup_applied(self, sync_result: dict) -> None:
         pending = self._pending_setup
@@ -1048,6 +1005,7 @@ class MainWindow(QMainWindow):
         ("Голос", "voice"),
         ("Журналы", "logs"),
         ("Обновление", "update"),
+        ("Хранилище", "vault"),
     ]
 
     def __init__(self, config: ConfigStore, process_supervisor: ChildProcessSupervisor,
@@ -1210,6 +1168,7 @@ class MainWindow(QMainWindow):
         self._build_voice_page()
         self._build_logs_page()
         self._build_update_page()
+        self._build_vault_page()
 
         shell_layout.addWidget(sidebar)
         shell_layout.addWidget(main_pane, 1)
@@ -2470,7 +2429,7 @@ class MainWindow(QMainWindow):
             self.update_token_save_button.setEnabled(not configured)
         if hasattr(self, "update_token_check_button"):
             # Rechecking the stored token is allowed; the checker reads it from
-            # DPAPI while the visual marker remains locked.
+            # Keep the secret out of the visible settings field; the portable vault stays unlocked in memory.
             self.update_token_check_button.setEnabled(True)
         if hasattr(self, "update_token_remove_button"):
             self.update_token_remove_button.setEnabled(configured)
@@ -2781,6 +2740,89 @@ class MainWindow(QMainWindow):
             self._on_update_download_failed("Обновлятор не получил загруженные файлы.")
             return
         self._on_update_downloaded(worker.payload)
+
+    def _build_vault_page(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+
+        card = QFrame()
+        card.setObjectName("Card")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(24, 22, 24, 22)
+        card_layout.setSpacing(12)
+        card_layout.addWidget(self._make_label("Переносимое хранилище секретов", "CardTitle"))
+
+        description = QLabel(
+            "API-ключи ИИ-провайдеров, GitHub-токены, ключи обработчиков, пароли FTP/SFTP и баз данных "
+            "хранятся в зашифрованном файле внутри папки Cloud Agent. Основной ИИ и история чатов не получают "
+            "значения этих секретов."
+        )
+        description.setWordWrap(True)
+        description.setObjectName("PageSubtitle")
+        card_layout.addWidget(description)
+
+        self.vault_status_label = QLabel("Хранилище разблокировано на время работы приложения.")
+        self.vault_status_label.setObjectName("StatusValue")
+        card_layout.addWidget(self.vault_status_label)
+
+        path_label = QLabel(f"Файл хранилища: {VAULT_PATH}")
+        path_label.setWordWrap(True)
+        path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        card_layout.addWidget(path_label)
+
+        transfer_note = QLabel(
+            "Для переноса на другой компьютер закрой Cloud Agent и скопируй всю папку приложения. "
+            "На другом компьютере введи тот же мастер-пароль. Повторно добавлять API-ключи и пароли не придётся. "
+            "Мастер-пароль нигде не сохраняется; при его утере расшифровать vault невозможно."
+        )
+        transfer_note.setWordWrap(True)
+        transfer_note.setObjectName("PageSubtitle")
+        card_layout.addWidget(transfer_note)
+
+        actions = QHBoxLayout()
+        self.change_vault_password_button = QPushButton("Сменить мастер-пароль")
+        self.change_vault_password_button.setProperty("primary", True)
+        self.change_vault_password_button.clicked.connect(self._change_vault_master_password)
+        actions.addWidget(self.change_vault_password_button)
+        open_data_button = QPushButton("Открыть папку данных")
+        open_data_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(VAULT_PATH.parent.parent)))
+        )
+        actions.addWidget(open_data_button)
+        actions.addStretch(1)
+        card_layout.addLayout(actions)
+
+        layout.addWidget(card)
+        layout.addStretch(1)
+        self.pages.addWidget(page)
+
+    def _change_vault_master_password(self) -> None:
+        password, accepted = QInputDialog.getText(
+            self, "Смена мастер-пароля", "Новый мастер-пароль (не менее 12 символов):",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted:
+            return
+        if len(password) < 12:
+            QMessageBox.warning(self, "Слишком короткий пароль", "Используй не менее 12 символов.")
+            return
+        confirmation, confirmed = QInputDialog.getText(
+            self, "Подтверждение", "Введи новый мастер-пароль ещё раз:",
+            QLineEdit.EchoMode.Password,
+        )
+        if not confirmed:
+            return
+        if password != confirmation:
+            QMessageBox.warning(self, "Пароли не совпадают", "Мастер-пароль не изменён.")
+            return
+        try:
+            change_vault_password(password)
+        except Exception as exc:
+            QMessageBox.critical(self, "Не удалось сменить мастер-пароль", str(exc))
+            return
+        self.vault_status_label.setText("Мастер-пароль изменён. Хранилище полностью перешифровано.")
 
     def open_log(self) -> None:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
