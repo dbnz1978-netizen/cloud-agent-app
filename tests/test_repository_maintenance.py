@@ -1,8 +1,28 @@
 from __future__ import annotations
 
 from app.cloud_agent.repository_locks import repository_write_lock
-from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan
+from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
 from app.core.statistics import AgentStatistics
+
+
+def test_completed_marker_stream_ids_default_legacy_jobs_to_main():
+    class FakeClient:
+        def read_text(self, path):
+            values = {
+                "completed/main.json": '{"job_id":"main","status":"completed"}',
+                "completed/site.json": '{"job_id":"site","stream_id":"site_shop"}',
+            }
+            return values[path], "sha"
+
+    entries = {
+        "completed/main.json": {"type": "blob", "size": 10},
+        "completed/site.json": {"type": "blob", "size": 10},
+        "running/active.json": {"type": "blob", "size": 10},
+    }
+
+    ownership = read_completed_job_stream_ids(FakeClient(), entries)
+
+    assert ownership == {"main": "main", "site": "site_shop"}
 
 
 def test_cleanup_plan_only_selects_files_for_terminal_jobs():
