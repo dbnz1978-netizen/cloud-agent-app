@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.core.secret_store import (
+    VaultError,
     delete_secret_reference,
     protect_secret,
     unprotect_secret,
@@ -40,7 +41,11 @@ def read_saved_key(config_path: Path) -> tuple[str, str] | None:
         key = unprotect_secret(reference) if reference else str(data.get("api_key") or "").strip()
         if key:
             return key, extract_domain(key)
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, VaultError):
+        # A stale vault reference is equivalent to an unset hosting key. This
+        # can happen after the passwordless-vault transition intentionally
+        # replaced an empty legacy vault. Let startup continue and ask the
+        # owner to enter the hosting key again instead of aborting the app.
         pass
     return None
 
