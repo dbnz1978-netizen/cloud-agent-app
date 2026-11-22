@@ -1,31 +1,31 @@
 {
   "channel": "stable",
-  "latest_version": "1.11.1",
+  "latest_version": "1.12.0",
   "minimum_updater_version": "1.0.0",
-  "minimum_version": "1.11.1",
+  "minimum_version": "1.12.0",
   "packages": {
     "python": {
-      "asset_id": 779599934,
-      "filename": "CloudAgent_Python_Source_v1.11.1.zip",
-      "sha256": "e03f60dd078c31bcb89933597d149de2a8d437210638ed457188a17a4d2ea7d5",
-      "size_bytes": 492690
+      "asset_id": 779884667,
+      "filename": "CloudAgent_Python_Source_v1.12.0.zip",
+      "sha256": "032c5675ea339588756f057489306ff44e8dae93736837d6713dd39404a039ce",
+      "size_bytes": 500490
     },
     "updater": {
-      "asset_id": 779599932,
+      "asset_id": 779884665,
       "filename": "CloudAgentUpdater.exe",
-      "sha256": "65ed70267dc542d26ca4b87a22058c81b444332b54673b9abae95d1a4b818dc3",
-      "size_bytes": 12205026
+      "sha256": "59130e2d7e84b74c3cac57294b03be240a930af8cb688109fdc68307a501be05",
+      "size_bytes": 12208022
     },
     "windows-x64": {
-      "asset_id": 779599925,
-      "filename": "CloudAgent_Windows_x64_v1.11.1.zip",
-      "sha256": "269a0445304bea4c77eababc4e81fb9ecf79f989e2698412a6875f98f7693aeb",
-      "size_bytes": 71145871
+      "asset_id": 779884666,
+      "filename": "CloudAgent_Windows_x64_v1.12.0.zip",
+      "sha256": "d7f1765576b41b5c589ef36343daf5ce96ced158e21344ab3af8279a2810a55f",
+      "size_bytes": 71165525
     }
   },
   "product": "CloudAgent",
-  "published_at": "2026-11-22T16:02:56Z",
-  "release_notes": "## What's Changed\n* Cloud Agent 1.11.1: smooth scrollbars and spacing refinements by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/16\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.11.0...v1.11.1",
-  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.11.1",
+  "published_at": "2026-11-22T17:36:21Z",
+  "release_notes": "## What's Changed\n* Cloud Agent 1.12.0: workspace sync, stream repositories and token guidance by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/17\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.11.1...v1.12.0",
+  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.12.0",
   "schema": "cloud-agent-update-manifest/v2"
 }
