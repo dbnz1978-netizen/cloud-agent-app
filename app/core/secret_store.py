@@ -193,6 +193,25 @@ class PortableVault:
         return key
 
     @_synchronized
+    def create(self, password: str) -> None:
+        """Create a legacy v1 vault for backwards-compatibility tests only."""
+        if self.exists:
+            raise VaultExistsError("Зашифрованное хранилище уже существует.")
+        password = self._validate_password(password)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._salt = secrets.token_bytes(_SALT_LENGTH)
+        self._key = bytearray(
+            self._derive_key(password, self._salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
+        )
+        self._password_based = True
+        self._secrets = {}
+        try:
+            self._write()
+        except Exception:
+            self.lock()
+            raise
+
+    @_synchronized
     def create_automatic(self) -> None:
         """Create a passwordless portable vault and its random sidecar key."""
         if self.exists or self.key_path.exists():
