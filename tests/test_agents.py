@@ -140,3 +140,19 @@ def test_agent_public_metadata_rejects_plaintext_secrets_but_accepts_placeholder
     profile["instructions"] = "Use actual-secret-value for authorization."
     with pytest.raises(ValueError, match="настоящее значение секрета"):
         validate_agent_public_text(profile, ["actual-secret-value"])
+
+
+
+def test_imported_agent_secret_can_be_unconfigured_but_cannot_run():
+    profile = _profile(secrets=[{
+        "name": "SERVICE_API_KEY",
+        "placeholder": "{{SERVICE_API_KEY}}",
+        "label": "SERVICE_API_KEY",
+        "reference": "",
+    }], enabled=False)
+    normalized = normalize_agent_records({"agents": [profile]})[0]
+    assert normalized["secrets"][0]["reference"] == ""
+    assert normalized["enabled"] is False
+
+    with pytest.raises(ValueError, match="не настроены"):
+        resolve_agent_for_job({"agents": [{**profile, "enabled": True}]}, "site-specialist", "main", "python")

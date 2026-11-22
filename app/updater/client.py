@@ -120,12 +120,14 @@ class UpdateClient:
                     f"(минимум {manifest.minimum_updater_version}). Установленная версия: {settings.UPDATER_VERSION}."
                 )
             available = is_newer_version(manifest.version, current_version)
+            required = available and is_newer_version(manifest.minimum_version, current_version)
         except ManifestError as exc:
             raise UpdateError(str(exc)) from exc
         return UpdateCheckResult(
             current_version=current_version,
             latest_version=manifest.version,
             update_available=available,
+            update_required=required,
             manifest=manifest,
         )
 

@@ -19,6 +19,7 @@ class UpdateManifest:
     channel: str
     published_at: str
     minimum_updater_version: str
+    minimum_version: str
     release_notes: str
     release_url: str
     packages: dict[str, UpdateAsset]
@@ -30,4 +31,5 @@ class UpdateCheckResult:
     current_version: str
     latest_version: str
     update_available: bool
+    update_required: bool
     manifest: UpdateManifest

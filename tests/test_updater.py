@@ -21,6 +21,7 @@ def _manifest_document():
         "channel": "stable",
         "latest_version": "1.3.0",
         "minimum_updater_version": "1.0.0",
+        "minimum_version": "1.3.0",
         "published_at": "2026-11-20T00:00:00Z",
         "release_notes": "Исправления и улучшения.",
         "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.3.0",
@@ -35,6 +36,7 @@ def _manifest_document():
 def test_unsigned_manifest_accepts_valid_private_repo_metadata():
     manifest = parse_manifest(_manifest_document())
     assert manifest.version == "1.3.0"
+    assert manifest.minimum_version == "1.3.0"
     assert manifest.packages["python"].asset_id == 101
     assert manifest.packages["updater"].filename == "CloudAgentUpdater.exe"
 
@@ -59,10 +61,35 @@ def test_update_client_check_works_with_only_a_saved_repository_token():
     try:
         result = client.check("1.2.0")
         assert result.update_available is True
+        assert result.update_required is True
         assert result.latest_version == "1.3.0"
         client._require_ready()
     finally:
         client.close()
+
+
+
+def test_update_manifest_can_allow_an_older_installed_version():
+    document = _manifest_document()
+    document["minimum_version"] = "1.2.0"
+    manifest = parse_manifest(document)
+    assert manifest.minimum_version == "1.2.0"
+
+    client = UpdateClient(token="github_pat_test_read_only")
+    client.fetch_manifest_document = Mock(return_value=document)
+    try:
+        result = client.check("1.2.5")
+        assert result.update_available is True
+        assert result.update_required is False
+    finally:
+        client.close()
+
+
+def test_update_manifest_rejects_minimum_version_newer_than_release():
+    document = _manifest_document()
+    document["minimum_version"] = "1.4.0"
+    with pytest.raises(ManifestError, match="не может быть новее"):
+        parse_manifest(document)
 
 
 def test_version_comparison_uses_numeric_semver():

@@ -40,6 +40,9 @@ def parse_manifest(document: dict[str, Any]) -> UpdateManifest:
     _version_tuple(version)
     minimum = str(document.get("minimum_updater_version") or "1.0.0")
     _version_tuple(minimum)
+    minimum_version = str(document.get("minimum_version") or version)
+    if _version_tuple(minimum_version) > _version_tuple(version):
+        raise ManifestError("Минимальная допустимая версия не может быть новее последней версии.")
 
     published_at = str(document.get("published_at") or "")
     if not published_at or len(published_at) > 64:
@@ -79,6 +82,7 @@ def parse_manifest(document: dict[str, Any]) -> UpdateManifest:
         channel="stable",
         published_at=published_at,
         minimum_updater_version=minimum,
+        minimum_version=minimum_version,
         release_notes=notes,
         release_url=release_url,
         packages=packages,

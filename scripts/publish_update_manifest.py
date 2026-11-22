@@ -36,6 +36,12 @@ def build_manifest(release: dict, checksum_text: str) -> dict:
     if not match or release.get("draft") or release.get("prerelease"):
         raise ValueError("Only a published stable vX.Y.Z release can update the stable manifest.")
     version = ".".join(match.groups())
+    minimum_version = os.environ.get("CLOUD_AGENT_MINIMUM_VERSION", version).strip()
+    minimum_match = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", minimum_version)
+    if not minimum_match:
+        raise ValueError("CLOUD_AGENT_MINIMUM_VERSION must use X.Y.Z format.")
+    if tuple(int(part) for part in minimum_match.groups()) > tuple(int(part) for part in match.groups()):
+        raise ValueError("CLOUD_AGENT_MINIMUM_VERSION cannot be newer than the release version.")
 
     assets = {
         str(item.get("name")): item
@@ -86,6 +92,7 @@ def build_manifest(release: dict, checksum_text: str) -> dict:
         "channel": "stable",
         "latest_version": version,
         "minimum_updater_version": "1.0.0",
+        "minimum_version": minimum_version,
         "published_at": str(release.get("published_at") or ""),
         "release_notes": str(release.get("body") or "")[:20000],
         "release_url": str(release.get("html_url") or ""),

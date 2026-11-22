@@ -46,14 +46,15 @@ def normalize_agent_secrets(value: object) -> list[dict]:
             raise ValueError("Имя секрета должно содержать заглавные латинские буквы, цифры и подчёркивания.")
         if placeholder != "{{" + name + "}}":
             raise ValueError(f"Кодовое слово для {name} должно быть " + "{{" + name + "}}.")
-        if not AGENT_SECRET_REF_RE.fullmatch(reference):
-            raise ValueError(f"Для секрета {name} не сохранена локальная зашифрованная ссылка.")
-        if name in seen_names or reference in seen_refs:
+        if reference and not AGENT_SECRET_REF_RE.fullmatch(reference):
+            raise ValueError(f"Для секрета {name} сохранена некорректная локальная зашифрованная ссылка.")
+        if name in seen_names or (reference and reference in seen_refs):
             raise ValueError(f"Секрет {name} повторяется.")
         if len(label) > 120:
             raise ValueError(f"Название секрета {name} слишком длинное.")
         seen_names.add(name)
-        seen_refs.add(reference)
+        if reference:
+            seen_refs.add(reference)
         result.append({"name": name, "placeholder": placeholder, "label": label, "reference": reference})
     return result
 
@@ -143,6 +144,12 @@ def resolve_agent_for_job(
         raise ValueError(f"Агент {requested} не найден в локальном конструкторе.")
     if not profile["enabled"]:
         raise ValueError(f"Агент «{profile['name']}» отключён в приложении.")
+    missing_secrets = [item["name"] for item in profile.get("secrets", []) if not item.get("reference")]
+    if missing_secrets:
+        raise ValueError(
+            "Для агента не настроены секреты: " + ", ".join(missing_secrets)
+            + ". Открой редактирование агента и введи ключи на этом компьютере."
+        )
     if operation not in {"task", "python", "agent"}:
         raise ValueError(f"Формат задания {operation!r} не поддерживается исполнителем Cloud Agent.")
     return profile
