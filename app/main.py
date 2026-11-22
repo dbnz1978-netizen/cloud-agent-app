@@ -2386,7 +2386,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Токен не указан", "Вставь токен или сначала сохрани его.")
             return
         self.update_token_check_button.setEnabled(False)
-        self.update_token_status.setText("Проверяю токен и доступ к cloud-agent-app…")
+        self.update_token_status.setText("Проверяю ключ доступа к источнику обновлений…")
         worker = UpdateTokenCheckThread(token, self)
         worker.checked.connect(self._on_update_token_check_succeeded)
         worker.failed.connect(self._on_update_token_check_failed)
