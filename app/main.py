@@ -39,6 +39,7 @@ from app.core.speech import SpeechNotifier
 from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
 from app.ui.streams import StreamsPage
+from app.ui.agents import AgentsPage
 from app.ui.progress import ActivityDot, FadingLabel, ProgressIndicator
 from app.updater.client import UpdateClient, UpdateError
 from app.updater.integrity import verify_installed_integrity
@@ -1006,6 +1007,7 @@ class MainWindow(QMainWindow):
         ("Журналы", "logs"),
         ("Обновление", "update"),
         ("Хранилище", "vault"),
+        ("Агенты", "agents"),
     ]
 
     def __init__(self, config: ConfigStore, process_supervisor: ChildProcessSupervisor,
@@ -1169,6 +1171,7 @@ class MainWindow(QMainWindow):
         self._build_logs_page()
         self._build_update_page()
         self._build_vault_page()
+        self._build_agents_page()
 
         shell_layout.addWidget(sidebar)
         shell_layout.addWidget(main_pane, 1)
@@ -2797,6 +2800,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(card)
         layout.addStretch(1)
         self.pages.addWidget(page)
+
+    def _build_agents_page(self) -> None:
+        self.agents_page = AgentsPage(self.config, self)
+        self.pages.addWidget(self.agents_page)
 
     def _change_vault_master_password(self) -> None:
         password, accepted = QInputDialog.getText(
