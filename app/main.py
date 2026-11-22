@@ -985,7 +985,6 @@ class MainWindow(QMainWindow):
         ("Голос", "voice"),
         ("Журналы", "logs"),
         ("Обновление", "update"),
-        ("Хранилище", "vault"),
         ("Агенты", "agents"),
     ]
 
@@ -1149,7 +1148,6 @@ class MainWindow(QMainWindow):
         self._build_voice_page()
         self._build_logs_page()
         self._build_update_page()
-        self._build_vault_page()
         self._build_agents_page()
 
         shell_layout.addWidget(sidebar)
@@ -2722,62 +2720,6 @@ class MainWindow(QMainWindow):
             self._on_update_download_failed("Обновлятор не получил загруженные файлы.")
             return
         self._on_update_downloaded(worker.payload)
-
-    def _build_vault_page(self) -> None:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-
-        card = QFrame()
-        card.setObjectName("Card")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(24, 22, 24, 22)
-        card_layout.setSpacing(12)
-        card_layout.addWidget(self._make_label("Хранилище секретов", "CardTitle"))
-
-        description = QLabel(
-            "API-ключи, GitHub-токены, ключи обработчиков и другие секреты хранятся в зашифрованном "
-            "файле. Cloud Agent открывает его автоматически — мастер-пароль при обычном запуске не нужен."
-        )
-        description.setWordWrap(True)
-        description.setObjectName("PageSubtitle")
-        card_layout.addWidget(description)
-
-        self.vault_status_label = QLabel("Хранилище автоматически разблокируется при запуске.")
-        self.vault_status_label.setObjectName("StatusValue")
-        card_layout.addWidget(self.vault_status_label)
-
-        path_label = QLabel(
-            f"Файл данных: {VAULT_PATH}\n"
-            f"Автоматический ключ: {VAULT_PATH.name}.key"
-        )
-        path_label.setWordWrap(True)
-        path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        card_layout.addWidget(path_label)
-
-        transfer_note = QLabel(
-            "При переносе приложения на другой компьютер копируй всю папку Cloud Agent вместе с обоими файлами "
-            "хранилища. Пароль вводить не потребуется. Важно: ключ хранится рядом с зашифрованным файлом, "
-            "поэтому любой, кто получит доступ к обоим файлам, сможет прочитать сохранённые секреты. "
-            "Защищай папку средствами Windows и не отправляй её посторонним."
-        )
-        transfer_note.setWordWrap(True)
-        transfer_note.setObjectName("PageSubtitle")
-        card_layout.addWidget(transfer_note)
-
-        actions = QHBoxLayout()
-        open_data_button = QPushButton("Открыть папку данных")
-        open_data_button.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(VAULT_PATH.parent.parent)))
-        )
-        actions.addWidget(open_data_button)
-        actions.addStretch(1)
-        card_layout.addLayout(actions)
-
-        layout.addWidget(card)
-        layout.addStretch(1)
-        self.pages.addWidget(page)
 
     def _build_agents_page(self) -> None:
         self.agents_page = AgentsPage(self.config, self)
