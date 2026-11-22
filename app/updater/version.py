@@ -14,4 +14,4 @@ def get_current_version() -> str:
         value = ""
     if value and len(value) <= 32 and all(part.isdigit() for part in value.split(".")) and len(value.split(".")) == 3:
         return value
-    return "1.4.2"
+    return "1.6.8"
