@@ -21,7 +21,7 @@ from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.agent import CloudAgent, configure_logging
 from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.instruction_publisher import publish_instructions_to_streams, select_best_instruction_bundle
-from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository
+from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository, sync_workspace_to_streams
 from app.cloud_agent.runtime_manager import ensure_runtime
 from app.core.config import (
     ConfigStore, normalize_poll_seconds, poll_seconds_to_slider_position,
@@ -38,6 +38,7 @@ from app.core.secret_migration import migrate_legacy_secrets
 from app.core.speech import SpeechNotifier
 from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
+from app.ui.help import help_icon
 from app.ui.streams import StreamsPage
 from app.ui.agents import AgentsPage
 from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine
@@ -320,12 +321,13 @@ class SettingsDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 20, 22, 18)
         root.setSpacing(14)
+        heading_row = QHBoxLayout()
         heading = QLabel("Настройки")
         heading.setObjectName("PageTitle")
-        root.addWidget(heading)
-        intro = QLabel("Подключения, безопасность и голосовые уведомления.")
-        intro.setObjectName("PageSubtitle")
-        root.addWidget(intro)
+        heading_row.addWidget(heading)
+        heading_row.addStretch(1)
+        heading_row.addWidget(help_icon("Настройки подключения, безопасность выполнения и голосовые уведомления Windows.", self))
+        root.addLayout(heading_row)
 
         self.tabs = QTabWidget()
         self.tabs.tabBar().setContentsMargins(19, 0, 0, 0)
@@ -335,13 +337,7 @@ class SettingsDialog(QDialog):
         connection_layout = QVBoxLayout(connection_page)
         connection_layout.setContentsMargins(18, 18, 18, 18)
         connection_layout.setSpacing(14)
-        connection_intro = QLabel(
-            "Укажи ключ обработчика и адрес рабочего хранилища. Приложение проверит доступ и сохранит "
-            "параметры подключения. Задания и результаты будут передаваться через выбранное хранилище."
-        )
-        connection_intro.setWordWrap(True)
-        connection_intro.setObjectName("PageSubtitle")
-        connection_layout.addWidget(connection_intro)
+        connection_layout.addWidget(help_icon("Укажи ключ PHP-обработчика и адрес рабочего хранилища. Приложение проверит доступ и сохранит параметры подключения. Задания и результаты будут передаваться через выбранное хранилище.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         connection_group = QGroupBox("Подключение")
         form = QFormLayout(connection_group)
@@ -416,10 +412,7 @@ class SettingsDialog(QDialog):
         voice_layout = QVBoxLayout(voice_page)
         voice_layout.setContentsMargins(18, 18, 18, 18)
         voice_layout.setSpacing(12)
-        voice_intro = QLabel("Настрой, какие события озвучивать, а также громкость и скорость произношения.")
-        voice_intro.setWordWrap(True)
-        voice_intro.setObjectName("PageSubtitle")
-        voice_layout.addWidget(voice_intro)
+        voice_layout.addWidget(help_icon("Настрой, какие события озвучивать, а также громкость и скорость произношения.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         speech_cfg = config.snapshot().get("speech", {})
         speech_group = QGroupBox("Голосовые уведомления")
@@ -495,13 +488,7 @@ class SettingsDialog(QDialog):
         self.speech_test_button.setProperty("primary", True)
         self.speech_test_button.clicked.connect(self._test_speech)
         speech_layout.addWidget(self.speech_test_button, 0, Qt.AlignmentFlag.AlignLeft)
-        speech_hint = QLabel(
-            "0 — обычная скорость; отрицательные значения замедляют речь, положительные ускоряют. "
-            "Используется установленный голос Windows."
-        )
-        speech_hint.setWordWrap(True)
-        speech_hint.setObjectName("PageSubtitle")
-        speech_layout.addWidget(speech_hint)
+        speech_layout.addWidget(help_icon("0 — обычная скорость; отрицательные значения замедляют речь, положительные ускоряют. Используется установленный голос Windows.", self), 0, Qt.AlignmentFlag.AlignRight)
         self.speech_enabled.toggled.connect(
             lambda enabled: [control.setEnabled(enabled) for control in (*event_controls.values(), self.speech_volume, self.speech_rate)]
         )
@@ -908,6 +895,21 @@ class InstructionsPublishThread(QThread):
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
 
+class WorkspaceSyncThread(QThread):
+    synced = Signal(object)
+    failed = Signal(str)
+    def __init__(self, cloud_config: dict, primary_token: str, parent=None):
+        super().__init__(parent)
+        self.cloud_config = dict(cloud_config or {})
+        self.primary_token = str(primary_token or '')
+    def run(self) -> None:
+        try:
+            result = sync_workspace_to_streams(self.cloud_config, self.primary_token, APP_ROOT / 'bootstrap' / 'package', APP_ROOT / 'bootstrap' / 'sync_backups')
+            self.synced.emit(result)
+        except Exception as exc:
+            self.failed.emit(f'{type(exc).__name__}: {exc}')
+
+
 class UpdateTokenCheckThread(QThread):
     checked = Signal(str)
     failed = Signal(str)
@@ -1019,6 +1021,8 @@ class MainWindow(QMainWindow):
         self._instructions_publish_busy = False
         self._instructions_publish_pending = False
         self._instructions_publish_thread: InstructionsPublishThread | None = None
+        self._workspace_sync_busy = False
+        self._workspace_sync_thread: WorkspaceSyncThread | None = None
         self._update_check_busy = False
         self._update_download_busy = False
         self._restart_poll_timer: QTimer | None = None
@@ -1364,13 +1368,7 @@ class MainWindow(QMainWindow):
         self.poll_interval_input.sliderReleased.connect(self._save_poll_interval)
         form.addRow("Интервал получения заданий", self.poll_interval_input)
         card_layout.addLayout(form)
-        inheritance_note = QLabel(
-            "Этот основной токен используется потоками по умолчанию, если для них не задан индивидуальный токен. "
-            "Токен обновления приложения хранится отдельно и никогда не используется для очередей."
-        )
-        inheritance_note.setWordWrap(True)
-        inheritance_note.setObjectName("PageSubtitle")
-        card_layout.addWidget(inheritance_note)
+        card_layout.addWidget(help_icon("Этот основной токен используется потоками по умолчанию, если для них не задан индивидуальный токен. Токен обновления приложения хранится отдельно и никогда не используется для очередей.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         token_options = QHBoxLayout()
         self.github_show_token = QCheckBox("Показать секреты")
@@ -1379,13 +1377,7 @@ class MainWindow(QMainWindow):
         token_options.addStretch(1)
         card_layout.addLayout(token_options)
 
-        note = QLabel(
-            "Токен доступа хранится локально в защищённом виде. Ключ обработчика также остаётся на этом компьютере. "
-            "Секреты не отправляются в рабочее хранилище."
-        )
-        note.setWordWrap(True)
-        note.setObjectName("PageSubtitle")
-        card_layout.addWidget(note)
+        card_layout.addWidget(help_icon("Токен доступа хранится локально в защищённом виде. Ключ обработчика также остаётся на этом компьютере. Секреты не отправляются в рабочее хранилище.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         self.github_status_label = QLabel("Изменения параметров вступят в силу после проверки и сохранения.")
         self.github_status_label.setObjectName("PageSubtitle")
@@ -1409,6 +1401,7 @@ class MainWindow(QMainWindow):
     def _build_streams_page(self) -> None:
         self.streams_page = StreamsPage(self.config, self)
         self.streams_page.streamsChanged.connect(self._on_streams_changed)
+        self.streams_page.syncRequested.connect(self._start_workspace_sync)
         self.pages.addWidget(self.streams_page)
 
     def _on_streams_changed(self) -> None:
@@ -1427,7 +1420,7 @@ class MainWindow(QMainWindow):
         card_layout.setContentsMargins(24, 22, 24, 22)
         card_layout.setSpacing(14)
         card_layout.addWidget(self._make_label("Голосовые уведомления Windows", "CardTitle"))
-        card_layout.addWidget(QLabel("Настройки доступны прямо на этой странице. Изменения применяются после нажатия «Сохранить»."))
+        card_layout.addWidget(help_icon("Настройки доступны прямо на этой странице. Изменения применяются после нажатия «Сохранить».", self), 0, Qt.AlignmentFlag.AlignRight)
 
         speech_cfg = self.config.snapshot().get("speech", {})
         self.voice_enabled = QCheckBox("Включить голосовые уведомления")
@@ -1502,10 +1495,7 @@ class MainWindow(QMainWindow):
 
         self.voice_enabled.toggled.connect(self._set_voice_controls_enabled)
         self._set_voice_controls_enabled(self.voice_enabled.isChecked())
-        note = QLabel("0 — обычная скорость. Отрицательные значения замедляют речь, положительные ускоряют. Используется встроенный голос Windows.")
-        note.setObjectName("PageSubtitle")
-        note.setWordWrap(True)
-        card_layout.addWidget(note)
+        card_layout.addWidget(help_icon("0 — обычная скорость. Отрицательные значения замедляют речь, положительные ускоряют. Используется встроенный голос Windows.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         action_row = QHBoxLayout()
         self.voice_test_button = QPushButton("Проверить голос")
@@ -1580,10 +1570,7 @@ class MainWindow(QMainWindow):
         log_path.setWordWrap(True)
         log_path.setObjectName("StatusValue")
         card_layout.addWidget(log_path)
-        note = QLabel("Основной журнал содержит состояние соединения и работу очереди. Отдельный crash-журнал хранит диагностику аварий.")
-        note.setWordWrap(True)
-        note.setObjectName("PageSubtitle")
-        card_layout.addWidget(note)
+        card_layout.addWidget(help_icon("Основной журнал содержит состояние соединения и работу очереди. Отдельный crash-журнал хранит диагностику аварий.", self), 0, Qt.AlignmentFlag.AlignRight)
         open_log_button = QPushButton("Открыть журнал работы")
         open_log_button.setProperty("primary", True)
         open_log_button.clicked.connect(self.open_log)
@@ -1667,15 +1654,7 @@ class MainWindow(QMainWindow):
         access_layout.setSpacing(12)
         access_layout.addWidget(self._make_label("Доступ к обновлениям", "CardTitle"))
 
-        access_note = QLabel(
-            "Добавь отдельный ключ доступа к источнику обновлений с правом только чтения. "
-            "Он используется только для получения новых версий приложения и проверенного комплекта инструкций. "
-            "Ключи рабочих хранилищ настраиваются отдельно и не смешиваются с ключом обновлений. "
-            "Все ключи сохраняются локально в защищённом виде."
-        )
-        access_note.setObjectName("PageSubtitle")
-        access_note.setWordWrap(True)
-        access_layout.addWidget(access_note)
+        access_layout.addWidget(help_icon("Добавь отдельный ключ доступа к источнику обновлений с правом только чтения. Он используется только для получения новых версий приложения и проверенного комплекта инструкций. Ключи рабочих хранилищ настраиваются отдельно и сохраняются локально в защищённом виде.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         self.update_token_input = QLineEdit()
         self.update_token_input.setEchoMode(QLineEdit.EchoMode.Password)
@@ -1903,6 +1882,49 @@ class MainWindow(QMainWindow):
         self._refresh_global_operation()
         if self._instructions_publish_pending:
             self._publish_cached_instructions()
+        else:
+            self._start_workspace_sync()
+
+    def _start_workspace_sync(self) -> None:
+        if self._workspace_sync_busy:
+            if hasattr(self, 'streams_page'): self.streams_page.status.setText('Синхронизация рабочих репозиториев уже выполняется.')
+            return
+        if self._instructions_publish_busy or self._sync_busy or self._github_busy:
+            QTimer.singleShot(1800, self._start_workspace_sync)
+            return
+        cloud_cfg = self.config.snapshot().get('cloud_agent', {})
+        try:
+            token_enc = str(cloud_cfg.get('token_enc') or '')
+            primary_token = unprotect_secret(token_enc).strip() if token_enc else ''
+        except Exception as exc:
+            logging.warning('Could not read primary token for workspace sync: %s', exc)
+            primary_token = ''
+        self._workspace_sync_busy = True
+        worker = WorkspaceSyncThread(cloud_cfg, primary_token, self)
+        worker.synced.connect(self._on_workspace_sync_succeeded)
+        worker.failed.connect(self._on_workspace_sync_failed)
+        worker.finished.connect(self._on_workspace_sync_finished)
+        self._workspace_sync_thread = worker
+        worker.start()
+        if hasattr(self, 'streams_page'): self.streams_page.status.setText('Сверяю шаблон Cloud Agent во всех дополнительных рабочих репозиториях…')
+
+    def _on_workspace_sync_succeeded(self, result: dict) -> None:
+        rows = list(result.get('results') or [])
+        summary = f"Шаблон рабочих пространств: проверено {result.get('total', 0)} репозиториев; актуальны/обновлены {result.get('published', 0)}; конфликтов {result.get('conflicts', 0)}; ошибок {result.get('failed', 0)}."
+        details = [f"{item.get('repository')}: " + (f"ошибка — {item.get('error')}" if item.get('status') == 'error' else f"конфликтов {len(item.get('conflicts') or [])}" if item.get('status') == 'conflicts' else f"обновлено файлов {len(item.get('written') or [])}") for item in rows]
+        if details: summary += ' ' + '; '.join(details[:5])
+        logging.info('Workspace template sync finished: %s', summary)
+        if hasattr(self, 'streams_page'): self.streams_page.status.setText(summary)
+        if hasattr(self, 'status_label'): self.status_label.setText(summary)
+
+    def _on_workspace_sync_failed(self, message: str) -> None:
+        logging.error('Workspace template sync failed: %s', message)
+        if hasattr(self, 'streams_page'): self.streams_page.status.setText('Синхронизация рабочих репозиториев не выполнена: ' + message)
+
+    def _on_workspace_sync_finished(self) -> None:
+        self._workspace_sync_busy = False
+        self._workspace_sync_thread = None
+        self._refresh_global_operation()
 
     def _refresh_connection_summary(self) -> None:
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
@@ -2553,7 +2575,7 @@ class MainWindow(QMainWindow):
         if not token:
             QMessageBox.information(self, "Токен не настроен", "Сначала добавь токен доступа к обновлениям.")
             return
-        if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy or self._instructions_publish_busy:
+        if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy or self._instructions_publish_busy or self._workspace_sync_busy:
             QMessageBox.information(
                 self, "Cloud Agent занят",
                 "Дождись завершения текущего задания, проверки подключения или синхронизации. Затем повтори установку.",
@@ -2800,10 +2822,10 @@ class MainWindow(QMainWindow):
     def exit_application(self) -> None:
         if self._allow_real_close:
             return
-        if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy:
+        if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy or self._workspace_sync_busy or (hasattr(self, 'streams_page') and self.streams_page._maintenance_busy):
             QMessageBox.information(
                 self, "Операция ещё выполняется",
-                "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки подключения, обновления или инструкций.",
+                "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки подключения, обновления, инструкций или синхронизации рабочих репозиториев.",
             )
             return
         self._allow_real_close = True

@@ -335,5 +335,44 @@ class GitHubClient:
             })
         return {"commit": commit.get("sha"), "files": sorted(normalized), "deleted": deletions}
 
+    @staticmethod
+    def create_private_repository(token: str, name: str, description: str = '') -> dict:
+        if not token or len(str(token).strip()) < 20: raise ValueError('GitHub token is empty or too short')
+        slug = str(name or '').strip()
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', slug): raise ValueError('Invalid repository name')
+        session = requests.Session()
+        session.headers.update({'Authorization': f'Bearer {str(token).strip()}', 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'OpenAI-Cloud-Agent/1.2'})
+        try:
+            response = session.post(f'{API_ROOT}/user/repos', json={'name': slug, 'description': str(description or '')[:350], 'private': True, 'auto_init': False}, timeout=35)
+            if response.status_code >= 400:
+                try: detail = response.json().get('message', response.text[:500])
+                except Exception: detail = response.text[:500]
+                raise GitHubError(f'GitHub HTTP {response.status_code}: {detail}')
+            data = response.json()
+            if data.get('private') is not True or not data.get('full_name') or not data.get('id'): raise GitHubError('GitHub did not confirm private repository creation')
+            return {'repository': str(data['full_name']), 'repository_id': int(data['id']), 'owner': str((data.get('owner') or {}).get('login') or ''), 'default_branch': str(data.get('default_branch') or 'main'), 'private': True}
+        finally: session.close()
+
+    @staticmethod
+    def delete_app_created_repository(token: str, repository: str, expected_repository_id: int, expected_owner: str) -> None:
+        if not token or len(str(token).strip()) < 20: raise ValueError('GitHub token is empty or too short')
+        if not _REPO_RE.fullmatch(str(repository or '')): raise ValueError('Repository must be owner/name')
+        if not int(expected_repository_id or 0) or not str(expected_owner or '').strip(): raise ValueError('Missing app-created repository identity; refusing deletion')
+        session = requests.Session()
+        session.headers.update({'Authorization': f'Bearer {str(token).strip()}', 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'OpenAI-Cloud-Agent/1.2'})
+        try:
+            response = session.get(f'{API_ROOT}/repos/{repository}', timeout=35)
+            if response.status_code >= 400: raise GitHubError(f'Cannot verify repository before deletion (HTTP {response.status_code})')
+            data = response.json()
+            if int(data.get('id') or 0) != int(expected_repository_id): raise GitHubError('Repository ID mismatch; deletion cancelled')
+            if data.get('private') is not True: raise GitHubError('Repository is not private; deletion cancelled')
+            if str((data.get('owner') or {}).get('login') or '').casefold() != str(expected_owner).casefold(): raise GitHubError('Repository owner mismatch; deletion cancelled')
+            response = session.delete(f'{API_ROOT}/repos/{repository}', timeout=35)
+            if response.status_code != 204:
+                try: detail = response.json().get('message', response.text[:500])
+                except Exception: detail = response.text[:500]
+                raise GitHubError(f'GitHub HTTP {response.status_code}: {detail}')
+        finally: session.close()
+
     def close(self) -> None:
         self.session.close()
