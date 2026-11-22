@@ -61,12 +61,16 @@ def test_agent_runner_loads_only_the_preinstalled_local_module_and_passes_scoped
 
 
 def test_agent_runner_rejects_symlinked_local_script(tmp_path: Path):
+    import os
     folder = ensure_agent_workspace("deepseek", root=tmp_path)
     target = tmp_path / "outside.py"
     target.write_text("def run(context): return {}", encoding="utf-8")
     script = folder / "agent.py"
     script.unlink()
-    script.symlink_to(target)
+    try:
+        script.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symbolic-link creation is not permitted on this Windows runner.")
     with pytest.raises(FileNotFoundError):
         build_agent_runner_code(
             "deepseek", {}, {}, job_id="job123",
