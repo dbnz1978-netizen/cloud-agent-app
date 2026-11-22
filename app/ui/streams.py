@@ -767,7 +767,11 @@ class StreamsPage(QWidget):
         records = self._records()
         dialog = self._dialog(records[row - 1])
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            records[row - 1] = dialog.stream_data
+            updated = dict(records[row - 1])
+            updated.update(dialog.stream_data)
+            updated.pop('create_repository', None)
+            updated.pop('repository_name', None)
+            records[row - 1] = updated
             try:
                 self._save_records(records)
             except Exception as exc:
