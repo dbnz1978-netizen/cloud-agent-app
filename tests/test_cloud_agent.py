@@ -25,7 +25,7 @@ from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 def unlocked_test_vault(tmp_path: Path):
     vault_path = tmp_path / "portable" / "data" / "vault" / "secrets.vault"
     configure_default_vault(vault_path)
-    create_vault("Test master passphrase 2026!")
+    create_vault("Test master passphrase 2026!", vault_path)
     try:
         yield vault_path
     finally:

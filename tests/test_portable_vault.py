@@ -29,7 +29,7 @@ PASSWORD = "Portable master passphrase 2026!"
 def unlocked_vault(tmp_path: Path):
     path = tmp_path / "CloudAgent" / "data" / "vault" / "secrets.vault"
     configure_default_vault(path)
-    create_vault(PASSWORD)
+    create_vault(PASSWORD, path)
     try:
         yield path
     finally:

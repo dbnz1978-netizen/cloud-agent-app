@@ -20,9 +20,9 @@ def portable_test_vault(tmp_path_factory):
     configure_default_vault(path)
     password = "Stream test master passphrase 2026!"
     if path.is_file():
-        unlock_vault(password)
+        unlock_vault(password, path)
     else:
-        create_vault(password)
+        create_vault(password, path)
     try:
         yield path
     finally:
