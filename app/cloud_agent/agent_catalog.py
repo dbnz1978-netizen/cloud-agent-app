@@ -27,9 +27,18 @@ def build_agent_catalog(cloud_config: dict, *, agents_root: Path | None = None) 
             for item in profile.get("secrets", [])
         ]
         try:
-            script_available = agent_script_path(profile["id"], root=root).is_file()
-        except (OSError, ValueError):
+            script = agent_script_path(profile["id"], root=root)
+            script_available = script.is_file() and not script.is_symlink()
+            module_ready = False
+            if script_available:
+                source = script.read_text(encoding="utf-8")
+                module_ready = (
+                    "def run(" in source
+                    and "raise NotImplementedError" not in source
+                )
+        except (OSError, UnicodeDecodeError, ValueError):
             script_available = False
+            module_ready = False
         public_agents.append({
             "id": profile["id"],
             "name": profile["name"],
@@ -39,6 +48,7 @@ def build_agent_catalog(cloud_config: dict, *, agents_root: Path | None = None) 
             "enabled": profile["enabled"],
             "required_secrets": required_secrets,
             "local_module_available": script_available,
+            "module_ready": module_ready,
         })
     return {
         "schema": AGENT_CATALOG_SCHEMA,
