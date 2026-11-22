@@ -26,8 +26,7 @@ PASSWORD = "Old password only for testing legacy-vault deletion!"
 @pytest.fixture
 def unlocked_vault(tmp_path: Path):
     path = tmp_path / "CloudAgent" / "data" / "vault" / "secrets.vault"
-    configure_default_vault(path)
-    PortableVault(path).unlock_automatic()
+    configure_default_vault(path).unlock_automatic()
     try:
         yield path
     finally:
@@ -86,7 +85,8 @@ def test_old_password_vault_is_deleted_and_replaced_without_a_backup(tmp_path: P
     assert path.with_name(path.name + ".key").is_file()
     assert not list(path.parent.glob("*.legacy*"))
     assert not list(path.parent.glob("*.backup*"))
-    assert list(path.parent.iterdir()) == [path, path.with_name(path.name + ".key")]
+    remaining = {item.name for item in path.parent.iterdir()}
+    assert remaining == {path.name, path.name + ".key"}
     current.lock()
 
 
