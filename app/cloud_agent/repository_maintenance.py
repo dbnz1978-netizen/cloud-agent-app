@@ -35,7 +35,7 @@ def build_completed_cleanup_plan(
         if not path.startswith("completed/") or not path.endswith(".json"):
             continue
         job_id = path[len("completed/"):-len(".json")]
-        if not job_id or "/" in job_id or job_id == ".gitkeep":
+        if not job_id or "/" in job_id or "\\" in job_id or job_id in {".", "..", ".gitkeep"}:
             continue
         marker = f"{job_id}.json"
         if f"inbox/{marker}" in paths or f"running/{marker}" in paths:
