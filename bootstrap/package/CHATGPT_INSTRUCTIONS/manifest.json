@@ -14,12 +14,12 @@
       "path": "CLOUD_AGENT_PROTOCOL_RU.md",
       "size_bytes": 27602,
       "sha256": "19b6643e352f0037717bad4ac8a0bfb50bfe3689b9c6f175b15888427ca07dcd"
-    },,
+    },
     {
       "path": "DB_SAFE_OPERATIONS_RU.md",
       "size_bytes": 14802,
       "sha256": "e1e353ede6ca99b90630e05ab00aa3d825ee0906e841a4ca12f25bcd1276b5f7"
-    }
+    },
     {
       "path": "LARGE_BACKUP_WORKFLOW_RU.md",
       "size_bytes": 15381,
