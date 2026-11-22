@@ -51,6 +51,7 @@ def stylesheet(theme: str = "light") -> str:
     return f"""
     * {{ font-family: 'Segoe UI', 'Arial', sans-serif; font-size: 10pt; }}
     QMainWindow, QDialog {{ background: {p['window']}; color: {p['text']}; }}
+    QToolTip {{ background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 7px; padding: 8px 10px; font-size: 9pt; }}
     QWidget {{ color: {p['text']}; }}
     QWidget#AppShell {{ background: {p['window']}; }}
     QWidget#Sidebar {{ background: {p['sidebar']}; border-right: 1px solid {p['border']}; }}
