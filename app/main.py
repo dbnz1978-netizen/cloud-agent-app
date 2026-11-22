@@ -40,7 +40,7 @@ from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
 from app.ui.streams import StreamsPage
 from app.ui.agents import AgentsPage
-from app.ui.progress import FadingLabel, ProgressIndicator, TopActivityLine
+from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine
 from app.updater.client import UpdateClient, UpdateError
 from app.updater.integrity import verify_installed_integrity
 from app.updater.instructions import get_instruction_cache_status, sync_instruction_cache
@@ -3121,6 +3121,8 @@ def main() -> int:
     app.setApplicationName("Cloud Agent")
     app.setOrganizationName("OpenAICloudAgent")
     app.setQuitOnLastWindowClosed(False)
+    smooth_scroll_controller = SmoothScrollController(app)
+    app.installEventFilter(smooth_scroll_controller)
     icon = QIcon(str(resource_path("sandbox", "sandbox.ico")))
     if not icon.isNull():
         app.setWindowIcon(icon)

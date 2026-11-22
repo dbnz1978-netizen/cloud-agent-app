@@ -316,7 +316,7 @@ def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
     assert "self._set_active_visibility(False)" in hide_method
     assert "QWidget.setVisible(self, self._active)" in progress
     assert "self._set_active_visibility(False)" in progress.split("def __init__", 1)[1].split("def setRange", 1)[0]
-    assert "from app.ui.progress import FadingLabel, ProgressIndicator, TopActivityLine" in main
+    assert "from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine" in main
     assert "QProgressBar()" not in main
     assert main.count("ProgressIndicator()") >= 4  # instructions page is no longer part of the UI
 
@@ -513,3 +513,140 @@ def test_agent_secret_block_places_note_before_add_button_and_uses_remove_glyph(
     assert 'self.export_button = QPushButton("Экспорт")' in agents
     assert 'self.import_button = QPushButton("Импорт")' in agents
 
+
+
+
+def test_scrollbars_share_a_thin_theme_aware_style_in_both_directions():
+    root = Path(__file__).resolve().parents[1]
+    theme_source = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+    progress_source = (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
+    main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
+
+    for name in ("light", "dark"):
+        qss = stylesheet(name)
+        assert "QScrollBar:vertical" in qss
+        assert "QScrollBar:horizontal" in qss
+        assert "QScrollBar::handle:vertical:hover" in qss
+        assert "QScrollBar::handle:horizontal:hover" in qss
+        assert "QScrollBar::handle:vertical:pressed" in qss
+        assert "QScrollBar::handle:horizontal:pressed" in qss
+    assert "class SmoothScrollController(QObject)" in progress_source
+    assert 'QPropertyAnimation(bar, b"value", bar)' in progress_source
+    assert "QEasingCurve.Type.OutCubic" in progress_source
+    assert "app.installEventFilter(smooth_scroll_controller)" in main_source
+
+
+def test_smooth_scroll_controller_animates_vertical_and_horizontal_wheel_events():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+    from PySide6.QtCore import QAbstractAnimation, QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
+    from app.ui.progress import SmoothScrollController
+
+    app = QApplication.instance() or QApplication([])
+    area = QScrollArea()
+    area.resize(240, 160)
+    content = QWidget()
+    content.setFixedSize(620, 820)
+    area.setWidget(content)
+    area.setWidgetResizable(False)
+    area.show()
+    app.processEvents()
+
+    controller = SmoothScrollController(app)
+    app.installEventFilter(controller)
+    viewport = area.viewport()
+    position = QPointF(20, 20)
+    global_position = QPointF(viewport.mapToGlobal(QPoint(20, 20)))
+
+    vertical_event = QWheelEvent(
+        position, global_position, QPoint(0, 0), QPoint(0, -120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.ScrollUpdate, False,
+    )
+    QApplication.sendEvent(viewport, vertical_event)
+    app.processEvents()
+    vertical_animation = getattr(area.verticalScrollBar(), "_cloud_agent_wheel_animation", None)
+    assert vertical_animation is not None
+    assert vertical_animation.state() == QAbstractAnimation.State.Running
+    vertical_animation.stop()
+
+    horizontal_event = QWheelEvent(
+        position, global_position, QPoint(0, 0), QPoint(0, -120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.ShiftModifier,
+        Qt.ScrollPhase.ScrollUpdate, False,
+    )
+    QApplication.sendEvent(viewport, horizontal_event)
+    app.processEvents()
+    horizontal_animation = getattr(area.horizontalScrollBar(), "_cloud_agent_wheel_animation", None)
+    assert horizontal_animation is not None
+    assert horizontal_animation.state() == QAbstractAnimation.State.Running
+    horizontal_animation.stop()
+
+    app.removeEventFilter(controller)
+    area.close()
+
+
+def test_stream_page_action_rows_have_breathing_room_and_pixel_scroll_modes():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from app.ui.streams import StreamsPage
+
+    class ConfigStub:
+        @staticmethod
+        def snapshot():
+            return {"cloud_agent": {"streams": []}}
+
+    app = QApplication.instance() or QApplication([])
+    page = StreamsPage(ConfigStub())
+    assert page.list_widget.minimumHeight() == 190
+    assert page.list_widget.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    assert page.list_widget.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    assert page.action_panel.layout().contentsMargins().top() >= 6
+    assert page.action_panel.layout().spacing() >= 8
+    assert page.copy_button.minimumHeight() >= 36
+    assert page.add_button.minimumHeight() >= 36
+    page.close()
+
+
+def test_agent_secret_table_is_bounded_and_the_remove_glyph_has_no_outline():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+    from PySide6.QtWidgets import QApplication
+    from app.ui.agents import AgentEditDialog
+
+    app = QApplication.instance() or QApplication([])
+    profile = {
+        "id": "layout-test-agent",
+        "name": "Тестовый агент",
+        "role": "Проверка интерфейса",
+        "description": "",
+        "instructions": "",
+        "enabled": False,
+        "secrets": [{
+            "name": "SERVICE_API_KEY",
+            "placeholder": "{{SERVICE_API_KEY}}",
+            "label": "SERVICE_API_KEY",
+            "reference": "",
+        }],
+    }
+    dialog = AgentEditDialog({}, profile)
+    table = dialog.secrets_table
+    remove_button = table.cellWidget(0, 3)
+    assert table.maximumHeight() == 236
+    assert table.verticalScrollBarPolicy().name == "ScrollBarAsNeeded"
+    assert table.horizontalScrollBarPolicy().name == "ScrollBarAsNeeded"
+    assert table.columnWidth(0) == 142
+    assert table.columnWidth(1) == 154
+    assert table.columnWidth(3) == 32
+    assert remove_button is not None and remove_button.isFlat()
+    assert remove_button.width() == 28
+    assert "QPushButton#AgentSecretRemoveButton" in stylesheet("light")
+    assert "border: 0" in stylesheet("light").split("QPushButton#AgentSecretRemoveButton", 1)[1].split("QPushButton#AgentSecretAddButton", 1)[0]
+    dialog.close()

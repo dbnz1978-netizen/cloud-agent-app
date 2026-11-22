@@ -79,9 +79,9 @@ def stylesheet(theme: str = "light") -> str:
     QPushButton[nav="true"] {{ text-align: left; padding: 12px 14px; border: 0; border-radius: 10px; background: transparent; color: {p['muted']}; min-height: 28px; font-size: 12pt; font-weight: 600; }}
     QPushButton[nav="true"]:hover {{ background: {p['surface_alt']}; color: {p['text']}; }}
     QPushButton[nav="true"]:checked {{ background: {p['accent_soft']}; color: {p['accent']}; font-weight: 650; }}
-    QPushButton#AgentSecretRemoveButton {{ background: transparent; color: {p['danger']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 0; min-height: 28px; max-width: 30px; font-size: 16pt; font-weight: 600; }}
-    QPushButton#AgentSecretRemoveButton:hover {{ background: {p['danger']}; color: {'#171A20' if theme == 'dark' else '#FFFFFF'}; border-color: {p['danger']}; }}
-    QPushButton#AgentSecretRemoveButton:pressed {{ background: {p['danger']}; color: {'#171A20' if theme == 'dark' else '#FFFFFF'}; }}
+    QPushButton#AgentSecretRemoveButton {{ background: transparent; color: {p['danger']}; border: 0; border-radius: 14px; padding: 0; min-height: 0; max-width: 28px; font-size: 18pt; font-weight: 500; }}
+    QPushButton#AgentSecretRemoveButton:hover {{ background: {p['surface_alt']}; color: {p['danger']}; border: 0; }}
+    QPushButton#AgentSecretRemoveButton:pressed {{ background: {p['selection']}; color: {p['danger']}; border: 0; }}
     QPushButton#AgentSecretAddButton {{ padding: 7px 12px; min-height: 18px; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 8px 10px; selection-background-color: {p['selection']}; min-height: 20px; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {p['accent']}; }}
@@ -104,10 +104,16 @@ def stylesheet(theme: str = "light") -> str:
     QTabBar::tab {{ background: {p['surface_alt']}; color: {p['muted']}; padding: 10px 18px; margin-right: 4px; border-top-left-radius: 8px; border-top-right-radius: 8px; }}
     QTabBar::tab:selected {{ background: {p['surface']}; color: {p['accent']}; font-weight: 650; }}
     QScrollArea {{ border: 0; background: transparent; }}
-    QScrollBar:vertical {{ background: transparent; width: 10px; margin: 4px; }}
-    QScrollBar::handle:vertical {{ background: {p['border']}; border-radius: 5px; min-height: 30px; }}
-    QScrollBar::handle:vertical:hover {{ background: {p['muted']}; }}
-    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+    QScrollBar:vertical {{ background: transparent; width: 7px; margin: 3px 2px; }}
+    QScrollBar:horizontal {{ background: transparent; height: 7px; margin: 2px 3px; }}
+    QScrollBar::handle:vertical {{ background: {p['border']}; border-radius: 3px; min-height: 26px; margin: 0; }}
+    QScrollBar::handle:horizontal {{ background: {p['border']}; border-radius: 3px; min-width: 26px; margin: 0; }}
+    QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover {{ background: {p['muted']}; }}
+    QScrollBar::handle:vertical:pressed, QScrollBar::handle:horizontal:pressed {{ background: {p['accent']}; }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; height: 0; border: 0; background: transparent; }}
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical,
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
     QSlider {{ min-height: 46px; padding-top: 10px; padding-bottom: 10px; background: transparent; }}
     QSlider::groove:horizontal {{ height: 6px; background: {p['border']}; border-radius: 3px; margin: 0 2px; }}
     QSlider::sub-page:horizontal {{ background: {p['accent']}; border-radius: 3px; }}

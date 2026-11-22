@@ -4,8 +4,8 @@ import uuid
 
 from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtWidgets import (
-    QApplication,
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
+    QApplication, QAbstractItemView, QCheckBox,
+    QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
     QSlider, QVBoxLayout, QWidget,
 )
@@ -276,7 +276,7 @@ class StreamsPage(QWidget):
         self._cleanup_apply_thread = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(14)
+        root.setSpacing(12)
 
         defaults = self.config.snapshot().get("cloud_agent", {})
         pool_group = QGroupBox("Одновременное выполнение")
@@ -305,6 +305,7 @@ class StreamsPage(QWidget):
         info = QGroupBox("Рабочие потоки и репозитории")
         info_layout = QVBoxLayout(info)
         info_layout.setContentsMargins(16, 14, 16, 14)
+        info_layout.setSpacing(8)
         label = QLabel(
             "У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: "
             "при пустом поле используется основной токен подключения к облаку. "
@@ -316,13 +317,22 @@ class StreamsPage(QWidget):
 
         self.list_widget = QListWidget()
         self.list_widget.setObjectName("StreamList")
-        self.list_widget.setMinimumHeight(220)
-        self.list_widget.setSpacing(2)
+        self.list_widget.setMinimumHeight(190)
+        self.list_widget.setSpacing(3)
         self.list_widget.setWordWrap(True)
         self.list_widget.setUniformItemSizes(False)
+        self.list_widget.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.list_widget.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list_widget.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list_widget.currentRowChanged.connect(self._update_actions)
         root.addWidget(self.list_widget, 1)
-        actions = QHBoxLayout()
+
+        self.action_panel = QWidget(self)
+        self.action_panel.setObjectName("StreamActionPanel")
+        actions = QHBoxLayout(self.action_panel)
+        actions.setContentsMargins(0, 7, 0, 0)
+        actions.setSpacing(8)
         self.copy_button = QPushButton("Копировать параметры потока")
         self.copy_button.clicked.connect(self._copy_selected)
         self.add_button = QPushButton("Добавить поток")
@@ -337,9 +347,15 @@ class StreamsPage(QWidget):
         actions.addWidget(self.edit_button)
         actions.addWidget(self.remove_button)
         actions.addStretch(1)
-        root.addLayout(actions)
+        for button in (self.copy_button, self.add_button, self.edit_button, self.remove_button):
+            button.setMinimumHeight(38)
+        root.addWidget(self.action_panel)
 
-        maintenance_actions = QHBoxLayout()
+        self.maintenance_panel = QWidget(self)
+        self.maintenance_panel.setObjectName("StreamMaintenancePanel")
+        maintenance_actions = QHBoxLayout(self.maintenance_panel)
+        maintenance_actions.setContentsMargins(0, 0, 0, 0)
+        maintenance_actions.setSpacing(8)
         self.storage_button = QPushButton("Обновить размеры хранилищ")
         self.storage_button.clicked.connect(self._check_storage_sizes)
         self.cleanup_button = QPushButton("Очистить завершённые данные")
@@ -347,11 +363,14 @@ class StreamsPage(QWidget):
         maintenance_actions.addWidget(self.storage_button)
         maintenance_actions.addWidget(self.cleanup_button)
         maintenance_actions.addStretch(1)
-        root.addLayout(maintenance_actions)
+        self.storage_button.setMinimumHeight(36)
+        self.cleanup_button.setMinimumHeight(36)
+        root.addWidget(self.maintenance_panel)
 
         self.status = QLabel()
         self.status.setObjectName("PageSubtitle")
         self.status.setWordWrap(True)
+        self.status.setContentsMargins(8, 4, 8, 0)
         root.addWidget(self.status)
         self.refresh()
 
