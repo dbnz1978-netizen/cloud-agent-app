@@ -2901,7 +2901,7 @@ def _prompt_startup_update_token(app: QApplication, config: ConfigStore) -> str 
         token, accepted = QInputDialog.getText(
             None,
             "Доступ к обновлениям",
-            "Для проверки новых версий нужен отдельный read-only ключ доступа к приватному источнику обновлений.\\n"
+            "Для проверки новых версий нужен отдельный read-only ключ доступа к приватному источнику обновлений.\n"
             "Ключ будет сохранён только на этом компьютере в зашифрованном хранилище.",
             QLineEdit.EchoMode.Password,
         )
@@ -2923,7 +2923,7 @@ def _prompt_startup_update_token(app: QApplication, config: ConfigStore) -> str 
             QMessageBox.warning(
                 None,
                 "Не удалось проверить ключ",
-                error + "\\n\\nПроверь ключ и разрешение Contents: Read-only. Можно ввести другой ключ или выйти.",
+                error + "\n\nПроверь ключ и разрешение Contents: Read-only. Можно ввести другой ключ или выйти.",
             )
             continue
         try:
@@ -2932,7 +2932,7 @@ def _prompt_startup_update_token(app: QApplication, config: ConfigStore) -> str 
             QMessageBox.critical(
                 None,
                 "Не удалось сохранить ключ",
-                f"Ключ не сохранён в локальном зашифрованном хранилище.\\n\\n{exc}",
+                f"Ключ не сохранён в локальном зашифрованном хранилище.\n\n{exc}",
             )
             return None
         return token
@@ -3009,7 +3009,7 @@ def _startup_update_gate(app: QApplication, config: ConfigStore) -> bool:
             dialog.setText("Проверка обновлений не завершилась успешно.")
             dialog.setInformativeText(
                 (error or "Источник обновлений не вернул результат.")
-                + "\\n\\nБез успешной проверки нельзя подтвердить, что версия приложения актуальна."
+                + "\n\nБез успешной проверки нельзя подтвердить, что версия приложения актуальна."
             )
             retry_button = dialog.addButton("Повторить", QMessageBox.ButtonRole.AcceptRole)
             change_button = dialog.addButton("Изменить ключ", QMessageBox.ButtonRole.ActionRole)
@@ -3041,8 +3041,8 @@ def _startup_update_gate(app: QApplication, config: ConfigStore) -> bool:
         decision.setText(f"Для продолжения работы необходимо установить Cloud Agent {result.latest_version}.")
         notes = str(result.manifest.release_notes or "").strip() or "Описание изменений не приложено."
         decision.setInformativeText(
-            f"Установленная версия: {result.current_version}\\n\\n"
-            "Это обязательное обновление. Продолжить работу без его установки нельзя.\\n\\n"
+            f"Установленная версия: {result.current_version}\n\n"
+            "Это обязательное обновление. Продолжить работу без его установки нельзя.\n\n"
             + notes[:4500]
         )
         install_button = decision.addButton("Обновить", QMessageBox.ButtonRole.AcceptRole)
@@ -3106,7 +3106,7 @@ def _startup_update_gate(app: QApplication, config: ConfigStore) -> bool:
             retry.setText("Обновление не установлено.")
             retry.setInformativeText(
                 (download_error or "Не получен проверенный пакет обновления.")
-                + "\\n\\nСтарая версия приложения не изменялась. Можно повторить загрузку или выйти."
+                + "\n\nСтарая версия приложения не изменялась. Можно повторить загрузку или выйти."
             )
             retry_button = retry.addButton("Повторить", QMessageBox.ButtonRole.AcceptRole)
             retry.addButton("Выйти", QMessageBox.ButtonRole.RejectRole)

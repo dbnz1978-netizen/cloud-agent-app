@@ -478,3 +478,29 @@ def test_user_facing_agent_editor_copy_has_no_service_or_language_branding():
     agents = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
     for forbidden in ("Инструкция для ChatGPT", "GitHub", "ChatGPT", "Python", "Питон"):
         assert forbidden not in agents
+
+
+
+def test_shared_header_uses_a_hidden_when_idle_animated_activity_line():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    progress = (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
+    assert "self.operation_label" not in main
+    assert "self.operation_dot" not in main
+    assert "TopActivityLine" in main
+    assert "self.setFixedHeight(3)" in progress
+    assert "QPropertyAnimation" in progress
+    assert "self._animation.setLoopCount(-1)" in progress
+
+
+def test_agent_secret_block_places_note_before_add_button_and_uses_remove_glyph():
+    root = Path(__file__).resolve().parents[1]
+    agents = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
+    note = agents.index('secret_note.setObjectName("PageSubtitle")')
+    add = agents.index('add_secret = QPushButton("＋  Добавить секрет")')
+    remove = agents.index('button = QPushButton("×")')
+    assert note < add < remove
+    assert 'button.setToolTip("Удалить секрет")' in agents
+    assert 'self.export_button = QPushButton("Экспорт")' in agents
+    assert 'self.import_button = QPushButton("Импорт")' in agents
+
