@@ -1,30 +1,30 @@
 {
   "channel": "stable",
-  "latest_version": "1.6.7",
+  "latest_version": "1.6.8",
   "minimum_updater_version": "1.0.0",
   "packages": {
     "python": {
-      "asset_id": 776869067,
-      "filename": "CloudAgent_Python_Source_v1.6.7.zip",
-      "sha256": "239ebca7eec4a11a1a01010d826df4ebcd3702d0f53306b26d57c74318d4848e",
-      "size_bytes": 411987
+      "asset_id": 778246939,
+      "filename": "CloudAgent_Python_Source_v1.6.8.zip",
+      "sha256": "8968ef37ae91d6c655cb64ac7a25e2cbe62a3aa37258078e28967605fb9b6da1",
+      "size_bytes": 418993
     },
     "updater": {
-      "asset_id": 776869068,
+      "asset_id": 778246941,
       "filename": "CloudAgentUpdater.exe",
-      "sha256": "1b32d6d82240018f20f4762eb8c948b5eacf6cbf62f04dcb4864617c2f58a1b2",
-      "size_bytes": 8697918
+      "sha256": "342c306b28d7d7afcb630998e7f0de6abe4efbf0a942146645f65a0842883bf5",
+      "size_bytes": 8697799
     },
     "windows-x64": {
-      "asset_id": 776869065,
-      "filename": "CloudAgent_Windows_x64_v1.6.7.zip",
-      "sha256": "f7fd4e1fb78575eff1a0e69fd04c1f8c6c0cbdb928990245a4594e6e59b57efc",
-      "size_bytes": 63817199
+      "asset_id": 778246940,
+      "filename": "CloudAgent_Windows_x64_v1.6.8.zip",
+      "sha256": "e4833ae388e5fedcb4800e36634278d04ded071d1b773a9a950f59117f86bbc3",
+      "size_bytes": 63830202
     }
   },
   "product": "CloudAgent",
-  "published_at": "2026-11-21T21:04:15Z",
-  "release_notes": "## What's Changed\n* Handle Site Files API file_not_found responses in Cloud Agent SDK by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/4\n* Cloud Agent 1.6.7: ship reliable site-file not-found handling by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/5\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.6.6...v1.6.7",
-  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.6.7",
+  "published_at": "2026-11-22T07:20:48Z",
+  "release_notes": "## What's Changed\n* Cloud Agent 1.6.8: stream storage maintenance and simplified UI by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/6\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.6.7...v1.6.8",
+  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.6.8",
   "schema": "cloud-agent-update-manifest/v2"
 }
