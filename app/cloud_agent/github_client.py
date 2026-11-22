@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import re
+import time
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -302,6 +303,57 @@ class GitHubClient:
         head_sha = self.get_branch_head()
         if expected_head_sha is not None and head_sha != expected_head_sha:
             raise GitHubError("Repository branch changed after the sync preview; refresh the plan before publishing")
+
+        # GitHub's Git References API explicitly refuses to create the first
+        # branch in an empty repository (HTTP 409), even when a commit object
+        # has already been created. Bootstrap the branch with the Contents API,
+        # which creates the first file and initial commit in one operation.
+        if not head_sha:
+            seed_candidates = sorted(path for path in normalized if path != ".cloudagent/manifest.json")
+            if not seed_candidates:
+                raise GitHubError("Cannot initialize an empty GitHub repository: no workspace file is available for the first commit")
+            seed_path = seed_candidates[0]
+            seed_data = normalized.pop(seed_path)
+            if len(seed_data) > 50 * 1024 * 1024:
+                raise GitHubError(f"Sync file exceeds 50 MiB: {seed_path}")
+            seed_result = None
+            for attempt in range(3):
+                try:
+                    seed_result = self._request("PUT", seed_path, json={
+                        "message": "Initialize Cloud Agent workspace",
+                        "content": base64.b64encode(seed_data).decode("ascii"),
+                        "branch": self.branch,
+                    })
+                    break
+                except GitHubError as exc:
+                    # A second app instance may have initialized the branch in
+                    # parallel. Adopt its HEAD and let the normal Git Data flow
+                    # publish our complete file set. Otherwise retry transient
+                    # HTTP 409 responses while GitHub finishes provisioning.
+                    current_head = self.get_branch_head()
+                    if current_head:
+                        normalized[seed_path] = seed_data
+                        head_sha = current_head
+                        expected_head_sha = current_head
+                        break
+                    if "409" not in str(exc) or attempt == 2:
+                        raise
+                    time.sleep(0.75 * (attempt + 1))
+            if seed_result is not None:
+                initial_commit = str((seed_result.get("commit") or {}).get("sha") or "")
+                if not initial_commit:
+                    raise GitHubError("GitHub created the first workspace file but did not return its initial commit SHA")
+                if not normalized and not deletions:
+                    return {"commit": initial_commit, "files": [seed_path], "deleted": []}
+                remainder = self.commit_tree_changes(
+                    normalized, deletions, message, expected_head_sha=initial_commit,
+                )
+                return {
+                    "commit": remainder.get("commit") or initial_commit,
+                    "files": sorted({seed_path, *remainder.get("files", [])}),
+                    "deleted": list(remainder.get("deleted") or []),
+                }
+
         base_tree = ""
         if head_sha:
             parent = self._request("GET", f"git/commits/{head_sha}")
@@ -335,10 +387,9 @@ class GitHubClient:
                 "sha": commit["sha"], "force": False,
             })
         else:
-            # First commit in a genuinely empty repository creates the branch ref.
-            self._request("POST", "git/refs", json={
-                "ref": f"refs/heads/{self.branch}", "sha": commit["sha"],
-            })
+            # Creating the first reference in an empty GitHub repository is
+            # rejected by GitHub; the Contents API bootstrap above must create it.
+            raise GitHubError("Cannot create a Git reference in an empty repository; initialize the first file through the Contents API")
         return {"commit": commit.get("sha"), "files": sorted(normalized), "deleted": deletions}
 
     @staticmethod
@@ -349,7 +400,7 @@ class GitHubClient:
         session = requests.Session()
         session.headers.update({'Authorization': f'Bearer {str(token).strip()}', 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'OpenAI-Cloud-Agent/1.2'})
         try:
-            response = session.post(f'{API_ROOT}/user/repos', json={'name': slug, 'description': str(description or '')[:350], 'private': True, 'auto_init': False}, timeout=35)
+            response = session.post(f'{API_ROOT}/user/repos', json={'name': slug, 'description': str(description or '')[:350], 'private': True, 'auto_init': True}, timeout=35)
             if response.status_code >= 400:
                 try: detail = response.json().get('message', response.text[:500])
                 except Exception: detail = response.text[:500]

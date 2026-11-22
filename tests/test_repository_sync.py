@@ -282,29 +282,40 @@ def test_take_remote_delete_conflict_requires_explicit_confirmation(tmp_path):
     assert (package / "prompts/main.md").read_bytes() == b"local edit"
 
 
-def test_github_client_can_initialize_a_truly_empty_repository():
+def test_github_client_initializes_empty_repository_through_contents_api_before_git_data_api():
     from app.cloud_agent.github_client import GitHubClient
 
     client = GitHubClient("x" * 24, "owner/empty-repo", "main")
     calls = []
+    current_head = ""
 
     def fake_request(method, path="", **kwargs):
+        nonlocal current_head
         calls.append((method, path, kwargs))
         if method == "GET" and path == "git/ref/heads/main":
-            raise GitHubError("GitHub HTTP 409: Git Repository is empty.")
+            if not current_head:
+                raise GitHubError("GitHub HTTP 409: Git Repository is empty.")
+            return {"object": {"sha": current_head}}
         if method == "GET" and not path:
-            # GitHub may expose a configured default_branch even before the first commit.
             return {"size": 0, "default_branch": "main"}
+        if method == "PUT" and path == "README.md":
+            assert kwargs["json"]["branch"] == "main"
+            assert kwargs["json"]["content"] == "cmVhZHk="
+            current_head = "initial-commit"
+            return {"commit": {"sha": current_head}}
+        if method == "GET" and path == "git/commits/initial-commit":
+            return {"tree": {"sha": "initial-tree"}}
         if method == "POST" and path == "git/blobs":
             return {"sha": "blob-sha"}
         if method == "POST" and path == "git/trees":
-            assert "base_tree" not in kwargs["json"]
+            assert kwargs["json"]["base_tree"] == "initial-tree"
             return {"sha": "tree-sha"}
         if method == "POST" and path == "git/commits":
-            assert kwargs["json"]["parents"] == []
-            return {"sha": "commit-sha"}
-        if method == "POST" and path == "git/refs":
-            assert kwargs["json"] == {"ref": "refs/heads/main", "sha": "commit-sha"}
+            assert kwargs["json"]["parents"] == ["initial-commit"]
+            return {"sha": "final-commit"}
+        if method == "PATCH" and path == "git/refs/heads/main":
+            assert kwargs["json"]["sha"] == "final-commit"
+            current_head = "final-commit"
             return {"ref": "refs/heads/main"}
         raise AssertionError((method, path, kwargs))
 
@@ -313,9 +324,16 @@ def test_github_client_can_initialize_a_truly_empty_repository():
         head, tree = client.get_recursive_tree()
         assert head == "" and tree == {}
         result = client.commit_tree_changes(
-            {"README.md": b"ready"}, [], "Initialize Cloud Agent", expected_head_sha="",
+            {"README.md": b"ready", "templates/START_HERE.md": b"start"},
+            [], "Initialize Cloud Agent", expected_head_sha="",
         )
-        assert result["commit"] == "commit-sha"
+        assert result == {
+            "commit": "final-commit",
+            "files": ["README.md", "templates/START_HERE.md"],
+            "deleted": [],
+        }
+        assert any(method == "PUT" and path == "README.md" for method, path, _kwargs in calls)
+        assert not any(method == "POST" and path == "git/refs" for method, path, _kwargs in calls)
     finally:
         client.close()
 
