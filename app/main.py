@@ -911,22 +911,17 @@ class InstructionsPublishThread(QThread):
 class WorkspaceSyncThread(QThread):
     synced = Signal(object)
     failed = Signal(str)
-
     def __init__(self, cloud_config: dict, primary_token: str, parent=None):
         super().__init__(parent)
         self.cloud_config = dict(cloud_config or {})
         self.primary_token = str(primary_token or '')
-
     def run(self) -> None:
         try:
-            result = sync_workspace_to_streams(
-                self.cloud_config, self.primary_token,
-                APP_ROOT / 'bootstrap' / 'package',
-                APP_ROOT / 'bootstrap' / 'sync_backups',
-            )
+            result = sync_workspace_to_streams(self.cloud_config, self.primary_token, APP_ROOT / 'bootstrap' / 'package', APP_ROOT / 'bootstrap' / 'sync_backups')
             self.synced.emit(result)
         except Exception as exc:
             self.failed.emit(f'{type(exc).__name__}: {exc}')
+
 
 class UpdateTokenCheckThread(QThread):
     checked = Signal(str)
@@ -1926,13 +1921,10 @@ class MainWindow(QMainWindow):
         self._refresh_global_operation()
         if self._instructions_publish_pending:
             self._publish_cached_instructions()
-        else:
-            self._start_workspace_sync()
 
     def _start_workspace_sync(self) -> None:
         if self._workspace_sync_busy:
-            if hasattr(self, 'streams_page'):
-                self.streams_page.status.setText('Синхронизация рабочих репозиториев уже выполняется.')
+            if hasattr(self, 'streams_page'): self.streams_page.status.setText('Синхронизация рабочих репозиториев уже выполняется.')
             return
         if self._instructions_publish_busy or self._sync_busy or self._github_busy:
             QTimer.singleShot(1800, self._start_workspace_sync)
@@ -1951,38 +1943,20 @@ class MainWindow(QMainWindow):
         worker.finished.connect(self._on_workspace_sync_finished)
         self._workspace_sync_thread = worker
         worker.start()
-        if hasattr(self, 'streams_page'):
-            self.streams_page.status.setText('Сверяю шаблон Cloud Agent во всех дополнительных рабочих репозиториях…')
+        if hasattr(self, 'streams_page'): self.streams_page.status.setText('Сверяю шаблон Cloud Agent во всех дополнительных рабочих репозиториях…')
 
     def _on_workspace_sync_succeeded(self, result: dict) -> None:
         rows = list(result.get('results') or [])
-        messages = []
-        for item in rows:
-            repo = str(item.get('repository') or '')
-            status = item.get('status')
-            if status == 'error':
-                messages.append(f'{repo}: ошибка — {item.get("error")}')
-            elif status == 'conflicts':
-                messages.append(f'{repo}: конфликтов {len(item.get("conflicts") or [])}')
-            elif status == 'published':
-                messages.append(f'{repo}: обновлено файлов {len(item.get("written") or [])}')
-        summary = (
-            f'Шаблон рабочих пространств: проверено {result.get("total", 0)} репозиториев; '
-            f'актуальны/обновлены {result.get("published", 0)}; конфликтов {result.get("conflicts", 0)}; '
-            f'ошибок {result.get("failed", 0)}.'
-        )
-        if messages:
-            summary += ' ' + '; '.join(messages[:5])
+        summary = f"Шаблон рабочих пространств: проверено {result.get('total', 0)} репозиториев; актуальны/обновлены {result.get('published', 0)}; конфликтов {result.get('conflicts', 0)}; ошибок {result.get('failed', 0)}."
+        details = [f"{item.get('repository')}: " + (f"ошибка — {item.get('error')}" if item.get('status') == 'error' else f"конфликтов {len(item.get('conflicts') or [])}" if item.get('status') == 'conflicts' else f"обновлено файлов {len(item.get('written') or [])}") for item in rows]
+        if details: summary += ' ' + '; '.join(details[:5])
         logging.info('Workspace template sync finished: %s', summary)
-        if hasattr(self, 'streams_page'):
-            self.streams_page.status.setText(summary)
-        if hasattr(self, 'status_label'):
-            self.status_label.setText(summary)
+        if hasattr(self, 'streams_page'): self.streams_page.status.setText(summary)
+        if hasattr(self, 'status_label'): self.status_label.setText(summary)
 
     def _on_workspace_sync_failed(self, message: str) -> None:
         logging.error('Workspace template sync failed: %s', message)
-        if hasattr(self, 'streams_page'):
-            self.streams_page.status.setText('Синхронизация рабочих репозиториев не выполнена: ' + message)
+        if hasattr(self, 'streams_page'): self.streams_page.status.setText('Синхронизация рабочих репозиториев не выполнена: ' + message)
 
     def _on_workspace_sync_finished(self) -> None:
         self._workspace_sync_busy = False
