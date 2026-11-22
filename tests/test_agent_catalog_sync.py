@@ -51,7 +51,11 @@ def _profile():
 def test_catalog_sync_creates_public_file_and_never_writes_secret_reference(tmp_path: Path, monkeypatch):
     import app.core.agent_workspace as workspace_module
     import app.cloud_agent.agent_catalog as catalog_module
+    import app.cloud_agent.agent as agent_module
 
+    # This profile uses a fake vault reference; provide a local-only test value
+    # without requiring the real application vault to be unlocked in CI.
+    monkeypatch.setattr(agent_module, "unprotect_secret", lambda _reference: "local-test-secret")
     monkeypatch.setattr(workspace_module, "AGENTS_ROOT", tmp_path / "agents")
     monkeypatch.setattr(catalog_module, "AGENTS_ROOT", tmp_path / "agents")
     agent = object.__new__(CloudAgent)
