@@ -7,6 +7,7 @@ from app.core.agents import (
     normalize_agent_records,
     resolve_agent_for_job,
     slugify_agent_id,
+    validate_agent_public_text,
 )
 
 
@@ -128,3 +129,14 @@ def test_agent_secret_placeholders_are_validated_and_preserved_without_values():
             "placeholder": "{{DEEPSEEK_API_KEY}}",
             "reference": "plain-api-key",
         }])]})
+
+
+def test_agent_public_metadata_rejects_plaintext_secrets_but_accepts_placeholders():
+    profile = _profile(
+        description="Uses {{DEEPSEEK_API_KEY}} for API requests.",
+        instructions="Read the key from context['secrets']['DEEPSEEK_API_KEY'].",
+    )
+    validate_agent_public_text(profile, ["actual-secret-value"])
+    profile["instructions"] = "Use actual-secret-value for authorization."
+    with pytest.raises(ValueError, match="настоящее значение секрета"):
+        validate_agent_public_text(profile, ["actual-secret-value"])
