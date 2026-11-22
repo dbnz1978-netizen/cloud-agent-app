@@ -246,11 +246,17 @@ class GitHubClient:
             # GitHub repositories created without a README have no branch ref yet.
             # Treat only a genuinely unborn/empty repository as an empty tree; a typo
             # in a branch name on a populated repository must remain an error.
-            if "not found" not in str(exc).lower():
+            error_text = str(exc).casefold()
+            missing_ref = "not found" in error_text
+            empty_repository_response = "git repository is empty" in error_text or "repository is empty" in error_text
+            if not (missing_ref or empty_repository_response):
                 raise
             repo = self._request("GET")
             if int(repo.get("size") or 0) == 0:
                 return ""
+            # A missing ref in a non-empty repository can be a branch typo.
+            # Likewise, never reinterpret a 409 as an empty repo unless GitHub's
+            # repository metadata independently confirms size == 0.
             raise
         sha = str((ref.get("object") or {}).get("sha") or "")
         if not sha:
