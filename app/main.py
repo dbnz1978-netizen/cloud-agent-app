@@ -660,7 +660,8 @@ class AgentThread(QThread):
     error = Signal(str)
 
     def __init__(self, config: ConfigStore, process_supervisor: ChildProcessSupervisor,
-                 speech: SpeechNotifier | None = None, statistics: AgentStatistics | None = None, parent=None):
+                 speech: SpeechNotifier | None = None, parent=None,
+                 statistics: AgentStatistics | None = None):
         super().__init__(parent)
         self.config = config
         self.process_supervisor = process_supervisor
@@ -1894,7 +1895,7 @@ class MainWindow(QMainWindow):
         if self.agent_thread and self.agent_thread.isRunning():
             return
         write_control(paused=self._paused, stop=False)
-        worker = AgentThread(self.config, self.process_supervisor, self.speech, self.statistics, self)
+        worker = AgentThread(self.config, self.process_supervisor, self.speech, self, statistics=self.statistics)
         worker.status.connect(self._set_status)
         worker.progress.connect(self._on_agent_progress)
         worker.error.connect(self._agent_error)
