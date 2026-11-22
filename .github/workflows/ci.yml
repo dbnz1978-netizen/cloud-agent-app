@@ -110,7 +110,7 @@ jobs:
               throw "Required app/update component missing: $relative"
             }
           }
-          $forbidden = @('config.json', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json', 'sandbox/python', 'sandbox/libs', 'sandbox/browser')
+          $forbidden = @('config.json', 'data', 'files', 'backups', 'cache', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json', 'sandbox/python', 'sandbox/libs', 'sandbox/browser')
           foreach ($relative in $forbidden) {
             if (Test-Path (Join-Path $portable $relative)) {
               throw "User data or downloaded runtime leaked into CI package: $relative"

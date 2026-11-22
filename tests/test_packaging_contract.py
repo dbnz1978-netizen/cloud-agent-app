@@ -53,3 +53,12 @@ def test_service_script_reports_searched_paths_when_bundle_resource_is_missing(t
 def test_instruction_cache_is_preserved_during_app_updates():
     assert _normalize_archive_path("instructions_cache/state.json", "") is None
     assert _normalize_archive_path("instructions_cache/versions/v1.0.0/file.md", "") is None
+
+
+
+def test_updater_never_replaces_user_vault_or_portable_user_data():
+    assert _normalize_archive_path("data/vault/secrets.vault", "") is None
+    assert _normalize_archive_path("data/config/agents.db", "") is None
+    assert _normalize_archive_path("files/generated.png", "") is None
+    assert _normalize_archive_path("backups/config-backup.json", "") is None
+    assert _normalize_archive_path("cache/temporary.bin", "") is None

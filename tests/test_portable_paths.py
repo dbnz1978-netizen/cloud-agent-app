@@ -48,3 +48,14 @@ def test_sandbox_path_tracks_project_when_folder_is_moved(tmp_path: Path):
 
 def test_new_config_uses_project_managed_sandbox_path():
     assert DEFAULT_CONFIG["sandbox"]["path_mode"] == "project"
+
+
+
+def test_portable_vault_and_user_data_paths_are_inside_application_root():
+    for path in (
+        paths.DATA_ROOT, paths.VAULT_ROOT, paths.VAULT_PATH,
+        paths.AGENT_CONFIG_ROOT, paths.FILES_ROOT, paths.BACKUPS_ROOT, paths.CACHE_ROOT,
+    ):
+        resolved = path.resolve()
+        assert resolved == paths.APP_ROOT.resolve() or paths.APP_ROOT.resolve() in resolved.parents
+    assert paths.VAULT_PATH.name == "secrets.vault"

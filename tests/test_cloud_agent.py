@@ -12,8 +12,25 @@ from app.cloud_agent.agent import CloudAgent, _safe_input_path, _safe_job_id, _s
 from app.cloud_agent.github_client import GitHubClient, GitHubError
 from app.cloud_agent.runtime_manager import _safe_extract, _extract_version, _browser_versions_match
 from app.core.config import ConfigStore
-from app.core.secret_store import protect_secret, unprotect_secret
+from app.core.secret_store import (
+    protect_secret, unprotect_secret, configure_default_vault, create_vault, lock_vault,
+)
 from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
+
+
+
+
+
+@pytest.fixture
+def unlocked_test_vault(tmp_path: Path):
+    vault_path = tmp_path / "portable" / "data" / "vault" / "secrets.vault"
+    configure_default_vault(vault_path)
+    create_vault("Test master passphrase 2026!")
+    try:
+        yield vault_path
+    finally:
+        lock_vault()
+        configure_default_vault(None)
 
 
 
@@ -218,7 +235,7 @@ def test_runtime_zip_extraction_rejects_traversal(tmp_path: Path, member_name: s
     assert not (tmp_path / "outside.txt").exists()
 
 
-def test_config_is_atomic_and_secrets_round_trip(tmp_path: Path):
+def test_config_is_atomic_and_secrets_round_trip(tmp_path: Path, unlocked_test_vault):
     store = ConfigStore(tmp_path / "config.json")
     store.save({"cloud_agent": {"poll_seconds": 20}})
     loaded = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
@@ -227,7 +244,7 @@ def test_config_is_atomic_and_secrets_round_trip(tmp_path: Path):
     assert unprotect_secret(protected) == "test-secret-value"
 
 
-def test_existing_hosting_key_format_is_preserved(tmp_path: Path):
+def test_existing_hosting_key_format_is_preserved(tmp_path: Path, unlocked_test_vault):
     domain = "example.com"
     encoded = base64.b64encode(domain.encode("utf-8")).decode("ascii").rstrip("=")
     key = f"header.{encoded}.signature"
@@ -235,6 +252,11 @@ def test_existing_hosting_key_format_is_preserved(tmp_path: Path):
     config_path = tmp_path / "sbx_config.json"
     save_key(config_path, key, domain)
     assert read_saved_key(config_path) == (key, domain)
+    saved_document = json.loads(config_path.read_text(encoding="utf-8"))
+    assert "api_key" not in saved_document
+    assert saved_document["api_key_ref"].startswith("vault:v1:")
+    assert key not in config_path.read_text(encoding="utf-8")
+    assert key not in unlocked_test_vault.read_text(encoding="utf-8")
 
 
 def test_rejected_job_gets_terminal_marker_and_queue_files_are_removed():
@@ -395,7 +417,7 @@ def test_json_task_runner_embeds_json_as_data_not_python_source():
     assert "eval(" not in code
 
 
-def test_poll_interval_is_clamped_to_supported_range(tmp_path, monkeypatch):
+def test_poll_interval_is_clamped_to_supported_range(tmp_path, monkeypatch, unlocked_test_vault):
     from app.core.secret_store import protect_secret
 
     monkeypatch.setattr("app.cloud_agent.agent.JOBS_ROOT", tmp_path / "jobs")

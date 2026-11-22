@@ -49,3 +49,10 @@ secrets/
 # Offline update signing key (never commit)
 update_signing_private.pem
 update_signing_public.txt
+
+# Local portable data and encrypted credentials
+portable.mode
+data/
+files/
+backups/
+cache/
