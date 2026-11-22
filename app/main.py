@@ -2295,7 +2295,7 @@ class MainWindow(QMainWindow):
             "token": token, "host_key": host_key, "host_domain": host_domain,
             "repository": repository, "branch": branch,
         }
-        self._set_github_busy(True, "Проверяю права токена и доступ к приватному репозиторию…")
+        self._set_github_busy(True, "Проверяю параметры доступа к рабочему хранилищу…")
         self._github_verify_thread = GitHubVerifyThread(token, repository, branch, self)
         self._github_verify_thread.finished.connect(self._on_github_verify_thread_finished)
         self._github_verify_thread.start()
@@ -2946,9 +2946,9 @@ def main() -> int:
             logging.exception("Could not initialize crash-safe sandbox process supervision")
             QMessageBox.critical(
                 None, "Не удалось включить контроль процессов",
-                "Cloud Agent не будет запущен, поскольку Windows не позволила создать\n"
-                "контейнер автоматического завершения процессов песочницы. Это необходимо,\n"
-                f"чтобы после аварии не оставались Chrome и worker-процессы.\n\n{exc}",
+                "Cloud Agent не будет запущен, поскольку Windows не позволила включить\n"
+                "контроль фоновых процессов. Это необходимо,\n"
+                "чтобы после аварии не оставались активные процессы выполнения.",
             )
             return 1
 
