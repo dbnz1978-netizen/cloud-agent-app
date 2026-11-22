@@ -510,7 +510,7 @@ class AgentsPage(QWidget):
             QMessageBox.information(
                 self,
                 "Экспорт завершён",
-                f"Агент «{selected['name']}» сохранён:\\n{output}\\n\\n"
+                f"Агент «{selected['name']}» сохранён:\n{output}\n\n"
                 "Ключи, пароли и локальное хранилище секретов в файл не включены. "
                 "На другом компьютере значения секретов нужно будет ввести заново.",
             )
@@ -538,10 +538,10 @@ class AgentsPage(QWidget):
         warning.setWindowTitle("Импорт локального агента")
         warning.setText(f"Импортировать агента «{incoming['name']}»?")
         warning.setInformativeText(
-            f"Файлов: {details['file_count']} · размер: {details['total_bytes']:,} байт\\n"
+            f"Файлов: {details['file_count']} · размер: {details['total_bytes']:,} байт\n"
             f"Локальных секретов: {len(secret_names)}"
             + (" (" + ", ".join(secret_names) + ")" if secret_names else "")
-            + "\\n\\nВ пакете находится программный код, который будет исполняться на этом компьютере. "
+            + "\n\nВ пакете находится программный код, который будет исполняться на этом компьютере. "
             "Импортируй файлы только из доверенного источника. Дополнительные зависимости автоматически устанавливаться не будут. "
             "Настоящие ключи и пароли в пакет не входят."
         )
@@ -630,7 +630,7 @@ class AgentsPage(QWidget):
                 QMessageBox.information(
                     self,
                     "Агент импортирован — настрой секреты",
-                    f"Профиль и локальный код «{imported['name']}» установлены, но агент выключен.\\n\\n"
+                    f"Профиль и локальный код «{imported['name']}» установлены, но агент выключен.\n\n"
                     "Добавь на этом компьютере следующие значения: " + ", ".join(pending)
                     + ". Открой «Изменить», введи ключи и затем включи агента.",
                 )
@@ -648,7 +648,7 @@ class AgentsPage(QWidget):
                 except OSError:
                     QMessageBox.critical(
                         self, "Не удалось восстановить старого агента",
-                        f"Импорт завершился ошибкой: {exc}\\nСтарая папка сохранена здесь:\\n{rollback_folder}",
+                        f"Импорт завершился ошибкой: {exc}\nСтарая папка сохранена здесь:\n{rollback_folder}",
                     )
                     return
             QMessageBox.critical(self, "Не удалось импортировать агента", str(exc))
