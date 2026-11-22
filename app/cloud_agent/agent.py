@@ -19,6 +19,7 @@ from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.github_client import GitHubClient, GitHubError
 from app.cloud_agent.streams import resolve_runtime_streams, route_stream
 from app.core.config import ConfigStore, normalize_poll_seconds
+from app.core.agents import resolve_agent_for_job
 from app.core.paths import APP_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH, SANDBOX_ROOT
 from app.core.statistics import AgentStatistics
 from app.cloud_agent.repository_locks import repository_write_lock
@@ -314,6 +315,9 @@ class CloudAgent:
             "CLOUD_AGENT_OUTPUT_DIR": str(output_dir.resolve()),
             "CLOUD_AGENT_STREAM_ID": str(active_stream.get("id") or "main"),
             "CLOUD_AGENT_STREAM_NAME": str(active_stream.get("name") or "Основной поток"),
+            "CLOUD_AGENT_AGENT_ID": str(active_stream.get("agent_id") or ""),
+            "CLOUD_AGENT_AGENT_NAME": str(active_stream.get("agent_name") or ""),
+            "CLOUD_AGENT_AGENT_ROLE": str(active_stream.get("agent_role") or ""),
             "CLOUD_AGENT_REPOSITORY": str(active_stream.get("repository") or ""),
             "CLOUD_AGENT_BRANCH": str(active_stream.get("branch") or ""),
             "CLOUD_AGENT_BROWSER_PROFILE_DIR": str(active_stream.get("browser_profile_dir") or ""),
@@ -331,16 +335,27 @@ class CloudAgent:
 
 
     @staticmethod
-    def _build_json_task_runner_code(task_spec: dict) -> str:
-        """Build a fixed launcher; JSON is passed as data to the installed dispatcher."""
+    def _build_json_task_runner_code(task_spec: dict, allowed_tasks: list[str] | None = None) -> str:
+        """Build a fixed launcher; profile permissions are enforced before dispatch."""
         serialized = json.dumps(task_spec, ensure_ascii=False, separators=(",", ":"))
         literal = repr(serialized)
-        return "\n".join([
+        lines = [
             "import json as _cloud_agent_json",
             "import os as _cloud_agent_os",
             "from pathlib import Path as _CloudAgentPath",
             "from deepseekchat_task_dispatcher import dispatch_many as _cloud_agent_dispatch",
             f"_cloud_agent_spec = _cloud_agent_json.loads({literal})",
+        ]
+        if allowed_tasks is not None:
+            lines.extend([
+                f"_cloud_agent_allowed = {sorted(set(allowed_tasks))!r}",
+                "_cloud_agent_items = [_cloud_agent_spec['task']] if 'task' in _cloud_agent_spec else _cloud_agent_spec['tasks']",
+                "for _cloud_agent_item in _cloud_agent_items:",
+                "    if not isinstance(_cloud_agent_item, dict) or _cloud_agent_item.get('name') not in _cloud_agent_allowed:",
+                "        _cloud_agent_name = _cloud_agent_item.get('name') if isinstance(_cloud_agent_item, dict) else '<invalid>'",
+                "        raise ValueError(f'Agent profile does not allow task: {_cloud_agent_name}')",
+            ])
+        lines.extend([
             "_cloud_agent_result = _cloud_agent_dispatch(",
             "    _cloud_agent_spec,",
             "    input_root=_CloudAgentPath(_cloud_agent_os.environ['CLOUD_AGENT_INPUT_DIR']),",
@@ -350,6 +365,7 @@ class CloudAgent:
             "if _cloud_agent_result.get('status') != 'completed':",
             "    raise SystemExit(2)",
         ])
+        return "\n".join(lines)
 
     @staticmethod
     def _stage_sandbox_artifacts(source_dir: Path | None, output_dir: Path) -> list[str]:
@@ -485,6 +501,17 @@ class CloudAgent:
         job_schema = str(job.get("schema") or "")
         operation = str(job.get("operation") or "")
         json_task_mode = job_schema == "chat-cloud-job/v3" and operation == "task"
+        agent_profile = resolve_agent_for_job(
+            self.config.snapshot().get("cloud_agent", {}),
+            job.get("agent_id"),
+            active_stream.get("id"),
+            operation,
+        )
+        agent_metadata = ({
+            "agent_id": agent_profile["id"],
+            "agent_name": agent_profile["name"],
+            "agent_role": agent_profile["role"],
+        } if agent_profile else {})
         if json_task_mode:
             if "python_code" in job:
                 raise ValueError("chat-cloud-job/v3 must not contain python_code; send task data only.")
@@ -499,7 +526,10 @@ class CloudAgent:
                     "JSON filesystem tasks currently require sandbox execution_mode='full_access'. "
                     "AppContainer does not expose arbitrary host paths to the task dispatcher."
                 )
-            code = self._build_json_task_runner_code(task_spec)
+            code = self._build_json_task_runner_code(
+                task_spec,
+                allowed_tasks=agent_profile["allowed_tasks"] if agent_profile else None,
+            )
             task_filename = f"{job_id}_json_task.py"
         else:
             if job_schema == "chat-cloud-job/v3" or operation != "python":
@@ -512,11 +542,14 @@ class CloudAgent:
             raise RuntimeError("Execution risk has not been acknowledged in Cloud Agent settings")
 
         timeout = max(10, min(86400, int(job.get("timeout_seconds", 1800))))
+        if agent_profile:
+            timeout = min(timeout, int(agent_profile["max_timeout_seconds"]))
         running_path = f"running/{filename}"
         client.write_text(running_path, json.dumps({
             "job_id": job_id, "status": "running", "started_at": _utc_now(),
             "source_repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "source_branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)), "source_sha": source_sha,
             "stream_id": str(active_stream.get("id") or "main"),
+            **agent_metadata,
         }, ensure_ascii=False, indent=2), f"Claim Cloud Agent job {job_id}")
         client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
         self.statistics.increment(accepted=1)
@@ -550,7 +583,9 @@ class CloudAgent:
             else:
                 phase_text = "запуск Python в локальной песочнице…"
             self._status(f"Выполняется задание: {job_id} — {phase_text}")
-            wrapped_code = self._add_job_environment(code, job_id, input_dir, output_dir, active_stream)
+            execution_stream = dict(active_stream)
+            execution_stream.update(agent_metadata)
+            wrapped_code = self._add_job_environment(code, job_id, input_dir, output_dir, execution_stream)
             report, local_job_id = self.sandbox.run_code(
                 wrapped_code,
                 filename=task_filename,
@@ -579,6 +614,7 @@ class CloudAgent:
             result = {
                 "schema": "chat-cloud-result/v2", "job_id": job_id,
                 "stream_id": stream_id, "stream_name": str(active_stream.get("name") or "Основной поток"),
+                **agent_metadata,
                 "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
                 "status": result_status, "local_sandbox_job_id": local_job_id,
                 "duration_seconds": round(time.monotonic() - started, 3),
@@ -604,6 +640,7 @@ class CloudAgent:
             result = {
                 "schema": "chat-cloud-result/v2", "job_id": job_id, "stream_id": stream_id,
                 "stream_name": str(active_stream.get("name") or "Основной поток"),
+                **agent_metadata,
                 "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
                 "status": "failed",
                 "error": f"{type(exc).__name__}: {exc}",
@@ -627,6 +664,7 @@ class CloudAgent:
             self._publish(f"results/{job_id}.json", result, github=client)
             self._publish(f"completed/{job_id}.json", {
                 "job_id": job_id, "stream_id": stream_id, "status": result["status"],
+                **agent_metadata,
                 "result_path": f"results/{job_id}.json",
                 "output_files": len(result.get("output_files") or []),
                 "finished_at": _utc_now(),
