@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from app.cloud_agent.repository_sync import MANIFEST_PATH, RepositorySynchronizer
+from app.cloud_agent.repository_sync import (
+    MANIFEST_PATH,
+    RepositorySynchronizer,
+    is_protected_runtime_repository,
+)
 from app.cloud_agent.github_client import GitHubError
 
 
@@ -391,3 +395,9 @@ def test_general_package_sync_never_manages_app_published_chatgpt_instructions(t
     assert gh.files["CHATGPT_INSTRUCTIONS/START_HERE.md"] == old_instruction
     updated_manifest = json.loads(gh.files[MANIFEST_PATH])
     assert "CHATGPT_INSTRUCTIONS/START_HERE.md" not in updated_manifest["managed_files"]
+
+def test_protected_runtime_queue_is_detected_without_changing_repository_name():
+    assert is_protected_runtime_repository("dbnz1978-netizen/chatgpt-cloud-agent")
+    assert is_protected_runtime_repository(" DBNZ1978-NETIZEN/CHATGPT-CLOUD-AGENT ")
+    assert not is_protected_runtime_repository("dbnz1978-netizen/cloud-agent-app")
+    assert not is_protected_runtime_repository("owner/working-files")
