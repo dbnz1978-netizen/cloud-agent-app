@@ -10,7 +10,7 @@ sandbox_files = (
 datas = [(f"sandbox/{name}", "sandbox") for name in sandbox_files]
 # Loaded from disk relative to app.sandbox.controller.__file__ by the shared-service launcher.
 datas += [("app/sandbox/shared_service.py", "app/sandbox")]
-icon_names = ("overview.svg", "github.svg", "streams.svg", "sync.svg", "instructions.svg", "instructions-white.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg", "update.svg", "vault.svg")
+icon_names = ("overview.svg", "github.svg", "streams.svg", "sync.svg", "instructions.svg", "instructions-white.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg", "update.svg")
 datas += [(f"app/ui/icons/{name}", "app/ui/icons") for name in icon_names]
 datas += [("VERSION", ".")]
 hiddenimports = ["PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtSvg", "requests", "cryptography.hazmat.bindings._rust"]
