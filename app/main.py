@@ -1921,6 +1921,8 @@ class MainWindow(QMainWindow):
         self._refresh_global_operation()
         if self._instructions_publish_pending:
             self._publish_cached_instructions()
+        else:
+            self._start_workspace_sync()
 
     def _start_workspace_sync(self) -> None:
         if self._workspace_sync_busy:
