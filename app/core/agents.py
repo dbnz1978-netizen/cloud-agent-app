@@ -5,6 +5,8 @@ import unicodedata
 
 
 AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
+AGENT_SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+AGENT_SECRET_REF_RE = re.compile(r"^vault:v1:[0-9a-f]{32}$")
 
 
 def slugify_agent_id(value: object) -> str:
@@ -21,6 +23,39 @@ def slugify_agent_id(value: object) -> str:
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", ascii_text).strip(".-_")
     slug = re.sub(r"-{2,}", "-", slug)[:40].strip(".-_")
     return slug if slug and slug[0].isalnum() else ("agent-" + (slug or "new"))[:48]
+
+
+
+def normalize_agent_secrets(value: object) -> list[dict]:
+    """Validate local secret references without exposing their values."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 32:
+        raise ValueError("У агента может быть не более 32 секретов.")
+    result: list[dict] = []
+    seen_names: set[str] = set()
+    seen_refs: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("Запись секрета агента должна быть объектом.")
+        name = str(item.get("name") or "").strip().upper()
+        placeholder = str(item.get("placeholder") or "").strip()
+        label = str(item.get("label") or name).strip()
+        reference = str(item.get("reference") or "").strip()
+        if not AGENT_SECRET_NAME_RE.fullmatch(name):
+            raise ValueError("Имя секрета должно содержать заглавные латинские буквы, цифры и подчёркивания.")
+        if placeholder != "{{" + name + "}}":
+            raise ValueError(f"Кодовое слово для {name} должно быть {{ {{ {name} }} }} без пробелов: {{{{{name}}}}}.")
+        if not AGENT_SECRET_REF_RE.fullmatch(reference):
+            raise ValueError(f"Для секрета {name} не сохранена локальная зашифрованная ссылка.")
+        if name in seen_names or reference in seen_refs:
+            raise ValueError(f"Секрет {name} повторяется.")
+        if len(label) > 120:
+            raise ValueError(f"Название секрета {name} слишком длинное.")
+        seen_names.add(name)
+        seen_refs.add(reference)
+        result.append({"name": name, "placeholder": placeholder, "label": label, "reference": reference})
+    return result
 
 
 def normalize_agent_record(value: object) -> dict:
@@ -42,6 +77,7 @@ def normalize_agent_record(value: object) -> dict:
     instructions = str(value.get("instructions") or "").strip()
     if not instructions or len(instructions) > 30000:
         raise ValueError(f"Для агента {agent_id} нужны инструкции объёмом до 30 000 символов.")
+    secrets = normalize_agent_secrets(value.get("secrets"))
     enabled = value.get("enabled", True)
     if type(enabled) is not bool:
         raise ValueError(f"Флаг enabled агента {agent_id} должен быть логическим значением.")
@@ -51,6 +87,7 @@ def normalize_agent_record(value: object) -> dict:
         "role": role,
         "description": description,
         "instructions": instructions,
+        "secrets": secrets,
         "enabled": enabled,
     }
 
@@ -115,6 +152,15 @@ def build_agent_chat_prompt(profile: dict, streams: list[dict] | None = None) ->
         "",
         "## Инструкции специалиста",
         agent["instructions"],
+        "",
+        "## Локальные секреты",
+        *[
+            f"- {item['label'] or item['name']}: кодовое слово {item['placeholder']}. "
+            f"В локальном модуле обращайся к context['secrets'][{item['name']!r}]."
+            for item in agent.get("secrets", [])
+        ],
+        "Настоящие значения секретов не находятся в каталоге GitHub и не должны попадать в JSON задания, "
+        "исходный код, stdout/stderr или отчёты. ChatGPT передаёт только параметры; ключи подставляет локальный исполнитель.",
         "",
         "## Полномочия",
         "Выполняй поручения основного ИИ полностью. У этого профиля нет собственного списка разрешённых операций "
