@@ -316,7 +316,7 @@ def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
     assert "self._set_active_visibility(False)" in hide_method
     assert "QWidget.setVisible(self, self._active)" in progress
     assert "self._set_active_visibility(False)" in progress.split("def __init__", 1)[1].split("def setRange", 1)[0]
-    assert "from app.ui.progress import FadingLabel, ProgressIndicator, TopActivityLine" in main
+    assert "from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine" in main
     assert "QProgressBar()" not in main
     assert main.count("ProgressIndicator()") >= 4  # instructions page is no longer part of the UI
 

@@ -155,7 +155,7 @@ class AgentEditDialog(QDialog):
         self.secrets_table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.secrets_table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         header = self.secrets_table.horizontalHeader()
-        header.setMinimumSectionSize(64)
+        header.setMinimumSectionSize(32)
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
