@@ -10,6 +10,7 @@ from app.cloud_agent.instruction_publisher import publish_instruction_bundle
 DOCS = [
     "CHATGPT_CLOUD_AGENT_PROMPT_RU.md",
     "CLOUD_AGENT_PROTOCOL_RU.md",
+    "DB_SAFE_OPERATIONS_RU.md",
     "LARGE_BACKUP_WORKFLOW_RU.md",
     "SANDBOX_CAPABILITIES_RU.md",
     "SECURITY_RULES_RU.md",
@@ -88,7 +89,7 @@ def test_instruction_publisher_targets_selected_repo_and_keeps_queue_files(tmp_p
     assert result["instruction_version"] == "1.2.2"
     assert result["repository"] == "other-owner/private-queue"
     assert result["branch"] == "work"
-    assert len(result["written"]) == 8
+    assert len(result["written"]) == 9
     assert result["backed_up"] == [old_path]
     target_manifest = json.loads(gh.files[f"{INSTRUCTIONS_DIRECTORY}/manifest.json"])
     assert target_manifest["source_repository"] == "other-owner/private-queue"
