@@ -189,7 +189,7 @@ def build_stream_chat_context(stream: dict, primary_repository: str, primary_bra
             else "(default branch)"
         )
     lines = [
-        "Актуальные инструкции ChatGPT и рабочая очередь Cloud Agent находятся в одном приватном GitHub-репозитории:",
+        "Актуальные рабочие инструкции и очередь Cloud Agent находятся в одном рабочем хранилище:",
         f"Репозиторий: {repository}",
         f"Ветка: {branch}",
         "Каталог инструкций: bootstrap/package/CHATGPT_INSTRUCTIONS/",
@@ -198,14 +198,14 @@ def build_stream_chat_context(stream: dict, primary_repository: str, primary_bra
         "source_repository и source_branch должны соответствовать выбранному рабочему репозиторию и ветке.",
         "Затем прочитай START_HERE.md и остальные обязательные документы из того же каталога и той же ветки. "
         "Не обращайся к старому фиксированному репозиторию инструкций, не используй инструкции из истории или памяти вместо актуальных файлов.",
-        "GitHub-коннектор ChatGPT должен иметь право чтения выбранного приватного репозитория. "
-        "Локальный GitHub-токен Cloud Agent не передаётся ChatGPT и не заменяет это разрешение.",
+        "ИИ-ассистент должен иметь право чтения выбранного рабочего хранилища. "
+        "Локальный ключ доступа Cloud Agent не передаётся ИИ-ассистенту и не заменяет это разрешение.",
         "Не запрашивай у пользователя токены и не помещай секреты в JSON-задания.",
         "",
         "Для этого диалога используй следующий рабочий поток Cloud Agent:",
         f"Название: {name}",
         f"stream_id: {stream_id}",
-        f"GitHub-репозиторий очереди: {repository}",
+        f"Рабочее хранилище очереди: {repository}",
         f"Ветка очереди: {branch}",
     ]
     if site_url:
@@ -217,7 +217,7 @@ def build_stream_chat_context(stream: dict, primary_repository: str, primary_bra
         "Статусы running/results/completed и файлы artifacts получай из той же очереди.",
         "Каталог bootstrap/package/CHATGPT_INSTRUCTIONS/ только читай; его обновляет Cloud Agent из проверенного комплекта приложения.",
         "Не изменяй служебные каталоги и файлы, которыми управляет Cloud Agent.",
-        "Не запрашивай и не помещай в задание GitHub Token или ключ PHP-обработчика: они хранятся локально в Cloud Agent.",
+        "Не запрашивай и не помещай в задание ключ доступа или ключ PHP-обработчика: они хранятся локально в Cloud Agent.",
         "Ключи и cookies сайта не выводи в отчёты и логи.",
     ])
     return "\n".join(lines)

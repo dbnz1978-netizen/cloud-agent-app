@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
@@ -11,7 +11,145 @@ from PySide6.QtWidgets import (
 )
 
 from app.cloud_agent.streams import build_stream_chat_context, site_hostname, validate_branch, validate_repository, validate_stream_id
+from app.cloud_agent.github_client import GitHubClient
+from app.cloud_agent.repository_locks import repository_write_lock
+from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
 from app.core.secret_store import protect_secret, unprotect_secret
+
+
+class StreamStorageCheckThread(QThread):
+    finished_check = Signal(object)
+
+    def __init__(self, targets: list[dict], parent=None):
+        super().__init__(parent)
+        self.targets = list(targets)
+
+    def run(self) -> None:
+        results = {}
+        for target in self.targets:
+            client = None
+            try:
+                if target.get("target_error"):
+                    raise RuntimeError(target["target_error"])
+                branch = str(target.get("branch") or "main")
+                client = GitHubClient(target["token"], target["repository"], branch)
+                identity = client.verify()
+                if not target.get("branch"):
+                    client.branch = str(identity.get("default_branch") or "main")
+                head, entries = client.get_recursive_tree()
+                blobs = [item for item in entries.values() if item.get("type") == "blob"]
+                branch_bytes = sum(max(0, int(item.get("size") or 0)) for item in blobs)
+                results[target["id"]] = {
+                    "repository": target["repository"],
+                    "branch": client.branch,
+                    "repo_size_kb": int(identity.get("size_kb") or 0),
+                    "branch_bytes": branch_bytes,
+                    "file_count": len(blobs),
+                    "head_sha": head,
+                }
+            except Exception as exc:
+                results[target["id"]] = {
+                    "repository": target.get("repository", ""),
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            finally:
+                if client is not None:
+                    client.close()
+        self.finished_check.emit(results)
+
+
+class StreamCleanupPreviewThread(QThread):
+    preview_ready = Signal(object)
+
+    def __init__(self, target: dict, parent=None):
+        super().__init__(parent)
+        self.target = dict(target)
+
+    def run(self) -> None:
+        client = None
+        try:
+            if self.target.get("target_error"):
+                raise RuntimeError(self.target["target_error"])
+            branch = str(self.target.get("branch") or "main")
+            client = GitHubClient(self.target["token"], self.target["repository"], branch)
+            identity = client.verify()
+            if not identity.get("can_write"):
+                raise RuntimeError("Для очистки нужно разрешение на запись в выбранное хранилище.")
+            if not self.target.get("branch"):
+                client.branch = str(identity.get("default_branch") or "main")
+            head, entries = client.get_recursive_tree()
+            ownership = read_completed_job_stream_ids(client, entries)
+            self.preview_ready.emit({
+                "target": self.target,
+                "branch": client.branch,
+                "head_sha": head,
+                "job_stream_ids": ownership,
+                "keep_plan": build_completed_cleanup_plan(
+                    entries, include_history=False,
+                    stream_id=self.target["id"], job_stream_ids=ownership,
+                ),
+                "history_plan": build_completed_cleanup_plan(
+                    entries, include_history=True,
+                    stream_id=self.target["id"], job_stream_ids=ownership,
+                ),
+                "error": "",
+            })
+        except Exception as exc:
+            self.preview_ready.emit({
+                "target": self.target,
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+        finally:
+            if client is not None:
+                client.close()
+
+
+class StreamCleanupApplyThread(QThread):
+    cleanup_done = Signal(object)
+
+    def __init__(self, preview: dict, include_history: bool, parent=None):
+        super().__init__(parent)
+        self.preview = dict(preview)
+        self.include_history = bool(include_history)
+
+    def run(self) -> None:
+        target = self.preview["target"]
+        client = None
+        try:
+            branch = str(self.preview["branch"])
+            client = GitHubClient(target["token"], target["repository"], branch)
+            # Use the very same process-wide lock as the queue workers. Re-read
+            # the branch while locked and refuse to apply a stale preview.
+            with repository_write_lock(target["repository"], branch):
+                head, entries = client.get_recursive_tree()
+                if head != self.preview.get("head_sha"):
+                    raise RuntimeError("Ветка изменилась после предварительного просмотра. Обнови размеры и повтори очистку.")
+                ownership = read_completed_job_stream_ids(client, entries)
+                plan = build_completed_cleanup_plan(
+                    entries, include_history=self.include_history,
+                    stream_id=target["id"], job_stream_ids=ownership,
+                )
+                expected = (
+                    self.preview["history_plan"] if self.include_history
+                    else self.preview["keep_plan"]
+                )
+                if plan["paths"] != expected["paths"]:
+                    raise RuntimeError("Состав файлов изменился после предварительного просмотра. Очистка отменена.")
+                result = client.commit_tree_changes(
+                    {}, plan["paths"],
+                    "Cloud Agent: clean completed job data",
+                    expected_head_sha=head,
+                )
+            self.cleanup_done.emit({
+                "ok": True, "plan": plan, "commit": result.get("commit"),
+                "repository": target["repository"], "branch": branch,
+                "stream_id": target["id"],
+            })
+        except Exception as exc:
+            self.cleanup_done.emit({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            if client is not None:
+                client.close()
 
 
 class StreamEditDialog(QDialog):
@@ -24,7 +162,7 @@ class StreamEditDialog(QDialog):
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
         intro = QLabel(
-            "Поток связывает задания ChatGPT с отдельным сайтом и очередью GitHub. "
+            "Поток связывает задания ИИ-ассистента с отдельным сайтом и рабочим хранилищем. "
             "Пустой репозиторий использует основной репозиторий, пустая ветка — ветку по умолчанию."
         )
         intro.setWordWrap(True)
@@ -41,7 +179,7 @@ class StreamEditDialog(QDialog):
         form.addRow("Адрес сайта", self.site_input)
         self.repository_input = QLineEdit(str(self.stream.get("repository") or ""))
         self.repository_input.setPlaceholderText(f"Пусто — {primary_repository}")
-        form.addRow("GitHub-репозиторий", self.repository_input)
+        form.addRow("Рабочее хранилище", self.repository_input)
         self.branch_input = QLineEdit(str(self.stream.get("branch") or ""))
         self.branch_input.setPlaceholderText(f"Пусто — основная ветка ({primary_branch})")
         form.addRow("Ветка", self.branch_input)
@@ -52,10 +190,10 @@ class StreamEditDialog(QDialog):
         access_form.setContentsMargins(15, 16, 15, 16)
         self.inherit_token = QCheckBox("Использовать основной токен подключения к облаку")
         self.inherit_token.setChecked(not bool(self.stream.get("token_enc")))
-        access_form.addRow("GitHub Token", self.inherit_token)
+        access_form.addRow("Токен доступа", self.inherit_token)
         self.token_input = QLineEdit()
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.token_input.setPlaceholderText("Необязательно — индивидуальный Fine-grained Token")
+        self.token_input.setPlaceholderText("Необязательно — персональный токен доступа")
         if self.stream.get("token_enc"):
             try:
                 self.token_input.setText(unprotect_secret(self.stream["token_enc"]))
@@ -112,7 +250,7 @@ class StreamEditDialog(QDialog):
             return
         token = "" if self.inherit_token.isChecked() else self.token_input.text().strip()
         if token and len(token) < 20:
-            QMessageBox.warning(self, "GitHub Token", "Индивидуальный токен слишком короткий.")
+            QMessageBox.warning(self, "Токен доступа", "Индивидуальный токен слишком короткий.")
             return
         handler_key = self.handler_input.text().strip()
         self.stream_data = {
@@ -131,6 +269,11 @@ class StreamsPage(QWidget):
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = config
+        self._storage_results: dict[str, dict] = {}
+        self._maintenance_busy = False
+        self._storage_thread = None
+        self._cleanup_preview_thread = None
+        self._cleanup_apply_thread = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(14)
@@ -163,7 +306,7 @@ class StreamsPage(QWidget):
         info_layout = QVBoxLayout(info)
         info_layout.setContentsMargins(16, 14, 16, 14)
         label = QLabel(
-            "У каждого потока свои сайт, репозиторий и ветка. Индивидуальный GitHub Token необязателен: "
+            "У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: "
             "при пустом поле используется основной токен подключения к облаку. "
             "Токен обновления Cloud Agent полностью отделён."
         )
@@ -180,7 +323,7 @@ class StreamsPage(QWidget):
         self.list_widget.currentRowChanged.connect(self._update_actions)
         root.addWidget(self.list_widget, 1)
         actions = QHBoxLayout()
-        self.copy_button = QPushButton("Копировать параметры + инструкции для ChatGPT")
+        self.copy_button = QPushButton("Копировать параметры потока")
         self.copy_button.clicked.connect(self._copy_selected)
         self.add_button = QPushButton("Добавить поток")
         self.add_button.setProperty("primary", True)
@@ -195,6 +338,17 @@ class StreamsPage(QWidget):
         actions.addWidget(self.remove_button)
         actions.addStretch(1)
         root.addLayout(actions)
+
+        maintenance_actions = QHBoxLayout()
+        self.storage_button = QPushButton("Обновить размеры хранилищ")
+        self.storage_button.clicked.connect(self._check_storage_sizes)
+        self.cleanup_button = QPushButton("Очистить завершённые данные")
+        self.cleanup_button.clicked.connect(self._preview_cleanup)
+        maintenance_actions.addWidget(self.storage_button)
+        maintenance_actions.addWidget(self.cleanup_button)
+        maintenance_actions.addStretch(1)
+        root.addLayout(maintenance_actions)
+
         self.status = QLabel()
         self.status.setObjectName("PageSubtitle")
         self.status.setWordWrap(True)
@@ -205,30 +359,233 @@ class StreamsPage(QWidget):
         return list(self.config.snapshot().get("cloud_agent", {}).get("streams") or [])
 
     def refresh(self) -> None:
+        selected = max(0, self.list_widget.currentRow())
         self.list_widget.clear()
         records = self._records()
         cloud = self.config.snapshot().get("cloud_agent", {})
         main_repo = str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
         main_branch = str(cloud.get("branch") or "main")
-        self.list_widget.addItem(f"Основной поток  ·  {main_repo} / {main_branch}")
-        for record in records:
+        all_records = [{
+            "id": "main", "name": "Основной поток",
+            "repository": main_repo, "branch": main_branch, "token_enc": "",
+            "enabled": True,
+        }, *records]
+        for record in all_records:
+            stream_id = str(record.get("id") or "main")
             repo = str(record.get("repository") or main_repo)
-            branch = str(record.get("branch") or (main_branch if repo == main_repo else "default"))
+            branch = str(record.get("branch") or (main_branch if repo == main_repo else "по умолчанию"))
             token_label = "индивидуальный токен" if record.get("token_enc") else "основной токен"
             state = "включён" if record.get("enabled", True) else "отключён"
-            self.list_widget.addItem(
-                f"{record.get('name') or record.get('id')}  ·  ID: {record.get('id')}  ·  "
+            size = self._storage_results.get(stream_id)
+            if size and not size.get("error") and size.get("branch"):
+                branch = str(size["branch"])
+            line = (
+                f"{record.get('name') or stream_id}  ·  ID: {stream_id}  ·  "
                 f"{repo} / {branch}  ·  {token_label}  ·  {state}"
             )
-        self.list_widget.setCurrentRow(0)
+            if size:
+                if size.get("error"):
+                    line += f"  ·  размер: недоступен"
+                else:
+                    line += (
+                        f"  ·  хранилище ≈ {self._format_size(size.get('repo_size_kb', 0) * 1024)}"
+                        f"  ·  ветка: {size.get('file_count', 0)} файлов / {self._format_size(size.get('branch_bytes', 0))}"
+                    )
+            item = QListWidgetItem(line)
+            if size and size.get("error"):
+                item.setToolTip(str(size["error"]))
+            elif size:
+                item.setToolTip(
+                    f"Размер хранилища (оценка): {self._format_size(size.get('repo_size_kb', 0) * 1024)}\n"
+                    f"Текущая ветка: {size.get('branch')} · {size.get('file_count', 0)} файлов · "
+                    f"{self._format_size(size.get('branch_bytes', 0))}"
+                )
+            self.list_widget.addItem(item)
+        self.list_widget.setCurrentRow(min(selected, self.list_widget.count() - 1))
         self.status.setText(
-            f"Дополнительных потоков: {len(records)}. Репозиторий и ветку можно оставить пустыми, "
-            "чтобы унаследовать основные настройки."
+            f"Дополнительных потоков: {len(records)}. Размеры можно обновить отдельно для каждого рабочего хранилища."
         )
 
     def _update_actions(self, row: int) -> None:
         self.edit_button.setEnabled(row > 0)
         self.remove_button.setEnabled(row > 0)
+        self.cleanup_button.setEnabled(row >= 0 and not self._maintenance_busy)
+
+
+    @staticmethod
+    def _format_size(value: int | float) -> str:
+        amount = max(0, float(value or 0))
+        for unit in ("Б", "КиБ", "МиБ", "ГиБ"):
+            if amount < 1024 or unit == "ГиБ":
+                return f"{amount:.1f} {unit}"
+            amount /= 1024
+        return f"{amount:.1f} ГиБ"
+
+    def _targets(self) -> list[dict]:
+        cloud = self.config.snapshot().get("cloud_agent", {})
+        primary_repo = str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
+        primary_branch = str(cloud.get("branch") or "main")
+        primary_enc = str(cloud.get("token_enc") or "")
+        primary_token = ""
+        primary_error = ""
+        try:
+            primary_token = unprotect_secret(primary_enc).strip() if primary_enc else ""
+            if not primary_token:
+                primary_error = "Не настроен основной токен доступа."
+        except Exception as exc:
+            primary_error = f"Основной токен доступа не удалось прочитать: {exc}"
+        targets = [{
+            "id": "main", "name": "Основной поток",
+            "repository": primary_repo, "branch": primary_branch,
+            "token": primary_token, "target_error": primary_error,
+        }]
+        for record in self._records():
+            repository = str(record.get("repository") or primary_repo)
+            branch = str(record.get("branch") or (primary_branch if repository == primary_repo else ""))
+            encoded = str(record.get("token_enc") or "")
+            token = primary_token
+            target_error = ""
+            if encoded:
+                try:
+                    token = unprotect_secret(encoded).strip()
+                    if not token:
+                        target_error = "Индивидуальный токен доступа пуст."
+                except Exception as exc:
+                    token = ""
+                    target_error = f"Индивидуальный токен доступа не удалось прочитать: {exc}"
+            elif not token:
+                target_error = primary_error or "Не настроен токен доступа."
+            targets.append({
+                "id": str(record.get("id") or ""),
+                "name": str(record.get("name") or record.get("id") or ""),
+                "repository": repository, "branch": branch, "token": token,
+                "target_error": target_error,
+            })
+        return targets
+
+    def _set_maintenance_busy(self, busy: bool, message: str = "") -> None:
+        self._maintenance_busy = bool(busy)
+        self.storage_button.setEnabled(not busy)
+        self.cleanup_button.setEnabled(not busy and self.list_widget.currentRow() >= 0)
+        self.add_button.setEnabled(not busy)
+        self.edit_button.setEnabled(not busy and self.list_widget.currentRow() > 0)
+        self.remove_button.setEnabled(not busy and self.list_widget.currentRow() > 0)
+        self.copy_button.setEnabled(not busy)
+        if message:
+            self.status.setText(message)
+
+    def _check_storage_sizes(self) -> None:
+        if self._maintenance_busy:
+            return
+        try:
+            targets = self._targets()
+        except Exception as exc:
+            QMessageBox.warning(self, "Не удалось проверить хранилища", str(exc))
+            return
+        self._set_maintenance_busy(True, "Получаю размеры рабочих хранилищ и состав файлов веток…")
+        self._storage_thread = StreamStorageCheckThread(targets, self)
+        self._storage_thread.finished_check.connect(self._on_storage_sizes_checked)
+        self._storage_thread.start()
+
+    def _on_storage_sizes_checked(self, results: dict) -> None:
+        self._storage_results = dict(results or {})
+        self._set_maintenance_busy(False)
+        self.refresh()
+        errors = sum(1 for item in self._storage_results.values() if item.get("error"))
+        self.status.setText(
+            f"Размеры обновлены для {len(self._storage_results) - errors} потоков."
+            + (f" Не удалось проверить: {errors}." if errors else "")
+        )
+
+    def _selected_target(self) -> dict:
+        row = self.list_widget.currentRow()
+        targets = self._targets()
+        if row < 0 or row >= len(targets):
+            raise RuntimeError("Сначала выбери рабочий поток.")
+        return targets[row]
+
+    def _preview_cleanup(self) -> None:
+        if self._maintenance_busy:
+            return
+        try:
+            target = self._selected_target()
+        except Exception as exc:
+            QMessageBox.warning(self, "Очистка завершённых данных", str(exc))
+            return
+        self._set_maintenance_busy(True, f"Анализирую завершённые задания в {target['repository']}…")
+        self._cleanup_preview_thread = StreamCleanupPreviewThread(target, self)
+        self._cleanup_preview_thread.preview_ready.connect(self._on_cleanup_preview_ready)
+        self._cleanup_preview_thread.start()
+
+    def _on_cleanup_preview_ready(self, preview: dict) -> None:
+        if preview.get("error"):
+            self._set_maintenance_busy(False, "Не удалось подготовить очистку.")
+            QMessageBox.warning(self, "Очистка не выполнена", preview["error"])
+            return
+        self._set_maintenance_busy(False)
+        keep = preview["keep_plan"]
+        history = preview["history_plan"]
+        if not keep["paths"]:
+            self.status.setText("Нет файлов завершённых заданий для очистки.")
+            QMessageBox.information(
+                self, "Очистка завершённых данных",
+                "В выбранном хранилище нет файлов результатов, относящихся к завершённым заданиям. "
+                "Входящие и выполняемые задания не затронуты.",
+            )
+            return
+        repository = preview["target"]["repository"]
+        branch = preview["branch"]
+        text = (
+            f"Хранилище: {repository} / {branch}\n"
+            f"Завершённых заданий: {keep['jobs_count']}\n"
+            f"Файлов результатов и входных данных: {keep['files_count']}\n"
+            f"Объём выбранных файлов: {self._format_size(keep['total_bytes'])}\n\n"
+            f"При сохранении истории будет удалено {keep['files_count']} файлов на {self._format_size(keep['total_bytes'])}. "
+            f"При удалении также истории — {history['files_count']} файлов на {self._format_size(history['total_bytes'])}.\n\n"
+            "Входящие и выполняемые задания, настройки, инструкции и файлы других потоков не удаляются. "
+            "Старые версии файлов останутся в истории Git, поэтому общий размер хранилища может не уменьшиться."
+        )
+        box = QMessageBox(self)
+        box.setWindowTitle("Подтверждение очистки")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(text)
+        keep_button = box.addButton("Очистить, сохранить историю", QMessageBox.ButtonRole.AcceptRole)
+        history_button = box.addButton("Очистить вместе с историей", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(keep_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked not in (keep_button, history_button):
+            return
+        include_history = clicked == history_button
+        selected_plan = history if include_history else keep
+        if not selected_plan["paths"]:
+            QMessageBox.information(self, "Очистка", "Нет файлов для удаления.")
+            return
+        self._set_maintenance_busy(True, "Удаляю выбранные файлы одним защищённым изменением…")
+        self._cleanup_apply_thread = StreamCleanupApplyThread(preview, include_history, self)
+        self._cleanup_apply_thread.cleanup_done.connect(self._on_cleanup_applied)
+        self._cleanup_apply_thread.start()
+
+    def _on_cleanup_applied(self, result: dict) -> None:
+        self._set_maintenance_busy(False)
+        if not result.get("ok"):
+            QMessageBox.warning(self, "Очистка не выполнена", str(result.get("error") or "Неизвестная ошибка"))
+            return
+        plan = result["plan"]
+        self._storage_results.pop(str(result.get("stream_id") or ""), None)
+        self.refresh()
+        self.status.setText(
+            f"Очистка завершена: удалено файлов — {plan['files_count']}, "
+            f"объём — {self._format_size(plan['total_bytes'])}. История Git не удаляется."
+        )
+        QMessageBox.information(
+            self, "Очистка завершена",
+            f"Удалено файлов: {plan['files_count']}\n"
+            f"Обработано завершённых заданий: {plan['jobs_count']}\n"
+            f"Объём: {self._format_size(plan['total_bytes'])}\n\n"
+            "Изменение опубликовано в выбранной ветке. Более старые версии остаются в истории хранилища.",
+        )
 
     def _copy_selected(self) -> None:
         row = self.list_widget.currentRow()
@@ -254,8 +611,8 @@ class StreamsPage(QWidget):
         payload = build_stream_chat_context(stream, main_repository, main_branch)
         QApplication.clipboard().setText(payload)
         self.status.setText(
-            f"Параметры потока «{stream.get('name') or stream.get('id')}» и адрес единого источника инструкций скопированы. "
-            "Вставь их в соответствующий диалог ChatGPT."
+            f"Параметры потока «{stream.get('name') or stream.get('id')}» скопированы. "
+            "Передай этот блок в нужный ИИ-чат."
         )
 
     def _save_workers(self) -> None:
@@ -271,6 +628,7 @@ class StreamsPage(QWidget):
 
     def _save_records(self, records: list[dict]) -> None:
         self.config.save({"cloud_agent": {"streams": records}})
+        self._storage_results.clear()
         self.refresh()
         self.streamsChanged.emit()
 
@@ -313,7 +671,7 @@ class StreamsPage(QWidget):
         answer = QMessageBox.question(
             self, "Удалить рабочий поток",
             f"Удалить поток «{record.get('name') or record.get('id')}»?\n"
-            "Сам GitHub-репозиторий и его файлы останутся нетронутыми.",
+            "Рабочее хранилище и файлы в нём останутся нетронутыми.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

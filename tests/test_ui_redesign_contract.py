@@ -167,6 +167,48 @@ def test_poll_interval_range_is_visible_and_persisted():
     assert "normalize_poll_seconds(cloud_cfg.get(\"poll_seconds\", 15))" in agent
 
 
+def test_instructions_are_automatic_but_not_exposed_as_a_navigation_page():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert '("Инструкции", "instructions")' not in source
+    assert "self._build_instructions_page()" not in source
+    assert "def _build_instructions_page(" not in source
+    assert "instructions_card" not in source
+    assert "instructions_button" not in source
+    assert "self.instructions_auto_timer.timeout.connect(lambda: self.sync_instructions(silent=True))" in source
+    assert "QTimer.singleShot(4300, lambda: self.sync_instructions(silent=True))" in source
+    assert "def _publish_cached_instructions(" in source
+
+
+def test_overview_has_confirmed_statistics_reset_and_agent_shares_counter_instance():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    stats = (root / "app" / "core" / "statistics.py").read_text(encoding="utf-8")
+    agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
+    assert 'QPushButton("Сбросить статистику")' in main
+    assert "def _reset_statistics(" in main
+    assert "self.statistics.reset()" in main
+    assert "statistics=self.statistics" in main
+    assert "self.statistics = statistics or AgentStatistics()" in agent
+    assert "def reset(self)" in stats
+
+
+def test_streams_expose_repository_sizes_and_protected_completed_cleanup():
+    root = Path(__file__).resolve().parents[1]
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    locks = (root / "app" / "cloud_agent" / "repository_locks.py").read_text(encoding="utf-8")
+    maintenance = (root / "app" / "cloud_agent" / "repository_maintenance.py").read_text(encoding="utf-8")
+    agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
+    assert "Обновить размеры хранилищ" in streams
+    assert "Очистить завершённые данные" in streams
+    assert "build_completed_cleanup_plan" in streams
+    assert "expected_head_sha=head" in streams
+    assert "repository_write_lock" in streams
+    assert 'f"inbox/{marker}"' in maintenance and 'f"running/{marker}"' in maintenance
+    assert "repository_write_lock(repository, branch)" in agent
+    assert "_repository_locks.setdefault" in locks
+
+
 def test_overview_displays_persistent_operation_statistics():
     root = Path(__file__).resolve().parents[1]
     source = (root / "app" / "main.py").read_text(encoding="utf-8")
@@ -270,7 +312,7 @@ def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
     assert "self._set_active_visibility(False)" in progress.split("def __init__", 1)[1].split("def setRange", 1)[0]
     assert "from app.ui.progress import ActivityDot, FadingLabel, ProgressIndicator" in main
     assert "QProgressBar()" not in main
-    assert main.count("ProgressIndicator()") >= 5
+    assert main.count("ProgressIndicator()") >= 4  # instructions page is no longer part of the UI
 
 
 def test_saved_updater_token_is_masked_locked_and_requires_confirmed_removal():
@@ -357,7 +399,7 @@ def test_navigation_and_primary_instruction_icons_use_requested_colors():
     assert 'stroke="#3978E8"' in streams
     assert 'stroke="#3978E8"' in instructions
     assert 'stroke="#FFFFFF"' in white_instructions
-    assert 'resource_path("app", "ui", "icons", "instructions-white.svg")' in main
+    assert 'resource_path("app", "ui", "icons", "instructions-white.svg")' not in main
 
 
 def test_activity_dot_has_theme_aware_style():

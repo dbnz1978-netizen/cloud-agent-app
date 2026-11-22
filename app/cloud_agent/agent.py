@@ -21,6 +21,7 @@ from app.cloud_agent.streams import resolve_runtime_streams, route_stream
 from app.core.config import ConfigStore, normalize_poll_seconds
 from app.core.paths import APP_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH, SANDBOX_ROOT
 from app.core.statistics import AgentStatistics
+from app.cloud_agent.repository_locks import repository_write_lock
 from app.core.process_lifecycle import ChildProcessSupervisor
 from app.core.secret_store import unprotect_secret
 from app.core.speech import SpeechNotifier
@@ -149,7 +150,8 @@ class CloudAgent:
                  on_status: Callable[[str], None] | None = None,
                  process_supervisor: ChildProcessSupervisor | None = None,
                  speech: SpeechNotifier | None = None,
-                 on_progress: Callable[[str, int, int, str], None] | None = None):
+                 on_progress: Callable[[str, int, int, str], None] | None = None,
+                 statistics: AgentStatistics | None = None):
         self.config = config or ConfigStore()
         self.stop_event = stop_event or threading.Event()
         self.on_status = on_status or (lambda _message: None)
@@ -163,8 +165,6 @@ class CloudAgent:
         self.primary_token = token
         self.github = GitHubClient(token, self.repository, self.branch)
         self._stream_clients: list[GitHubClient] = [self.github]
-        self._repository_lock_guard = threading.Lock()
-        self._repository_write_locks: dict[tuple[str, str], threading.RLock] = {}
         self.streams: list[dict] = []
         try:
             self.max_concurrent_jobs = max(1, min(8, int(cloud_cfg.get("max_concurrent_jobs", 2))))
@@ -177,7 +177,7 @@ class CloudAgent:
             process_supervisor=process_supervisor,
         )
         self.poll_seconds = normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15))
-        self.statistics = AgentStatistics()
+        self.statistics = statistics or AgentStatistics()
 
     def _status(self, message: str) -> None:
         LOG.info(message)
@@ -713,10 +713,9 @@ class CloudAgent:
         return available
 
     def _guard_repository_writes(self, client: GitHubClient, stream: dict):
-        key = (str(stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), str(stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)))
-        with self._repository_lock_guard:
-            lock = self._repository_write_locks.setdefault(key, threading.RLock())
-        return _RepositoryWriteGuard(client, lock)
+        repository = str(stream.get("repository") or getattr(self, "repository", APP_REPOSITORY))
+        branch = str(stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH))
+        return _RepositoryWriteGuard(client, repository_write_lock(repository, branch))
 
     def _run_stream_job(self, entry: dict, stream: dict) -> None:
         client = None
