@@ -1,19 +1,24 @@
 {
   "schema": "cloud-agent-instructions/v1",
-  "instruction_version": "1.2.3",
-  "published_at": "2026-11-21T20:54:50Z",
+  "instruction_version": "1.2.4",
+  "published_at": "2026-11-22T00:00:00Z",
   "source_repository": "dbnz1978-netizen/cloud-agent-app",
   "source_branch": "main",
   "documents": [
     {
       "path": "CHATGPT_CLOUD_AGENT_PROMPT_RU.md",
-      "size_bytes": 75739,
-      "sha256": "0a68676a5c93711ec0539d2c3933b4b771b28731bb0b1cd5c5a473f85de5940a"
+      "size_bytes": 76955,
+      "sha256": "42941dfa3032c35d9196a30e094f26ce47ab3be77c85a074bc467353b6e0825e"
     },
     {
       "path": "CLOUD_AGENT_PROTOCOL_RU.md",
-      "size_bytes": 26220,
-      "sha256": "b9e29940721cc5042c475e43acb06ed11dc1b02cce33d8e29bf032a2d3605daa"
+      "size_bytes": 27602,
+      "sha256": "19b6643e352f0037717bad4ac8a0bfb50bfe3689b9c6f175b15888427ca07dcd"
+    },
+    {
+      "path": "DB_SAFE_OPERATIONS_RU.md",
+      "size_bytes": 14802,
+      "sha256": "e1e353ede6ca99b90630e05ab00aa3d825ee0906e841a4ca12f25bcd1276b5f7"
     },
     {
       "path": "LARGE_BACKUP_WORKFLOW_RU.md",
@@ -22,8 +27,8 @@
     },
     {
       "path": "SANDBOX_CAPABILITIES_RU.md",
-      "size_bytes": 21673,
-      "sha256": "9a88e8608fa9b3dc633457a387b9c040b2ef279a7d6e1509ce88e6d74da27e51"
+      "size_bytes": 23339,
+      "sha256": "d715c84d21130de9023d8059e139890248e421e8f7d763bbf86086aaf3be10c2"
     },
     {
       "path": "SECURITY_RULES_RU.md",
@@ -37,8 +42,8 @@
     },
     {
       "path": "START_HERE.md",
-      "size_bytes": 11322,
-      "sha256": "c0a8a766db41e7744439d5e87739eebe3f304def3c26f721811d7ebb68ca1f9c"
+      "size_bytes": 11453,
+      "sha256": "352f1d5e6bf5bedec984655b78fbe5e6ec71cc49149d2da4aebc69f98adf63a0"
     }
   ]
 }

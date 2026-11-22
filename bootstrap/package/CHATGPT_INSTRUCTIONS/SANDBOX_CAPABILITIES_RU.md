@@ -101,19 +101,26 @@ Cloud Agent содержит совместимый клиент `sbx.files_v2` 
 
 ### База данных MySQL
 
-Отдельный database_adapter.php больше не нужен. Если capabilities сообщает features.database=true, обработчик использует существующий config/db.php внутри PHP. Перед запросами вызови db_ping() и db_schema(). Для чтения используй db_query(). Для INSERT/REPLACE/UPDATE/DELETE применяй db_execute(): до записи сервер создаёт полную копию каждой затрагиваемой InnoDB-таблицы в закрытом private store. Если копия не создана, изменение не выполняется. DML в рамках прямого поручения пользователя не требует дополнительных подтверждений. Для просмотра/восстановления резервных копий используй db_backup_list() и db_backup_restore(backup_id); восстановление сохраняет текущую таблицу как undo-копию.
+Отдельный database_adapter.php не нужен: PHP Handler подключается к существующему защищённому config/db.php внутри PHP. ИИ работает только через Python v2 и штатный SDK `sbx.files_v2`.
 
-Ограничения: DDL и изменение схемы не входят в автоматизированный CRUD; записи таблиц с триггерами или каскадными внешними ключами блокируются, если могут затрагивать другие таблицы без их backup. Восстановление таблицы с зависимыми FK также не выполняется автоматически.
+Подтверждённые методы актуального SDK:
+- `capabilities()`, `db_ping()`, `db_schema(limit=100, cursor=0)`, `db_query(sql, params=None, max_rows=100, offset=0, max_bytes=131072)`;
+- `db_execute(statements, operation_id=None)`;
+- `db_backup_list(limit=50, cursor=0)`, `db_backup_restore(backup_id)`, `db_backup_restore_group(backup_ids)`, `db_backup_delete(backup_id)`;
+- методы SQL-экспорта `db_export_create()` и `db_export_to_file()`.
 
-#### Проверенные методы Python SDK `sbx.files_v2`
+Для чтения проверь `features.database=true`. Для записи дополнительно нужны `features.database_write=true` и `features.database_table_backups=true`. Для группового восстановления проверь `features.database_group_restore=true`. Защита повторов через `operation_id` доступна только при `features.database_idempotency=true`.
 
-Для Site Files API v2 в каждом Python-скрипте явно выполни `import sbx`, затем используй `api = sbx.files_v2`. Объект `sbx` не создаётся автоматически.
+`db_execute` принимает упорядоченный список из 1–100 отдельных INSERT/REPLACE/UPDATE/DELETE-операторов, каждый для одной целевой таблицы. Все операторы одного вызова выполняются в одной MySQL-транзакции. Перед записью Handler делает полные snapshots целевых таблиц и FK-зависимостей, которые могут измениться каскадно. Если копию или зависимости нельзя проверить, запись блокируется до изменений. При SQL-ошибке пакет откатывается целиком.
 
-Обнаружены методы DB: `capabilities`, `db_ping`, `db_schema`, `db_query`, `db_execute`; экспорта: `db_export_create`, `db_export_to_file`; backup: `db_backup_list`, `db_backup_restore`, `db_backup_delete`; также файловые и ZIP-операции.
+Для связывания записей можно передавать в `params` ссылку на результат более раннего оператора, например `{"$ref":{"statement":1,"field":"last_insert_id"}}`. Это позволяет сначала создать родительскую запись, а затем использовать реально созданный ID в дочерних INSERT в том же транзакционном пакете. Ссылки на более поздние операторы запрещены; неоднозначные ID от INSERT IGNORE и UPSERT не возвращаются.
 
-Подтверждённые сигнатуры: `capabilities()`; `db_ping()`; `db_schema(limit=100, cursor=0)`; `db_query(sql, params=None, max_rows=100, offset=0, max_bytes=131072)`. Сигнатура `db_execute` не проверялась. Для неё применяй `inspect.signature(api.db_execute)` и актуальное описание SDK; не придумывай аргументы.
+Для безопасного повтора после сетевого обрыва используй уникальный `operation_id` и при повторе отправляй строго тот же payload. Этот режим включается только после однократной установки служебной InnoDB-таблицы `__dch_handler_operations` из файла `database/install_idempotency.sql`, который входит в комплект PHP Handler 2.2.0. Обработчик не создаёт таблицу сам. Если capability false, не повторяй неидемпотентную запись вслепую.
 
-Перед чтением БД проверь `features.database`; перед записью также `features.database_write` и `features.database_table_backups`. Затем `db_ping()`, `db_schema()` и `db_query()`. CRUD — только через `db_execute()`, при подтверждённом backup каждой затрагиваемой InnoDB-таблицы и транзакционном контракте обработчика. Если backup не подтверждён — не записывать. Не использовать прямой MySQL/PDO, DDL, свободный SQL в JSON v3 или чтение `config/db.php`.
+Все резервные копии одного DML-пакета получают общий `transaction_id`. Для восстановления набора связанных таблиц используй `db_backup_restore_group(backup_ids)`: передавай только полную группу копий одной транзакции. Операция создаёт undo-снимки и проверяет полноту FK-зависимостей. Одиночное восстановление родительской таблицы может быть запрещено, если не включены связанные дочерние таблицы.
 
-Экспериментально проверены только диагностика и чтение: `SELECT 1 AS test_value` вернул значение 1. DML-запись не выполнялась; write-путь не считать end-to-end проверенным.
+`db_query()` предназначен только для чтения. DDL и изменение структуры БД не входят в `db_execute()`; миграции схемы требуют отдельного согласованного плана и резервного копирования. Запрещены прямой PDO/MySQL, чтение `config/db.php`, FTP/Shell и неподтверждённые endpoint.
 
+Подробная обязательная последовательность действий, `$ref`, operation_id, откат, восстановление и post-condition проверки описаны в `DB_SAFE_OPERATIONS_RU.md`. Прочитай этот документ перед любой записью в БД.
+
+PHP Handler 2.2.0 прошёл изолированные интеграционные тесты на MySQL 8.4 и PHP 8.5. Это не заменяет проверку конкретного хостинга: перед первой рабочей операцией снова проверь capabilities, PHP web SAPI, права и конфигурацию закрытого backup-хранилища.
