@@ -6,7 +6,7 @@
 
 ## Пользовательские агенты (chat-cloud-job/v4)
 
-Только по прямому запросу пользователя ChatGPT может читать agents/catalog.json и запускать активного агента из актуального каталога. В задание chat-cloud-job/v4 передаются agent_id, stream_id, job_id, operation="agent" и JSON-объект parameters. Исполняемый код и секреты в GitHub не отправляются.
+Только по прямому запросу пользователя ChatGPT может читать agents/catalog.json и запускать агента из актуального каталога, если у него enabled=true, local_module_available=true и module_ready=true. В задание chat-cloud-job/v4 передаются agent_id, stream_id, job_id, operation="agent" и JSON-объект parameters. Исполняемый код и секреты в GitHub не отправляются.
 
 Локальное приложение загружает agents/<agent_id>/agent.py. Модуль должен предоставлять run(context: dict). Контекст содержит parameters, локальные secrets только этого профиля, input_dir, output_dir, job_id и несекретные метаданные потока. Результат и артефакты возвращаются стандартным механизмом results/ и artifacts/. Отключённые/удалённые агенты не запускаются.
 
