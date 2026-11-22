@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -60,7 +61,7 @@ class AgentEditDialog(QDialog):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
         body = QWidget()
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(2, 4, 8, 8)
@@ -117,7 +118,7 @@ class AgentEditDialog(QDialog):
         grid = QGridLayout()
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(8)
-        existing_tasks = set(self.agent.get("allowed_tasks") or DEFAULT_ALLOWED_TASKS)
+        existing_tasks = set(self.agent.get("allowed_tasks", DEFAULT_ALLOWED_TASKS))
         for index, (task_name, (label, description)) in enumerate(TASK_CATALOG.items()):
             checkbox = QCheckBox(label)
             checkbox.setChecked(task_name in existing_tasks)
@@ -271,6 +272,8 @@ class AgentsPage(QWidget):
         self.list_widget.setObjectName("StreamList")
         self.list_widget.setMinimumHeight(230)
         self.list_widget.setSpacing(3)
+        self.list_widget.setWordWrap(True)
+        self.list_widget.setUniformItemSizes(False)
         self.list_widget.currentRowChanged.connect(self._update_actions)
         root.addWidget(self.list_widget, 1)
 
@@ -325,6 +328,7 @@ class AgentsPage(QWidget):
                 f"{record['name']}  ·  {record['role']}\n"
                 f"ID: {record['id']}  ·  {status}  ·  операций: {operation_count}{python_text}  ·  потоки: {stream_text}"
             )
+            item.setSizeHint(QSize(0, 62))
             item.setData(Qt.ItemDataRole.UserRole, record["id"])
             item.setToolTip(record["description"] or record["instructions"][:500])
             self.list_widget.addItem(item)
