@@ -92,7 +92,7 @@ def test_catalog_sync_skips_write_when_revision_is_unchanged(tmp_path: Path, mon
     agent._status = lambda _message: None
     assert agent._sync_agent_catalog() is False
     assert agent.github.writes == {}
-    assert agent._last_agent_catalog_revision == revision
+    assert agent._last_agent_catalog_revisions["owner/queue@main"] == revision
 
 
 def test_secret_redaction_recurses_through_report_fields():
