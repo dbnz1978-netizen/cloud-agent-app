@@ -396,7 +396,7 @@ class StreamsPage(QWidget):
                 item.setToolTip(str(size["error"]))
             elif size:
                 item.setToolTip(
-                    f"Размер хранилища (оценка): {self._format_size(size.get('repo_size_kb', 0) * 1024)}\\n"
+                    f"Размер хранилища (оценка): {self._format_size(size.get('repo_size_kb', 0) * 1024)}\n"
                     f"Текущая ветка: {size.get('branch')} · {size.get('file_count', 0)} файлов · "
                     f"{self._format_size(size.get('branch_bytes', 0))}"
                 )
