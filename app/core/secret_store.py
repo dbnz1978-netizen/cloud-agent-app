@@ -16,6 +16,7 @@ import re
 import secrets
 import stat
 import tempfile
+import threading
 import uuid
 from ctypes import wintypes
 from datetime import datetime, timezone
@@ -62,6 +63,14 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _synchronized(method):
+    """Serialize vault reads, mutations and writes across app worker threads."""
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 def _b64e(value: bytes) -> str:
     return base64.b64encode(value).decode("ascii")
 
@@ -80,6 +89,7 @@ class PortableVault:
 
     def __init__(self, path: Path):
         self.path = Path(path)
+        self._lock = threading.RLock()
         self._key: bytearray | None = None
         self._salt: bytes | None = None
         self._secrets: dict[str, dict[str, str]] = {}
@@ -111,6 +121,7 @@ class PortableVault:
             password.encode("utf-8")
         )
 
+    @_synchronized
     def create(self, password: str) -> None:
         if self.exists:
             raise VaultExistsError("Зашифрованное хранилище уже существует.")
@@ -127,6 +138,7 @@ class PortableVault:
             self.lock()
             raise
 
+    @_synchronized
     def unlock(self, password: str) -> None:
         self.lock()
         if self.path.is_symlink():
@@ -175,6 +187,7 @@ class PortableVault:
         except (OSError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise VaultError(f"Не удалось прочитать хранилище: {exc}") from exc
 
+    @_synchronized
     def lock(self) -> None:
         if self._key is not None:
             for index in range(len(self._key)):
@@ -183,11 +196,13 @@ class PortableVault:
         self._salt = None
         self._secrets.clear()
 
+    @_synchronized
     def _require_unlocked(self) -> tuple[bytes, bytes]:
         if self._key is None or self._salt is None:
             raise VaultLockedError("Зашифрованное хранилище заблокировано. Перезапусти Cloud Agent и введи мастер-пароль.")
         return bytes(self._key), self._salt
 
+    @_synchronized
     def _write(self) -> None:
         key, salt = self._require_unlocked()
         plaintext = json.dumps(
@@ -231,6 +246,7 @@ class PortableVault:
             except FileNotFoundError:
                 pass
 
+    @_synchronized
     def put(self, label: str, value: str) -> str:
         self._require_unlocked()
         secret_value = str(value or "")
@@ -250,6 +266,7 @@ class PortableVault:
             raise
         return _PREFIX_VAULT + secret_id
 
+    @_synchronized
     def get(self, reference: str) -> str:
         self._require_unlocked()
         value = str(reference or "")
@@ -263,6 +280,7 @@ class PortableVault:
             raise VaultError("Секрет не найден в переносимом хранилище.")
         return str(entry["value"])
 
+    @_synchronized
     def delete(self, reference: str) -> None:
         self._require_unlocked()
         secret_id = str(reference or "")[len(_PREFIX_VAULT):]
@@ -275,6 +293,7 @@ class PortableVault:
             self._secrets[secret_id] = previous
             raise
 
+    @_synchronized
     def change_password(self, new_password: str) -> None:
         new_password = self._validate_password(new_password)
         _old_key, _old_salt = self._require_unlocked()
