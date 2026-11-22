@@ -77,6 +77,8 @@ rem Bootstrap a fresh portable folder with existing local settings and runtime, 
 if not defined CI (
     if not exist "%OUT_DIR%\config.json" if exist "config.json" copy /y "config.json" "%OUT_DIR%\config.json" >nul
     if not exist "%OUT_DIR%\cloud_agent_stats.json" if exist "cloud_agent_stats.json" copy /y "cloud_agent_stats.json" "%OUT_DIR%\cloud_agent_stats.json" >nul
+    rem Preserve an existing portable encrypted vault and other app-local data when rebuilding beside an existing folder.
+    if exist "data\" if not exist "%OUT_DIR%\data\" xcopy /e /i /y "data" "%OUT_DIR%\data" >nul
     if exist "sandbox\sbx_config.json" if not exist "%OUT_DIR%\sandbox\sbx_config.json" (
         if not exist "%OUT_DIR%\sandbox" mkdir "%OUT_DIR%\sandbox"
         copy /y "sandbox\sbx_config.json" "%OUT_DIR%\sandbox\sbx_config.json" >nul
@@ -98,7 +100,7 @@ echo [6/6] Portable folder created successfully.
 echo.
 echo Output folder: %OUT_DIR%
 echo This is a complete one-folder application. It includes the embedded app runtime.
-echo Local config, GitHub credentials, sandbox Python/Chrome runtime, logs and jobs were preserved.
+echo Local config, portable vault, sandbox Python/Chrome runtime, logs and jobs were preserved.
 echo On first launch, the sandbox runtime may still download Python, Selenium, Chrome and ChromeDriver.
 echo Run PACK_PORTABLE.bat to create a ZIP of the full portable folder.
 exit /b 0

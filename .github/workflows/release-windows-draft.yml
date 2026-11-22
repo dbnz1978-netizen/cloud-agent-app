@@ -151,7 +151,7 @@ jobs:
             }
           }
 
-          $forbidden = @('config.json', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json')
+          $forbidden = @('config.json', 'data', 'files', 'backups', 'cache', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json')
           foreach ($relative in $forbidden) {
             if (Test-Path (Join-Path $portable $relative)) { throw "Forbidden user data found: $relative" }
           }

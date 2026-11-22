@@ -9,7 +9,25 @@ import pytest
 from app.cloud_agent.agent import _RepositoryWriteGuard, CloudAgent
 from app.cloud_agent.streams import normalize_stream_records, resolve_runtime_streams, route_stream
 from app.core.config import ConfigStore
-from app.core.secret_store import protect_secret
+from app.core.secret_store import (
+    protect_secret, configure_default_vault, create_vault, unlock_vault, lock_vault,
+)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def portable_test_vault(tmp_path_factory):
+    path = tmp_path_factory.mktemp("cloud-agent-streams") / "data" / "vault" / "secrets.vault"
+    configure_default_vault(path)
+    password = "Stream test master passphrase 2026!"
+    if path.is_file():
+        unlock_vault(password, path)
+    else:
+        create_vault(password, path)
+    try:
+        yield path
+    finally:
+        lock_vault()
+        configure_default_vault(None)
 
 
 def _cloud_config(streams=None):

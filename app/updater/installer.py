@@ -40,6 +40,10 @@ _PROTECTED_PREFIXES = (
     "jobs/",
     "updates/",
     "instructions_cache/",
+    "data/",
+    "files/",
+    "backups/",
+    "cache/",
     ".cloudagent/",
 )
 _MAX_FILES = 10000

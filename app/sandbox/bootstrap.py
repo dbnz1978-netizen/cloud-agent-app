@@ -3,8 +3,15 @@ from __future__ import annotations
 import base64
 import json
 import os
+import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from app.core.secret_store import (
+    delete_secret_reference,
+    protect_secret,
+    unprotect_secret,
+)
 
 
 def extract_domain(api_key: str) -> str:
@@ -26,9 +33,11 @@ def extract_domain(api_key: str) -> str:
 
 
 def read_saved_key(config_path: Path) -> tuple[str, str] | None:
+    """Read a hosting key from the vault, with legacy plaintext fallback for migration."""
     try:
         data = json.loads(Path(config_path).read_text(encoding="utf-8"))
-        key = str(data.get("api_key") or "").strip()
+        reference = str(data.get("api_key_ref") or "").strip()
+        key = unprotect_secret(reference) if reference else str(data.get("api_key") or "").strip()
         if key:
             return key, extract_domain(key)
     except (OSError, ValueError, TypeError, AttributeError):
@@ -37,9 +46,35 @@ def read_saved_key(config_path: Path) -> tuple[str, str] | None:
 
 
 def save_key(config_path: Path, key: str, domain: str) -> None:
+    """Store only a vault reference in the hosting config; never write the key itself."""
     path = Path(config_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"api_key": key, "domain": domain, "url": f"https://{domain}/handler.php"}
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temp, path)
+    previous_reference = ""
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(old, dict):
+            previous_reference = str(old.get("api_key_ref") or "")
+    except (OSError, ValueError, TypeError):
+        pass
+
+    reference = protect_secret(key, label=f"Ключ обработчика хостинга: {domain}")
+    payload = {
+        "schema_version": 2,
+        "api_key_ref": reference,
+        "domain": domain,
+        "url": f"https://{domain}/handler.php",
+    }
+    fd, temporary = tempfile.mkstemp(prefix=".sbx-config-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+    if previous_reference and previous_reference != reference:
+        delete_secret_reference(previous_reference)
