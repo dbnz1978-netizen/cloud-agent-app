@@ -189,7 +189,7 @@ class CloudAgent:
             raise RuntimeError("Не задан основной GitHub Token подключения к облаку. Открой настройки Cloud Agent.")
         self.primary_token = token
         self.github = GitHubClient(token, self.repository, self.branch)
-        self._last_agent_catalog_revision = ""
+        self._last_agent_catalog_revisions: dict[str, str] = {}
         self._stream_clients: list[GitHubClient] = [self.github]
         self.streams: list[dict] = []
         try:
@@ -821,38 +821,70 @@ class CloudAgent:
 
 
     def _sync_agent_catalog(self) -> bool:
-        """Publish only public agent metadata to the dedicated queue catalog path."""
+        """Publish public agent metadata into every configured queue repository."""
         cloud_config = self.config.snapshot().get("cloud_agent", {})
         profiles = normalize_agent_records(cloud_config)
         for profile in profiles:
             ensure_agent_workspace(profile["id"])
         catalog = build_agent_catalog(cloud_config)
         payload, revision = serialize_agent_catalog(catalog)
-        if revision == self._last_agent_catalog_revision:
-            return False
-        guarded = self._guard_repository_writes(self.github, {
-            "repository": self.repository,
-            "branch": self.branch,
-        })
-        try:
-            current, sha = guarded.read_text(AGENT_CATALOG_PATH)
-            if current == payload:
-                self._last_agent_catalog_revision = revision
-                return False
-        except GitHubError as exc:
-            if "not found" not in str(exc).lower():
-                raise
-            sha = None
-        guarded.write_text(
-            AGENT_CATALOG_PATH,
-            payload,
-            "Cloud Agent: update public agent catalog",
-            sha=sha,
-        )
-        self._last_agent_catalog_revision = revision
-        self._status(f"Каталог агентов обновлён: {sum(1 for item in profiles if item['enabled'])} активных.")
-        return True
+        revisions = getattr(self, "_last_agent_catalog_revisions", None)
+        if not isinstance(revisions, dict):
+            revisions = {}
+            self._last_agent_catalog_revisions = revisions
 
+        streams = list(getattr(self, "streams", []) or [])
+        if not streams:
+            streams = [{
+                "id": "main",
+                "repository": getattr(self, "repository", APP_REPOSITORY),
+                "branch": getattr(self, "branch", DEFAULT_BRANCH),
+                "client": self.github,
+            }]
+        seen: set[str] = set()
+        changed = False
+        published = 0
+        for stream in streams:
+            client = stream.get("client") or (self.github if str(stream.get("id") or "") == "main" else None)
+            if client is None:
+                continue
+            repository = str(stream.get("repository") or getattr(client, "repository", ""))
+            branch = str(stream.get("branch") or getattr(client, "branch", DEFAULT_BRANCH))
+            key = f"{repository.casefold()}@{branch.casefold()}"
+            if key in seen:
+                continue
+            seen.add(key)
+            if revisions.get(key) == revision:
+                continue
+            guarded = self._guard_repository_writes(client, {
+                "repository": repository,
+                "branch": branch,
+            })
+            try:
+                current, sha = guarded.read_text(AGENT_CATALOG_PATH)
+                if current == payload:
+                    revisions[key] = revision
+                    continue
+            except GitHubError as exc:
+                if "not found" not in str(exc).lower():
+                    raise
+                sha = None
+            guarded.write_text(
+                AGENT_CATALOG_PATH,
+                payload,
+                "Cloud Agent: update public agent catalog",
+                sha=sha,
+            )
+            revisions[key] = revision
+            changed = True
+            published += 1
+
+        if changed:
+            self._status(
+                f"Каталог агентов обновлён в очередях: {published}; "
+                f"активных агентов: {sum(1 for item in profiles if item['enabled'])}."
+            )
+        return changed
 
     def _guard_repository_writes(self, client: GitHubClient, stream: dict):
         repository = str(stream.get("repository") or getattr(self, "repository", APP_REPOSITORY))
