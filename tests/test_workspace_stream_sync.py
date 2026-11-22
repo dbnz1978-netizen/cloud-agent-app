@@ -29,7 +29,8 @@ class FakeSynchronizer:
 
 def test_workspace_sync_visits_unique_non_runtime_repositories(monkeypatch, tmp_path):
     streams = [
-        {'id': 'main', 'repository': 'dbnz1978-netizen/chatgpt-cloud-agent', 'branch': 'main', 'token': 'x' * 40},
+        {'id': 'main', 'repository': 'owner/custom-primary-queue', 'branch': 'main', 'token': 'x' * 40},
+        {'id': 'same_as_primary', 'repository': 'owner/custom-primary-queue', 'branch': 'main', 'token': 'q' * 40},
         {'id': 'site_a', 'repository': 'owner/site-a', 'branch': '', 'token': 'a' * 40},
         {'id': 'site_b', 'repository': 'owner/site-a', 'branch': '', 'token': 'b' * 40},
     ]
