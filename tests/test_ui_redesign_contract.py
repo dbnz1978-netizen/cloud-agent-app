@@ -407,3 +407,33 @@ def test_activity_dot_has_theme_aware_style():
     theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
     assert "QWidget#ActivityDot" in theme
     assert "background: {p['accent']}" in theme
+
+
+def test_vault_page_is_removed_and_agent_editor_contains_secrets_and_local_code_controls():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    agents = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
+    spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
+    assert '("Хранилище", "vault")' not in main
+    assert "self._build_vault_page()" not in main
+    assert "def _build_vault_page(" not in main
+    assert "Хранилище" not in main.split("NAV_ITEMS = [", 1)[1].split("]", 1)[0]
+    assert "Секреты агента — только на этом компьютере" in agents
+    assert "protect_secret(secret_value" in agents
+    assert "Открыть код агента" in agents
+    assert "ensure_agent_workspace" in agents
+    assert "vault.svg" not in spec
+
+
+def test_agent_prompt_policy_is_explicit_opt_in_and_uses_live_catalog():
+    root = Path(__file__).resolve().parents[1]
+    prompt = (root / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS" / "CHATGPT_CLOUD_AGENT_PROMPT_RU.md").read_text(encoding="utf-8")
+    protocol = (root / "bootstrap" / "package" / "CHATGPT_INSTRUCTIONS" / "CLOUD_AGENT_PROTOCOL_RU.md").read_text(encoding="utf-8")
+    assert "Пользовательские агенты — только по прямому запросу" in prompt
+    assert "Не запускай и не выбирай их самостоятельно" in prompt
+    assert "agents/catalog.json" in prompt
+    assert "module_ready: true" in prompt
+    assert 'chat-cloud-job/v4' in prompt
+    assert "chat-cloud-job/v4" in protocol
+    assert 'operation: "agent"' in protocol
+    assert "python_code" in protocol
