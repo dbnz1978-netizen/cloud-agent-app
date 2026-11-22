@@ -159,9 +159,16 @@ class AgentEditDialog(QDialog):
                 if isinstance(item, dict) and str(item.get("id") or "").strip()
             ],
         ]
-        selected_streams = set(self.agent.get("stream_ids") or [])
+        if "stream_ids" in self.agent:
+            selected_streams = set(self.agent.get("stream_ids") or [])
+            allow_all_streams = not selected_streams
+        else:
+            # Least-privilege default: a newly created agent starts on the
+            # primary queue only. The user can opt into all streams explicitly.
+            selected_streams = {"main"}
+            allow_all_streams = False
         self.all_streams_checkbox = QCheckBox("Все рабочие потоки (включая добавленные позднее)")
-        self.all_streams_checkbox.setChecked(not selected_streams)
+        self.all_streams_checkbox.setChecked(allow_all_streams)
         scope_layout.addWidget(self.all_streams_checkbox)
         for stream in streams:
             stream_id = str(stream["id"])
