@@ -27,9 +27,17 @@ DEFAULT_ALLOWED_TASKS = list(TASK_CATALOG)
 
 
 def slugify_agent_id(value: object) -> str:
-    """Create a readable, stable ASCII identifier from a user-facing name."""
-    text = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode("ascii")
-    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", text.strip().lower()).strip(".-_")
+    """Create a readable, stable ASCII identifier from Russian or Latin names."""
+    transliteration = str.maketrans({
+        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo",
+        "ж": "zh", "з": "z", "и": "i", "й": "j", "к": "k", "л": "l", "м": "m",
+        "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+        "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+        "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    })
+    raw = str(value or "").strip().lower().translate(transliteration)
+    text = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", text).strip(".-_")
     slug = re.sub(r"-{2,}", "-", slug)[:40].strip(".-_")
     return slug if slug and slug[0].isalnum() else ("agent-" + (slug or "new"))[:48]
 
@@ -141,6 +149,8 @@ def resolve_agent_for_job(cloud_cfg: dict, agent_id: object, stream_id: object, 
 
 def build_agent_chat_prompt(profile: dict, streams: list[dict] | None = None) -> str:
     """Build a copyable ChatGPT instruction block with the local profile boundary."""
+    import json
+
     agent = normalize_agent_record(profile)
     stream_records = list(streams or [])
     if agent["stream_ids"]:
@@ -164,8 +174,7 @@ def build_agent_chat_prompt(profile: dict, streams: list[dict] | None = None) ->
         if agent["allow_python"] else
         "Произвольный Python-код запрещён. Создавай только задания chat-cloud-job/v3 с operation='task'."
     )
-    timeout_line = f"Запрашиваемый timeout_seconds не должен превышать {agent['max_timeout_seconds']}."
-    return "\n".join([
+    lines = [
         f"# Профиль Cloud Agent: {agent['name']}",
         f"agent_id: {agent['id']}",
         f"Роль: {agent['role']}",
@@ -182,20 +191,58 @@ def build_agent_chat_prompt(profile: dict, streams: list[dict] | None = None) ->
         *task_lines,
         "",
         python_rule,
-        timeout_line,
+        f"Максимальный timeout_seconds: {agent['max_timeout_seconds']}.",
         "Каждое новое задание обязательно должно содержать верхнеуровневые поля agent_id и stream_id. "
-        "Значение agent_id всегда должно быть ровно " + agent["id"] + ".",
-        "Для JSON-заданий используй такую структуру:",
-        '{',
-        '  "schema": "chat-cloud-job/v3",',
-        '  "job_id": "уникальный-id",',
-        '  "agent_id": "' + agent["id"] + '",',
-        '  "stream_id": "ID_НУЖНОГО_ПОТОКА",',
-        '  "operation": "task",',
-        '  "timeout_seconds": 1800,',
-        '  "tasks": [{"id": "step1", "name": "filesystem.list", "parameters": {"path": "C:/путь"}}]',
-        '}',
+        f"Значение agent_id всегда должно быть ровно {agent['id']}.",
         "Не используй операции, которых нет в разрешённом списке. Не помещай пароли, API-ключи, GitHub-токены, cookies "
         "или ключи PHP-обработчиков в JSON-задания, код, имена файлов и отчёты. Секреты остаются в локальном хранилище Cloud Agent.",
-        "При отсутствии доступа или инструмента сообщай об ограничении, не имитируй успешное выполнение."
-    ])
+        "При отсутствии доступа или инструмента сообщай об ограничении, не имитируй успешное выполнение.",
+    ]
+    if agent["allowed_tasks"]:
+        sample_name = agent["allowed_tasks"][0]
+        sample_params = {
+            "system.capabilities": {},
+            "filesystem.list": {"path": "C:/Users/Example/Desktop", "recursive": False, "max_entries": 100},
+            "filesystem.find": {"path": "C:/Users/Example/Desktop", "pattern": "*.zip", "recursive": False},
+            "filesystem.stat": {"path": "C:/Users/Example/Desktop/example.zip"},
+            "filesystem.hash": {"path": "C:/Users/Example/Desktop/example.zip"},
+            "filesystem.read_text": {"path": "C:/Users/Example/Desktop/notes.txt"},
+            "filesystem.copy_to_output": {"path": "C:/Users/Example/Desktop/example.zip", "output_path": "example.zip"},
+            "filesystem.write_text": {"output_path": "report.txt", "text": "Результат проверки"},
+            "archive.inspect": {"path": "C:/Users/Example/Desktop/example.zip", "verify": True},
+            "archive.extract": {"path": "C:/Users/Example/Desktop/example.zip", "extract_to": "extracted"},
+            "archive.create": {"path": "C:/Users/Example/Desktop/folder", "output_path": "folder.zip"},
+        }.get(sample_name, {})
+        fence = chr(96) * 3 + "json"
+        lines.extend([
+            "",
+            "## Формат JSON-задания",
+            fence,
+            "{",
+            '  "schema": "chat-cloud-job/v3",',
+            '  "job_id": "replace-with-unique-id",',
+            f'  "agent_id": "{agent["id"]}",',
+            '  "stream_id": "ID_НУЖНОГО_ПОТОКА",',
+            '  "operation": "task",',
+            f'  "timeout_seconds": {agent["max_timeout_seconds"]},',
+            '  "tasks": [{"id": "step1", "name": "' + sample_name + '", "parameters": ' + json.dumps(sample_params, ensure_ascii=False) + '}]',
+            fence[:3],
+        ])
+    if agent["allow_python"]:
+        fence = chr(96) * 3 + "json"
+        lines.extend([
+            "",
+            "## Формат задания с Python",
+            "Используй Python только когда разрешённые JSON-операции не подходят. Всегда включай agent_id и stream_id.",
+            fence,
+            "{",
+            '  "schema": "chat-cloud-job/v2",',
+            '  "job_id": "replace-with-unique-id",',
+            f'  "agent_id": "{agent["id"]}",',
+            '  "stream_id": "ID_НУЖНОГО_ПОТОКА",',
+            '  "operation": "python",',
+            f'  "timeout_seconds": {agent["max_timeout_seconds"]},',
+            '  "python_code": "# код задания"',
+            fence[:3],
+        ])
+    return "\n".join(lines)
