@@ -20,7 +20,9 @@ from app.cloud_agent.github_client import GitHubClient, GitHubError
 from app.cloud_agent.streams import resolve_runtime_streams, route_stream
 from app.core.config import ConfigStore, normalize_poll_seconds
 from app.core.agents import resolve_agent_for_job
-from app.core.paths import APP_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH, SANDBOX_ROOT
+from app.core.agent_workspace import agent_script_path, ensure_agent_workspace, build_agent_runner_code
+from app.cloud_agent.agent_catalog import AGENT_CATALOG_PATH, build_agent_catalog, serialize_agent_catalog
+from app.core.paths import APP_ROOT, AGENTS_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH, SANDBOX_ROOT
 from app.core.statistics import AgentStatistics
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.core.process_lifecycle import ChildProcessSupervisor
@@ -42,6 +44,28 @@ MAX_OUTPUT_FILES = 250
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+
+def _redact_secret_values(value, secret_values: list[str]):
+    """Recursively redact local secret values from anything returned to GitHub."""
+    if isinstance(value, str):
+        result = value
+        for secret in secret_values:
+            if secret:
+                result = result.replace(secret, "[REDACTED]")
+        return result
+    if isinstance(value, list):
+        return [_redact_secret_values(item, secret_values) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_secret_values(item, secret_values) for item in value)
+    if isinstance(value, dict):
+        return {
+            _redact_secret_values(key, secret_values): _redact_secret_values(item, secret_values)
+            for key, item in value.items()
+        }
+    return value
+
 
 
 def _safe_job_id(value: object) -> str:
@@ -374,17 +398,28 @@ class CloudAgent:
                 warnings.append(f"{relative}: перенос из песочницы не удался: {type(exc).__name__}: {exc}")
         return warnings
 
-    def _collect_and_upload_outputs(self, job_id: str, output_dir: Path, github: GitHubClient | None = None) -> tuple[list[dict], list[str]]:
+    def _collect_and_upload_outputs(self, job_id: str, output_dir: Path, github: GitHubClient | None = None, secret_values: list[str] | None = None) -> tuple[list[dict], list[str]]:
         client = github or self.github
         candidates, skipped = _safe_output_files(output_dir)
         blobs: dict[str, bytes] = {}
         metadata: list[dict] = []
+        hidden_values = [str(value) for value in (secret_values or []) if str(value)]
         for relative, local_path, size in candidates:
             try:
                 data = local_path.read_bytes()
             except OSError as exc:
                 skipped.append(f"{relative}: чтение не удалось: {type(exc).__name__}: {exc}")
                 continue
+            if any(value.encode("utf-8") in data for value in hidden_values):
+                try:
+                    sanitized = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    skipped.append(f"{relative}: файл содержит секрет и не был отправлен (бинарный формат).")
+                    continue
+                for value in hidden_values:
+                    sanitized = sanitized.replace(value, "[REDACTED]")
+                data = sanitized.encode("utf-8")
+                skipped.append(f"{relative}: секреты замаскированы перед отправкой файла.")
             repo_path = f"artifacts/{job_id}/{relative}"
             blobs[repo_path] = data
             metadata.append({
@@ -481,15 +516,17 @@ class CloudAgent:
         if requested_stream_id and requested_stream_id != str(active_stream.get("id") or "main"):
             raise ValueError("stream_id в задании не совпадает с выбранным потоком.")
         if not isinstance(job, dict) or job.get("schema") not in {
-            "chat-cloud-job/v1", "chat-cloud-job/v2", "chat-cloud-job/v3"
+            "chat-cloud-job/v1", "chat-cloud-job/v2", "chat-cloud-job/v3", "chat-cloud-job/v4"
         }:
-            raise ValueError("Unsupported schema; expected chat-cloud-job/v1, v2 or v3")
+            raise ValueError("Unsupported schema; expected chat-cloud-job/v1, v2, v3 or v4")
         if str(job.get("job_id") or "") != job_id:
             raise ValueError("job_id in JSON must match its filename")
 
         job_schema = str(job.get("schema") or "")
         operation = str(job.get("operation") or "")
         json_task_mode = job_schema == "chat-cloud-job/v3" and operation == "task"
+        local_agent_mode = job_schema == "chat-cloud-job/v4" and operation == "agent"
+        secret_values: list[str] = []
         agent_profile = resolve_agent_for_job(
             self.config.snapshot().get("cloud_agent", {}),
             job.get("agent_id"),
@@ -515,13 +552,41 @@ class CloudAgent:
                     "JSON filesystem tasks currently require sandbox execution_mode='full_access'. "
                     "AppContainer does not expose arbitrary host paths to the task dispatcher."
                 )
-            # Specialist profiles do not have per-agent tool allowlists.
-            # The same dispatcher capabilities apply to every enabled agent.
             code = self._build_json_task_runner_code(task_spec)
             task_filename = f"{job_id}_json_task.py"
+        elif local_agent_mode:
+            forbidden = {"python_code", "task", "tasks", "filename"} & set(job)
+            if forbidden:
+                raise ValueError("chat-cloud-job/v4 accepts agent_id and JSON parameters only; it never accepts Python source code.")
+            parameters = job.get("parameters", {})
+            if not isinstance(parameters, dict):
+                raise ValueError("parameters for chat-cloud-job/v4 must be a JSON object.")
+            if agent_profile is None:
+                raise ValueError("chat-cloud-job/v4 requires a configured agent_id.")
+            script_path = agent_script_path(agent_profile["id"])
+            if script_path.is_symlink() or not script_path.is_file():
+                raise FileNotFoundError(
+                    f"Не найден локальный модуль агента {agent_profile['id']}: agents/{agent_profile['id']}/agent.py"
+                )
+            agent_secrets: dict[str, str] = {}
+            for secret in agent_profile.get("secrets", []):
+                secret_name = str(secret.get("name") or "")
+                try:
+                    secret_value = unprotect_secret(str(secret.get("reference") or ""))
+                except Exception as exc:
+                    raise RuntimeError(f"Не удалось получить локальный секрет {secret_name}.") from exc
+                agent_secrets[secret_name] = secret_value
+            secret_values = list(agent_secrets.values())
+            code = build_agent_runner_code(
+                agent_profile["id"], parameters, agent_secrets,
+                job_id=job_id, input_dir=str(input_dir if "input_dir" in locals() else ""),
+                output_dir=str(output_dir if "output_dir" in locals() else ""),
+                stream={**active_stream, **agent_metadata},
+            )
+            task_filename = f"{job_id}_agent.py"
         else:
-            if job_schema == "chat-cloud-job/v3" or operation != "python":
-                raise ValueError("Use schema v3 with operation='task' for JSON tasks, or v1/v2 with operation='python'.")
+            if job_schema in {"chat-cloud-job/v3", "chat-cloud-job/v4"} or operation != "python":
+                raise ValueError("Use schema v3/task for structured operations, v4/agent for a local agent, or v1/v2/python for legacy Python jobs.")
             code = job.get("python_code")
             if not isinstance(code, str) or not code.strip():
                 raise ValueError("python_code is required for operation='python'")
