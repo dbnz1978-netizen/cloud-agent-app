@@ -124,8 +124,8 @@ class AgentEditDialog(QDialog):
         secrets_group = QGroupBox("Секреты агента — только на этом компьютере")
         secrets_layout = QVBoxLayout(secrets_group)
         secrets_layout.setContentsMargins(15, 16, 15, 15)
-        self.secrets_table = QTableWidget(0, 3)
-        self.secrets_table.setHorizontalHeaderLabels(["Имя секрета", "Кодовое слово в инструкции", "Значение ключа"])
+        self.secrets_table = QTableWidget(0, 4)
+        self.secrets_table.setHorizontalHeaderLabels(["Имя секрета", "Кодовое слово в инструкции", "Значение ключа", ""])
         self.secrets_table.verticalHeader().setVisible(False)
         self.secrets_table.setAlternatingRowColors(True)
         self.secrets_table.setMinimumHeight(150)
@@ -133,6 +133,7 @@ class AgentEditDialog(QDialog):
         self.secrets_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.secrets_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.secrets_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.secrets_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         secrets_layout.addWidget(self.secrets_table)
         secret_actions = QHBoxLayout()
         add_secret = QPushButton("Добавить секрет")
@@ -188,43 +189,38 @@ class AgentEditDialog(QDialog):
             if reference else "Вставь API-ключ или пароль"
         )
         value_input.setClearButtonEnabled(True)
-        remove_button = QPushButton("Удалить")
-        remove_button.clicked.connect(lambda _checked=False, target=row: self._remove_secret_row(target))
         self.secrets_table.setCellWidget(row, 0, name_input)
         self.secrets_table.setCellWidget(row, 1, placeholder_input)
         self.secrets_table.setCellWidget(row, 2, value_input)
         self.secrets_table.setItem(row, 0, QTableWidgetItem())
-        self.secrets_table.setItem(row, 1, QTableWidgetItem())
-        self.secrets_table.setItem(row, 2, QTableWidgetItem())
         self.secrets_table.item(row, 0).setData(Qt.ItemDataRole.UserRole, reference)
         self.secrets_table.setRowHeight(row, 48)
-        name_input.textChanged.connect(lambda value, target=row: self._suggest_placeholder(target, value))
+        name_input.textChanged.connect(lambda value, target=placeholder_input: self._set_placeholder(target, value))
         if name:
-            self._suggest_placeholder(row, name)
+            self._set_placeholder(placeholder_input, name)
+        self._refresh_remove_buttons()
 
-    def _suggest_placeholder(self, row: int, name: str) -> None:
-        if row >= self.secrets_table.rowCount():
-            return
-        placeholder = self.secrets_table.cellWidget(row, 1)
-        if placeholder is None or placeholder.isReadOnly():
+    @staticmethod
+    def _set_placeholder(placeholder_widget, name: str) -> None:
+        if placeholder_widget is None or placeholder_widget.isReadOnly():
             return
         normalized = "".join(ch for ch in str(name).upper() if ch.isalnum() or ch == "_")
-        placeholder.setText("{{" + normalized + "}}" if normalized else "")
+        placeholder_widget.setText("{{" + normalized + "}}" if normalized else "")
+
+    def _refresh_remove_buttons(self) -> None:
+        for row in range(self.secrets_table.rowCount()):
+            previous = self.secrets_table.cellWidget(row, 3)
+            if previous is not None:
+                previous.deleteLater()
+            button = QPushButton("Удалить")
+            button.clicked.connect(lambda _checked=False, target=row: self._remove_secret_row(target))
+            self.secrets_table.setCellWidget(row, 3, button)
 
     def _remove_secret_row(self, row: int) -> None:
         if 0 <= row < self.secrets_table.rowCount():
             self.secrets_table.removeRow(row)
-            # Reconnect row-indexed remove buttons after the table shifts.
-            for current in range(self.secrets_table.rowCount()):
-                button = self.secrets_table.cellWidget(current, 2)
-                if isinstance(button, QPushButton):
-                    button.clicked.disconnect()
-            for current in range(self.secrets_table.rowCount()):
-                value_widget = self.secrets_table.cellWidget(current, 2)
-                if value_widget is None:
-                    continue
-                # The delete control is stored as a cell widget in the last column only
-                # when using the compact row layout below; all active rows remain editable.
+            # Rebuild row-index callbacks after the table shifts.
+            self._refresh_remove_buttons()
             # Removed references are cleaned after the new config is saved.
 
     def _read_secrets(self) -> list[dict]:
