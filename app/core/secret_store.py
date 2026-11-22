@@ -6,8 +6,9 @@ Secrets remain AES-256-GCM encrypted. A random 256-bit key is stored in a
 sidecar file beside the vault so the complete application folder can move
 between computers without a password. Anyone with both files can decrypt the
 secrets; use normal Windows account and folder permissions to protect them.
-Legacy password-protected vaults are converted once after their old password
-are discarded when no credentials were configured. Legacy DPAPI values remain readable for migration.
+An obsolete password-protected vault is deleted when automatic mode is first
+enabled; no backup or password prompt is created. Legacy DPAPI values remain
+readable for migration.
 """
 
 import base64
