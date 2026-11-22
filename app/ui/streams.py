@@ -17,6 +17,33 @@ from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan,
 from app.core.secret_store import protect_secret, unprotect_secret
 
 
+class TokenHelpDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Инструкция получения GitHub-токена')
+        self.setMinimumWidth(600)
+        layout = QVBoxLayout(self)
+        label = QLabel(
+            "<h3>Как создать Fine-grained personal access token</h3>"
+            "<ol>"
+            "<li>Откройте <a href='https://github.com/settings/personal-access-tokens/new'>страницу создания токена</a>.</li>"
+            "<li>Укажите имя, например <b>Cloud Agent</b>, и срок действия.</li>"
+            "<li>Для существующих рабочих репозиториев выберите владельца и Only select repositories, затем отметьте нужные приватные репозитории.</li>"
+            "<li>Repository permissions: <b>Metadata — Read-only</b> и <b>Contents — Read and write</b>.</li>"
+            "<li>Для автоматического создания и удаления репозиториев дополнительно нужны <b>Repository creation — Read and write</b> и <b>Administration — Read and write</b>.</li>"
+            "<li>Нажмите Generate token и скопируйте его сразу: GitHub показывает значение только один раз.</li>"
+            "<li>Вставьте токен в поле индивидуального доступа или сохраните как основной во вкладке Подключение. Не отправляйте токен в чат.</li>"
+            "</ol><p><b>Важно:</b> Administration: write позволяет управлять и удалять репозитории в пределах области токена. Для автоматического создания новых репозиториев может потребоваться доступ ко всем репозиториям владельца. Используйте отдельный токен только для Cloud Agent.</p>"
+            "<p><a href='https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens'>Подробная официальная документация GitHub</a></p>"
+        )
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setOpenExternalLinks(True)
+        layout.addWidget(label)
+        close_button = QPushButton('Понятно')
+        close_button.clicked.connect(self.accept)
+        layout.addWidget(close_button, 0, Qt.AlignmentFlag.AlignRight)
+
 class StreamStorageCheckThread(QThread):
     finished_check = Signal(object)
 
