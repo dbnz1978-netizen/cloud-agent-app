@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from app.cloud_agent.streams import build_stream_chat_context, site_hostname, validate_branch, validate_repository, validate_stream_id
 from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.repository_locks import repository_write_lock
-from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan
+from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
 from app.core.secret_store import protect_secret, unprotect_secret
 
 
@@ -78,12 +78,20 @@ class StreamCleanupPreviewThread(QThread):
             if not self.target.get("branch"):
                 client.branch = str(identity.get("default_branch") or "main")
             head, entries = client.get_recursive_tree()
+            ownership = read_completed_job_stream_ids(client, entries)
             self.preview_ready.emit({
                 "target": self.target,
                 "branch": client.branch,
                 "head_sha": head,
-                "keep_plan": build_completed_cleanup_plan(entries, include_history=False),
-                "history_plan": build_completed_cleanup_plan(entries, include_history=True),
+                "job_stream_ids": ownership,
+                "keep_plan": build_completed_cleanup_plan(
+                    entries, include_history=False,
+                    stream_id=self.target["id"], job_stream_ids=ownership,
+                ),
+                "history_plan": build_completed_cleanup_plan(
+                    entries, include_history=True,
+                    stream_id=self.target["id"], job_stream_ids=ownership,
+                ),
                 "error": "",
             })
         except Exception as exc:
@@ -116,7 +124,11 @@ class StreamCleanupApplyThread(QThread):
                 head, entries = client.get_recursive_tree()
                 if head != self.preview.get("head_sha"):
                     raise RuntimeError("Ветка изменилась после предварительного просмотра. Обнови размеры и повтори очистку.")
-                plan = build_completed_cleanup_plan(entries, include_history=self.include_history)
+                ownership = read_completed_job_stream_ids(client, entries)
+                plan = build_completed_cleanup_plan(
+                    entries, include_history=self.include_history,
+                    stream_id=target["id"], job_stream_ids=ownership,
+                )
                 expected = (
                     self.preview["history_plan"] if self.include_history
                     else self.preview["keep_plan"]
