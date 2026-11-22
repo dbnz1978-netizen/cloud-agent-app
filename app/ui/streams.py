@@ -29,6 +29,8 @@ class StreamStorageCheckThread(QThread):
         for target in self.targets:
             client = None
             try:
+                if target.get("target_error"):
+                    raise RuntimeError(target["target_error"])
                 branch = str(target.get("branch") or "main")
                 client = GitHubClient(target["token"], target["repository"], branch)
                 identity = client.verify()
@@ -66,9 +68,13 @@ class StreamCleanupPreviewThread(QThread):
     def run(self) -> None:
         client = None
         try:
+            if self.target.get("target_error"):
+                raise RuntimeError(self.target["target_error"])
             branch = str(self.target.get("branch") or "main")
             client = GitHubClient(self.target["token"], self.target["repository"], branch)
             identity = client.verify()
+            if not identity.get("can_write"):
+                raise RuntimeError("Для очистки нужно разрешение на запись в выбранное хранилище.")
             if not self.target.get("branch"):
                 client.branch = str(identity.get("default_branch") or "main")
             head, entries = client.get_recursive_tree()
@@ -125,6 +131,7 @@ class StreamCleanupApplyThread(QThread):
             self.cleanup_done.emit({
                 "ok": True, "plan": plan, "commit": result.get("commit"),
                 "repository": target["repository"], "branch": branch,
+                "stream_id": target["id"],
             })
         except Exception as exc:
             self.cleanup_done.emit({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
@@ -396,25 +403,40 @@ class StreamsPage(QWidget):
         primary_repo = str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
         primary_branch = str(cloud.get("branch") or "main")
         primary_enc = str(cloud.get("token_enc") or "")
-        if not primary_enc:
-            raise RuntimeError("Не настроен основной токен доступа.")
-        primary_token = unprotect_secret(primary_enc).strip()
+        primary_token = ""
+        primary_error = ""
+        try:
+            primary_token = unprotect_secret(primary_enc).strip() if primary_enc else ""
+            if not primary_token:
+                primary_error = "Не настроен основной токен доступа."
+        except Exception as exc:
+            primary_error = f"Основной токен доступа не удалось прочитать: {exc}"
         targets = [{
             "id": "main", "name": "Основной поток",
             "repository": primary_repo, "branch": primary_branch,
-            "token": primary_token,
+            "token": primary_token, "target_error": primary_error,
         }]
         for record in self._records():
             repository = str(record.get("repository") or primary_repo)
             branch = str(record.get("branch") or (primary_branch if repository == primary_repo else ""))
             encoded = str(record.get("token_enc") or "")
-            token = unprotect_secret(encoded).strip() if encoded else primary_token
-            if not token:
-                raise RuntimeError(f"Для потока «{record.get('name') or record.get('id')}» не найден токен доступа.")
+            token = primary_token
+            target_error = ""
+            if encoded:
+                try:
+                    token = unprotect_secret(encoded).strip()
+                    if not token:
+                        target_error = "Индивидуальный токен доступа пуст."
+                except Exception as exc:
+                    token = ""
+                    target_error = f"Индивидуальный токен доступа не удалось прочитать: {exc}"
+            elif not token:
+                target_error = primary_error or "Не настроен токен доступа."
             targets.append({
                 "id": str(record.get("id") or ""),
                 "name": str(record.get("name") or record.get("id") or ""),
                 "repository": repository, "branch": branch, "token": token,
+                "target_error": target_error,
             })
         return targets
 
@@ -528,7 +550,8 @@ class StreamsPage(QWidget):
             QMessageBox.warning(self, "Очистка не выполнена", str(result.get("error") or "Неизвестная ошибка"))
             return
         plan = result["plan"]
-        self._storage_results.pop(self.list_widget.currentItem().text().split("ID: ")[-1].split("  ·")[0] if self.list_widget.currentItem() else "", None)
+        self._storage_results.pop(str(result.get("stream_id") or ""), None)
+        self.refresh()
         self.status.setText(
             f"Очистка завершена: удалено файлов — {plan['files_count']}, "
             f"объём — {self._format_size(plan['total_bytes'])}. История Git не удаляется."
