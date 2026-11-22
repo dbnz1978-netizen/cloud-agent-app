@@ -43,7 +43,7 @@ def test_create_repository_requests_private_repository(monkeypatch):
     assert result['repository_id'] == 1234
     assert session.calls[0][0] == 'POST'
     assert session.calls[0][2]['private'] is True
-    assert session.calls[0][2]['auto_init'] is False
+    assert session.calls[0][2]['auto_init'] is True
 
 
 def test_delete_repository_requires_matching_id_owner_and_private_state(monkeypatch):
