@@ -189,6 +189,7 @@ class CloudAgent:
             raise RuntimeError("Не задан основной GitHub Token подключения к облаку. Открой настройки Cloud Agent.")
         self.primary_token = token
         self.github = GitHubClient(token, self.repository, self.branch)
+        self._last_agent_catalog_revision = ""
         self._stream_clients: list[GitHubClient] = [self.github]
         self.streams: list[dict] = []
         try:
@@ -816,6 +817,41 @@ class CloudAgent:
         self.streams = available
         return available
 
+
+    def _sync_agent_catalog(self) -> bool:
+        """Publish only public agent metadata to the dedicated queue catalog path."""
+        cloud_config = self.config.snapshot().get("cloud_agent", {})
+        profiles = normalize_agent_records(cloud_config)
+        for profile in profiles:
+            ensure_agent_workspace(profile["id"])
+        catalog = build_agent_catalog(cloud_config)
+        payload, revision = serialize_agent_catalog(catalog)
+        if revision == self._last_agent_catalog_revision:
+            return False
+        guarded = self._guard_repository_writes(self.github, {
+            "repository": self.repository,
+            "branch": self.branch,
+        })
+        try:
+            current, sha = guarded.read_text(AGENT_CATALOG_PATH)
+            if current == payload:
+                self._last_agent_catalog_revision = revision
+                return False
+        except GitHubError as exc:
+            if "not found" not in str(exc).lower():
+                raise
+            sha = None
+        guarded.write_text(
+            AGENT_CATALOG_PATH,
+            payload,
+            "Cloud Agent: update public agent catalog",
+            sha=sha,
+        )
+        self._last_agent_catalog_revision = revision
+        self._status(f"Каталог агентов обновлён: {sum(1 for item in profiles if item['enabled'])} активных.")
+        return True
+
+
     def _guard_repository_writes(self, client: GitHubClient, stream: dict):
         repository = str(stream.get("repository") or getattr(self, "repository", APP_REPOSITORY))
         branch = str(stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH))
@@ -857,6 +893,11 @@ class CloudAgent:
 
     def run_forever(self) -> None:
         self._prepare_streams()
+        try:
+            self._sync_agent_catalog()
+        except Exception:
+            LOG.exception("Could not publish the agent catalog on startup")
+            self._status("Не удалось обновить каталог агентов в GitHub. Очередь заданий продолжает работать.")
         self.sandbox.start()
         self._status(
             f"Cloud Agent подключён: потоков {len(self.streams)}, "
@@ -871,11 +912,18 @@ class CloudAgent:
         active_keys: set[tuple[str, str, str]] = set()
         active_stream_ids: set[str] = set()
         connection_lost: set[tuple[str, str]] = set()
+        next_catalog_sync = time.monotonic() + 10.0
         executor = ThreadPoolExecutor(
             max_workers=self.max_concurrent_jobs, thread_name_prefix="CloudAgentStream"
         )
         try:
             while not self._is_stopped():
+                if time.monotonic() >= next_catalog_sync:
+                    try:
+                        self._sync_agent_catalog()
+                    except Exception:
+                        LOG.exception("Could not refresh the public agent catalog")
+                    next_catalog_sync = time.monotonic() + 15.0
                 for future, key in list(active.items()):
                     if future.done():
                         try:
