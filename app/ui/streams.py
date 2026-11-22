@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+import re
 
 from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtWidgets import (
@@ -285,7 +286,8 @@ class StreamEditDialog(QDialog):
         self.branch_input.setEnabled(not enabled)
         if enabled: self.branch_input.clear()
 
-    def _validate_and_accept(self) -> None:        name = self.name_input.text().strip()
+    def _validate_and_accept(self) -> None:
+        name = self.name_input.text().strip()
         if not name or len(name) > 100:
             QMessageBox.warning(self, "Название потока", "Укажи название длиной до 100 символов.")
             return
