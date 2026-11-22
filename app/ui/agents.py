@@ -603,6 +603,10 @@ class AgentsPage(QWidget):
             rollback_folder = target_folder.with_name(f".{target_id}.pre-import-{uuid.uuid4().hex}")
             try:
                 if target_folder.exists():
+                    if target_folder.is_symlink() or not target_folder.is_dir():
+                        raise AgentPackageError("Папка заменяемого агента не является обычной папкой.")
+                    if any(item.is_symlink() for item in target_folder.rglob("*")):
+                        raise AgentPackageError("В папке заменяемого агента обнаружена символическая ссылка.")
                     shutil.copytree(target_folder, backup_folder)
                     target_folder.rename(rollback_folder)
             except Exception as exc:

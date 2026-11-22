@@ -104,3 +104,33 @@ def test_package_import_refuses_to_overwrite_existing_workspace(tmp_path: Path, 
 
     with pytest.raises(FileExistsError):
         extract_agent_package(package, target_root)
+
+
+
+def test_export_rejects_hardcoded_credentials_in_agent_source(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(agent_package, "unprotect_secret", lambda _reference: "not-this-value")
+    workspace = tmp_path / "source"
+    workspace.mkdir()
+    (workspace / "agent.py").write_text(
+        'API_KEY = "hardcoded-test-api-secret-value"\ndef run(context):\n    return {}\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AgentPackageError, match="похожее на встроенный ключ"):
+        export_agent_package(_profile(), workspace, tmp_path / "agent.cagent")
+
+
+def test_package_inspection_rejects_files_outside_the_declared_workspace(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(agent_package, "unprotect_secret", lambda _reference: "local-secret-value-123")
+    workspace = tmp_path / "source"
+    workspace.mkdir()
+    (workspace / "agent.py").write_text("def run(context):\n    return {}\n", encoding="utf-8")
+    package = export_agent_package(_profile(), workspace, tmp_path / "agent.cagent")
+
+    modified = tmp_path / "extra-file.cagent"
+    with zipfile.ZipFile(package, "r") as source, zipfile.ZipFile(modified, "w") as target:
+        for item in source.infolist():
+            target.writestr(item.filename, source.read(item.filename))
+        target.writestr("secrets.vault", "this file must be rejected")
+    with pytest.raises(AgentPackageError, match="вне разрешённой структуры"):
+        inspect_agent_package(modified)

@@ -35,6 +35,12 @@ _BLOCKED_FILES = {
 }
 _BLOCKED_SUFFIXES = {".key", ".token", ".pfx", ".p12", ".vault", ".secret", ".pem"}
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SECRET_ASSIGNMENT_RE = re.compile(
+    rb"(?i)\\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd)\\b\\s*[:=]\\s*[\\\"']?([A-Za-z0-9_./+=-]{16,})"
+)
+_SECRET_TOKEN_RE = re.compile(
+    rb"(?i)\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\\b"
+)
 _WINDOWS_RESERVED = {
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -126,15 +132,17 @@ def _hash_file(path: Path, secret_values: list[str] | None = None) -> tuple[int,
             if size > _MAX_FILE_BYTES:
                 raise AgentPackageError(f"Файл слишком большой для переноса: {path.name}")
             digest.update(chunk)
-            if secrets_bytes:
-                content.extend(chunk)
-        if secrets_bytes:
-            for secret in secrets_bytes:
-                if secret in content:
-                    raise AgentPackageError(
-                        f"В локальном файле {path.name} обнаружено значение одного из сохранённых секретов. "
-                        "Удали ключ из исходного кода и используй context['secrets']."
-                    )
+            content.extend(chunk)
+        if any(secret in content for secret in secrets_bytes):
+            raise AgentPackageError(
+                f"В локальном файле {path.name} обнаружено значение одного из сохранённых секретов. "
+                "Удали ключ из исходного кода и используй context['secrets']."
+            )
+        if _SECRET_ASSIGNMENT_RE.search(content) or _SECRET_TOKEN_RE.search(content):
+            raise AgentPackageError(
+                f"В локальном файле {path.name} найдено поле или значение, похожее на встроенный ключ, токен или пароль. "
+                "Перенеси секрет в таблицу локальных секретов и используй context['secrets']."
+            )
     return size, digest.hexdigest()
 
 
@@ -306,6 +314,12 @@ def inspect_agent_package(package_path: Path) -> dict:
                 for name, info in entries.items()
                 if name.startswith("workspace/")
             }
+            expected_entries = {"manifest.json"} | {
+                ("workspace/" + item["path"]).casefold()
+                for item in declared.values()
+            }
+            if set(entries) != expected_entries:
+                raise AgentPackageError("Пакет содержит файлы вне разрешённой структуры .cagent.")
             if set(archive_files) != set(declared):
                 raise AgentPackageError("Состав файлов архива не совпадает с манифестом.")
             if "agent.py" not in declared:
