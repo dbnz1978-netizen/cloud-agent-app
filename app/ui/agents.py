@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime
+from pathlib import Path
+import shutil
+import uuid
 
 from PySide6.QtCore import Qt, Signal, QSize, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -9,6 +13,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -32,7 +37,14 @@ from app.core.agents import (
     slugify_agent_id,
     validate_agent_public_text,
 )
+from app.core.agent_package import (
+    AgentPackageError,
+    export_agent_package,
+    extract_agent_package,
+    inspect_agent_package,
+)
 from app.core.agent_workspace import ensure_agent_workspace, agent_workspace_path
+from app.core.paths import AGENTS_ROOT, BACKUPS_ROOT
 from app.core.secret_store import protect_secret, delete_secret_reference, unprotect_secret
 
 
@@ -125,6 +137,7 @@ class AgentEditDialog(QDialog):
         secrets_group.setObjectName("AgentSecretsGroup")
         secrets_layout = QVBoxLayout(secrets_group)
         secrets_layout.setContentsMargins(15, 16, 15, 15)
+        secrets_layout.setSpacing(10)
         self.secrets_table = QTableWidget(0, 4)
         self.secrets_table.setObjectName("AgentSecretsTable")
         self.secrets_table.setHorizontalHeaderLabels(["Имя секрета", "Кодовое слово в инструкции", "Значение ключа", ""])
@@ -137,12 +150,6 @@ class AgentEditDialog(QDialog):
         self.secrets_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.secrets_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         secrets_layout.addWidget(self.secrets_table)
-        secret_actions = QHBoxLayout()
-        add_secret = QPushButton("Добавить секрет")
-        add_secret.clicked.connect(self._add_secret_row)
-        secret_actions.addWidget(add_secret)
-        secret_actions.addStretch(1)
-        secrets_layout.addLayout(secret_actions)
         secret_note = QLabel(
             "Имя вводи латинскими заглавными буквами, например DEEPSEEK_API_KEY. "
             "Кодовое слово создаётся автоматически. При редактировании оставь поле значения пустым, "
@@ -150,7 +157,16 @@ class AgentEditDialog(QDialog):
         )
         secret_note.setWordWrap(True)
         secret_note.setObjectName("PageSubtitle")
+        secret_note.setContentsMargins(0, 2, 0, 0)
         secrets_layout.addWidget(secret_note)
+        secret_actions = QHBoxLayout()
+        add_secret = QPushButton("＋  Добавить секрет")
+        add_secret.setObjectName("AgentSecretAddButton")
+        add_secret.setToolTip("Добавить ещё один локальный секрет")
+        add_secret.clicked.connect(self._add_secret_row)
+        secret_actions.addWidget(add_secret)
+        secret_actions.addStretch(1)
+        secrets_layout.addLayout(secret_actions)
         root.addWidget(secrets_group)
 
         for item in self.agent.get("secrets", []):
@@ -214,7 +230,11 @@ class AgentEditDialog(QDialog):
             previous = self.secrets_table.cellWidget(row, 3)
             if previous is not None:
                 previous.deleteLater()
-            button = QPushButton("Удалить")
+            button = QPushButton("×")
+            button.setObjectName("AgentSecretRemoveButton")
+            button.setFixedSize(30, 30)
+            button.setToolTip("Удалить секрет")
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.clicked.connect(lambda _checked=False, target=row: self._remove_secret_row(target))
             self.secrets_table.setCellWidget(row, 3, button)
 
@@ -240,8 +260,6 @@ class AgentEditDialog(QDialog):
             if secret_value:
                 reference = protect_secret(secret_value, label=f"Секрет агента {self.id_input.text().strip()}: {name}")
                 self._created_secret_refs.append(reference)
-            if not reference:
-                raise ValueError(f"Для секрета {name or 'без имени'} нужно ввести значение.")
             rows.append({
                 "name": name,
                 "placeholder": placeholder,
@@ -271,9 +289,20 @@ class AgentEditDialog(QDialog):
             }
             secret_values = [
                 unprotect_secret(item["reference"])
-                for item in candidate["secrets"]
+                for item in candidate["secrets"] if item.get("reference")
             ]
             validate_agent_public_text(candidate, secret_values)
+            missing_secrets = [item["name"] for item in candidate["secrets"] if not item.get("reference")]
+            if missing_secrets and candidate["enabled"]:
+                candidate["enabled"] = False
+                self.enabled_input.setChecked(False)
+                QMessageBox.information(
+                    self,
+                    "Секреты требуют настройки",
+                    "Профиль будет сохранён выключенным, потому что на этом компьютере не заданы значения: "
+                    + ", ".join(missing_secrets)
+                    + ". Введи ключи в таблице секретов и затем включи агента.",
+                )
             self.agent_data = normalize_agent_record(candidate)
         except Exception as exc:
             self.cleanup_pending_secrets()
@@ -323,9 +352,17 @@ class AgentsPage(QWidget):
         self.open_code_button.clicked.connect(self._open_code_folder)
         self.copy_button = QPushButton("Копировать инструкцию")
         self.copy_button.clicked.connect(self._copy_prompt)
+        self.export_button = QPushButton("Экспорт")
+        self.export_button.setToolTip("Сохранить выбранного агента в файл .cagent без ключей и паролей")
+        self.export_button.clicked.connect(self._export)
+        self.import_button = QPushButton("Импорт")
+        self.import_button.setToolTip("Установить агента из файла .cagent")
+        self.import_button.clicked.connect(self._import)
         for button in (self.add_button, self.edit_button, self.toggle_button, self.remove_button, self.open_code_button, self.copy_button):
             actions.addWidget(button)
         actions.addStretch(1)
+        actions.addWidget(self.export_button)
+        actions.addWidget(self.import_button)
         root.addLayout(actions)
 
         self.status = QLabel()
@@ -356,9 +393,13 @@ class AgentsPage(QWidget):
         for index, record in enumerate(records):
             state = "включён" if record["enabled"] else "отключён"
             secret_count = len(record.get("secrets", []))
+            missing_count = sum(1 for secret in record.get("secrets", []) if not secret.get("reference"))
+            secret_status = f"секретов: {secret_count}"
+            if missing_count:
+                secret_status += f" · не настроено: {missing_count}"
             item = QListWidgetItem(
                 f"{record['name']} · {record['role']}\n"
-                f"ID: {record['id']} · {state} · секретов: {secret_count}"
+                f"ID: {record['id']} · {state} · {secret_status}"
             )
             item.setSizeHint(QSize(0, 66))
             item.setData(Qt.ItemDataRole.UserRole, record["id"])
@@ -388,10 +429,11 @@ class AgentsPage(QWidget):
     def _update_actions(self, row: int) -> None:
         agent = self._selected() if row >= 0 else None
         enabled = agent is not None
-        for control in (self.edit_button, self.remove_button, self.copy_button, self.open_code_button):
+        for control in (self.edit_button, self.remove_button, self.copy_button, self.open_code_button, self.export_button):
             control.setEnabled(enabled)
         self.toggle_button.setEnabled(enabled)
         self.toggle_button.setText("Отключить" if agent and agent["enabled"] else "Включить")
+        self.import_button.setEnabled(True)
 
     @staticmethod
     def _secret_refs(records: list[dict]) -> set[str]:
@@ -448,10 +490,182 @@ class AgentsPage(QWidget):
             dialog.cleanup_pending_secrets()
             QMessageBox.critical(self, "Не удалось сохранить изменения", str(exc))
 
+
+    def _export(self) -> None:
+        selected = self._selected()
+        if selected is None:
+            return
+        suggested = f"{selected['id']}.cagent"
+        filename, _filter = QFileDialog.getSaveFileName(
+            self, "Экспорт агента", suggested, "Пакеты агентов (*.cagent)"
+        )
+        if not filename:
+            return
+        destination = Path(filename)
+        if destination.suffix.lower() != ".cagent":
+            destination = destination.with_suffix(".cagent")
+        try:
+            workspace = ensure_agent_workspace(selected["id"])
+            output = export_agent_package(selected, workspace, destination)
+            QMessageBox.information(
+                self,
+                "Экспорт завершён",
+                f"Агент «{selected['name']}» сохранён:\\n{output}\\n\\n"
+                "Ключи, пароли и локальное хранилище секретов в файл не включены. "
+                "На другом компьютере значения секретов нужно будет ввести заново.",
+            )
+            self.status.setText(f"Агент «{selected['name']}» экспортирован: {output.name}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Не удалось экспортировать агента", str(exc))
+
+    def _import(self) -> None:
+        filename, _filter = QFileDialog.getOpenFileName(
+            self, "Импорт агента", "", "Пакеты агентов (*.cagent)"
+        )
+        if not filename:
+            return
+        package_path = Path(filename)
+        try:
+            details = inspect_agent_package(package_path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Не удалось прочитать пакет агента", str(exc))
+            return
+
+        incoming = details["agent"]
+        secret_names = [item["name"] for item in incoming.get("secrets", [])]
+        warning = QMessageBox(self)
+        warning.setIcon(QMessageBox.Icon.Warning)
+        warning.setWindowTitle("Импорт локального агента")
+        warning.setText(f"Импортировать агента «{incoming['name']}»?")
+        warning.setInformativeText(
+            f"Файлов: {details['file_count']} · размер: {details['total_bytes']:,} байт\\n"
+            f"Локальных секретов: {len(secret_names)}"
+            + (" (" + ", ".join(secret_names) + ")" if secret_names else "")
+            + "\\n\\nВ пакете находится программный код, который будет исполняться на этом компьютере. "
+            "Импортируй файлы только из доверенного источника. Дополнительные зависимости автоматически устанавливаться не будут. "
+            "Настоящие ключи и пароли в пакет не входят."
+        )
+        import_button = warning.addButton("Продолжить импорт", QMessageBox.ButtonRole.AcceptRole)
+        warning.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        warning.setDefaultButton(import_button)
+        warning.exec()
+        if warning.clickedButton() != import_button:
+            return
+
+        existing = next(
+            (item for item in self._records() if item["id"] == incoming["id"]),
+            None,
+        )
+        replace_existing = False
+        target_id = incoming["id"]
+        preserved_refs: dict[str, str] = {}
+        if existing is not None:
+            conflict = QMessageBox(self)
+            conflict.setIcon(QMessageBox.Icon.Warning)
+            conflict.setWindowTitle("Агент с таким ID уже существует")
+            conflict.setText(f"ID «{target_id}» уже используется.")
+            conflict.setInformativeText(
+                "Можно импортировать пакет как отдельную копию или заменить существующего агента. "
+                "При замене будут сохранены локальные секреты с совпадающими именами, а старая папка кода будет скопирована в резервную копию."
+            )
+            copy_button = conflict.addButton("Импортировать копию", QMessageBox.ButtonRole.AcceptRole)
+            replace_button = conflict.addButton("Заменить", QMessageBox.ButtonRole.DestructiveRole)
+            conflict.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+            conflict.setDefaultButton(copy_button)
+            conflict.exec()
+            clicked = conflict.clickedButton()
+            if clicked == copy_button:
+                base_id = slugify_agent_id(f"{target_id}-copy")
+                target_id = base_id
+                suffix = 2
+                existing_ids = {item["id"] for item in self._records()}
+                while target_id in existing_ids or agent_workspace_path(target_id).exists():
+                    target_id = slugify_agent_id(f"{base_id[:40]}-{suffix}")
+                    suffix += 1
+            elif clicked == replace_button:
+                replace_existing = True
+                preserved_refs = {
+                    str(item.get("name") or "").upper(): str(item.get("reference") or "")
+                    for item in existing.get("secrets", [])
+                    if item.get("name") and item.get("reference")
+                }
+            else:
+                return
+
+        target_folder = agent_workspace_path(target_id)
+        rollback_folder: Path | None = None
+        backup_folder: Path | None = None
+        if replace_existing:
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            backup_root = BACKUPS_ROOT / "agents"
+            backup_root.mkdir(parents=True, exist_ok=True)
+            backup_folder = backup_root / f"{target_id}-{stamp}"
+            rollback_folder = target_folder.with_name(f".{target_id}.pre-import-{uuid.uuid4().hex}")
+            try:
+                if target_folder.exists():
+                    shutil.copytree(target_folder, backup_folder)
+                    target_folder.rename(rollback_folder)
+            except Exception as exc:
+                QMessageBox.critical(self, "Не удалось подготовить замену", str(exc))
+                return
+
+        installed_folder = False
+        try:
+            imported = extract_agent_package(
+                package_path,
+                AGENTS_ROOT,
+                agent_id=target_id,
+                preserve_secret_refs=preserved_refs,
+            )
+            installed_folder = True
+            current_records = self._records()
+            if replace_existing:
+                current_records = [item for item in current_records if item["id"] != target_id]
+            self._save_records([*current_records, imported])
+            if rollback_folder is not None and rollback_folder.exists():
+                shutil.rmtree(rollback_folder, ignore_errors=True)
+            self.status.setText(f"Агент «{imported['name']}» импортирован.")
+            pending = [item["name"] for item in imported.get("secrets", []) if not item.get("reference")]
+            if pending:
+                QMessageBox.information(
+                    self,
+                    "Агент импортирован — настрой секреты",
+                    f"Профиль и локальный код «{imported['name']}» установлены, но агент выключен.\\n\\n"
+                    "Добавь на этом компьютере следующие значения: " + ", ".join(pending)
+                    + ". Открой «Изменить», введи ключи и затем включи агента.",
+                )
+            else:
+                QMessageBox.information(
+                    self, "Импорт завершён",
+                    f"Агент «{imported['name']}» успешно установлен.",
+                )
+        except Exception as exc:
+            if installed_folder and target_folder.exists():
+                shutil.rmtree(target_folder, ignore_errors=True)
+            if rollback_folder is not None and rollback_folder.exists():
+                try:
+                    rollback_folder.rename(target_folder)
+                except OSError:
+                    QMessageBox.critical(
+                        self, "Не удалось восстановить старого агента",
+                        f"Импорт завершился ошибкой: {exc}\\nСтарая папка сохранена здесь:\\n{rollback_folder}",
+                    )
+                    return
+            QMessageBox.critical(self, "Не удалось импортировать агента", str(exc))
+
     def _toggle(self) -> None:
         selected = self._selected()
         if selected is None:
             return
+        if not selected["enabled"]:
+            missing = [item["name"] for item in selected.get("secrets", []) if not item.get("reference")]
+            if missing:
+                QMessageBox.information(
+                    self,
+                    "Нужно настроить секреты",
+                    "Сначала открой редактирование агента и введи значения: " + ", ".join(missing) + ".",
+                )
+                return
         selected["enabled"] = not selected["enabled"]
         try:
             records = [
