@@ -21,7 +21,7 @@ from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.agent import CloudAgent, configure_logging
 from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.instruction_publisher import publish_instructions_to_streams, select_best_instruction_bundle
-from app.cloud_agent.repository_sync import RepositorySynchronizer
+from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository
 from app.cloud_agent.runtime_manager import ensure_runtime
 from app.core.config import (
     ConfigStore, normalize_poll_seconds, poll_seconds_to_slider_position,
@@ -335,8 +335,9 @@ class SettingsDialog(QDialog):
         connection_layout.setContentsMargins(18, 18, 18, 18)
         connection_layout.setSpacing(14)
         connection_intro = QLabel(
-            "Укажи ключ хостинга и адрес рабочего хранилища. При проверке подключения Cloud Agent "
-            "проверит доступ к выбранной очереди заданий. Инструкции загружаются отдельно через токен обновлений."
+            "Укажи ключ хостинга и приватный GitHub-репозиторий. Для защищённой очереди Cloud Agent "
+            "проверит доступ и сохранит подключение, не записывая туда пакет приложения. Инструкции и "
+            "служебные файлы Cloud Agent обновляются через выпуски приложения."
         )
         connection_intro.setWordWrap(True)
         connection_intro.setObjectName("PageSubtitle")
@@ -395,7 +396,7 @@ class SettingsDialog(QDialog):
         self.risk_ack = QCheckBox("Я понимаю риск и разрешаю выполнение заданий из моего приватного репозитория.")
         self.risk_ack.setChecked(bool(config.snapshot().get("sandbox", {}).get("risk_acknowledged", False)))
         connection_layout.addWidget(self.risk_ack)
-        self.setup_status = QLabel("После проверки Cloud Agent подготовит структуру выбранного рабочего хранилища.")
+        self.setup_status = QLabel("Очередь заданий используется только для передачи задач и результатов. Обычный репозиторий при необходимости получает комплект файлов Cloud Agent.")
         self.setup_status.setObjectName("PageSubtitle")
         self.setup_status.setWordWrap(True)
         connection_layout.addWidget(self.setup_status)
@@ -587,7 +588,17 @@ class SettingsDialog(QDialog):
     def _on_setup_verified(self, payload: dict) -> None:
         self._pending_setup["branch"] = str(payload.get("branch") or DEFAULT_BRANCH)
         self._pending_setup["identity"] = payload.get("identity") or {}
-        self._set_setup_busy(True, "Доступ подтверждён. Проверяю структуру и комплект инструкций…")
+
+        # The protected runtime repository is a transport queue for jobs and
+        # results, not an application package repository. Its prompts and
+        # bootstrap assets are delivered with Cloud Agent releases, so a first
+        # connection must validate credentials and save settings without trying
+        # to publish the local bootstrap package there.
+        if is_protected_runtime_repository(self._pending_setup["repository"]):
+            self._on_setup_applied({"mode": "queue_only"})
+            return
+
+        self._set_setup_busy(True, "Доступ подтверждён. Проверяю структуру и комплект файлов…")
         self._setup_preview_thread = RepositorySyncPreviewThread(
             self._pending_setup["token"], self._pending_setup["repository"], self._pending_setup["branch"], self
         )
@@ -667,14 +678,21 @@ class SettingsDialog(QDialog):
             return
 
         self._setup_busy = False
-        self._set_setup_busy(False, "Подключение и подготовка репозитория завершены.")
-        note = "\n\nКомплект синхронизирован."
-        if sync_result.get("unresolved_conflicts"):
-            note += "\nНе разрешены конфликты: " + ", ".join(sync_result["unresolved_conflicts"][:8])
-        if sync_result.get("backed_up_remote"):
-            note += "\nСтарые версии файлов сохранены локально: " + str(len(sync_result["backed_up_remote"]))
-        if sync_result.get("pending_deletions"):
-            note += "\nОжидают отдельного подтверждения удаления: " + str(len(sync_result["pending_deletions"]))
+        if sync_result.get("mode") == "queue_only":
+            self._set_setup_busy(False, "Подключение к очереди заданий завершено.")
+            note = (
+                "\n\nРепозиторий подключён в режиме очереди: он используется только для передачи "
+                "заданий и результатов. Пакет приложения и инструкции обновляются через выпуски Cloud Agent."
+            )
+        else:
+            self._set_setup_busy(False, "Подключение и подготовка репозитория завершены.")
+            note = "\n\nКомплект файлов синхронизирован."
+            if sync_result.get("unresolved_conflicts"):
+                note += "\nНе разрешены конфликты: " + ", ".join(sync_result["unresolved_conflicts"][:8])
+            if sync_result.get("backed_up_remote"):
+                note += "\nСтарые версии файлов сохранены локально: " + str(len(sync_result["backed_up_remote"]))
+            if sync_result.get("pending_deletions"):
+                note += "\nОжидают отдельного подтверждения удаления: " + str(len(sync_result["pending_deletions"]))
         identity = pending.get("identity") or {}
         QMessageBox.information(
             self, "Подключение проверено",
