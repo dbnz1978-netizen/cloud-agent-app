@@ -35,6 +35,7 @@ def test_build_manifest_uses_all_release_packages_and_checksums():
     manifest = build_manifest(release, checksum_text)
 
     assert manifest["latest_version"] == "1.3.1"
+    assert manifest["minimum_version"] == "1.3.1"
     assert manifest["packages"]["python"]["asset_id"] == 101
     assert manifest["packages"]["windows-x64"]["filename"] == "CloudAgent_Windows_x64_v1.3.1.zip"
     assert manifest["packages"]["updater"]["sha256"] == "c" * 64
@@ -68,4 +69,23 @@ def test_build_manifest_rejects_invalid_tag():
     release["tag_name"] = "latest"
 
     with pytest.raises(ValueError, match="stable vX.Y.Z"):
+        build_manifest(release, checksum_text)
+
+
+
+def test_build_manifest_can_set_a_lower_minimum_supported_version(monkeypatch):
+    release, checksum_text = _release()
+    monkeypatch.setenv("CLOUD_AGENT_MINIMUM_VERSION", "1.2.0")
+
+    manifest = build_manifest(release, checksum_text)
+
+    assert manifest["latest_version"] == "1.3.1"
+    assert manifest["minimum_version"] == "1.2.0"
+
+
+def test_build_manifest_rejects_minimum_version_newer_than_release(monkeypatch):
+    release, checksum_text = _release()
+    monkeypatch.setenv("CLOUD_AGENT_MINIMUM_VERSION", "1.4.0")
+
+    with pytest.raises(ValueError, match="cannot be newer"):
         build_manifest(release, checksum_text)
