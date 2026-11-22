@@ -302,26 +302,18 @@ class StreamsPage(QWidget):
         pool_layout.addWidget(self.worker_save_button, 0, Qt.AlignmentFlag.AlignLeft)
         root.addWidget(pool_group)
 
-        intro_row = QHBoxLayout()
-        intro_title = QLabel("Рабочие потоки")
-        intro_title.setObjectName("CardTitle")
-        intro_row.addWidget(intro_title)
-        intro_row.addStretch(1)
-        help_button = QPushButton("?")
-        help_button.setObjectName("HelpIcon")
-        help_button.setFixedSize(28, 28)
-        help_button.setToolTip(
+        info = QGroupBox("Рабочие потоки и репозитории")
+        info_layout = QVBoxLayout(info)
+        info_layout.setContentsMargins(16, 14, 16, 14)
+        info_layout.setSpacing(8)
+        label = QLabel(
             "У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: "
-            "если он не задан, используется основной токен подключения. Токен обновления Cloud Agent отделён."
+            "при пустом поле используется основной токен подключения к облаку. "
+            "Токен обновления Cloud Agent полностью отделён."
         )
-        intro_row.addWidget(help_button)
-        root.addLayout(intro_row)
-
-        self.token_help_button = QPushButton("ⓘ Инструкция получения GitHub-токена")
-        self.token_help_button.setObjectName("LinkButton")
-        self.token_help_button.setToolTip("Пошаговая инструкция и официальные ссылки GitHub.")
-        self.token_help_button.clicked.connect(lambda: TokenHelpDialog(self).exec())
-        root.addWidget(self.token_help_button, 0, Qt.AlignmentFlag.AlignLeft)
+        label.setWordWrap(True)
+        info_layout.addWidget(label)
+        root.addWidget(info)
 
         self.list_widget = QListWidget()
         self.list_widget.setObjectName("StreamList")
