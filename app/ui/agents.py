@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
-    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -18,7 +17,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -163,8 +161,9 @@ class AgentsPage(QWidget):
         security_layout = QVBoxLayout(security)
         security_layout.setContentsMargins(15, 13, 15, 13)
         security_layout.addWidget(QLabel(
-            "Модель выбирается на стороне ChatGPT. Cloud Agent не отправляет запросы к языковой модели, "
-            "а применяет agent_id, разрешённые операции, доступ к потокам и временной лимит задания."
+            "Модель и основной диалог выбираются в ChatGPT. Агент выполняет поручения основного ИИ "
+            "и использует все функции и рабочие потоки, доступные Cloud Agent. Общие ограничения "
+            "песочницы, Windows и подключённых сервисов одинаковы для всех агентов."
         ))
         root.addWidget(security)
 
