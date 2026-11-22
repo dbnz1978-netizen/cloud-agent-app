@@ -186,7 +186,7 @@ class CloudAgent:
         self.branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH).strip() or DEFAULT_BRANCH
         token = unprotect_secret(str(cloud_cfg.get("token_enc") or ""))
         if not token:
-            raise RuntimeError("Не задан основной GitHub Token подключения к облаку. Открой настройки Cloud Agent.")
+            raise RuntimeError("Не заданы параметры основного подключения. Открой настройки приложения.")
         self.primary_token = token
         self.github = GitHubClient(token, self.repository, self.branch)
         self._last_agent_catalog_revisions: dict[str, str] = {}
@@ -431,12 +431,12 @@ class CloudAgent:
             })
         if blobs:
             total_bytes = sum(len(data) for data in blobs.values())
-            self._progress("Отправка результатов в GitHub", 0, total_bytes, f"Файлов: {len(blobs)}")
+            self._progress("Передача результатов в хранилище", 0, total_bytes, f"Файлов: {len(blobs)}")
             client.write_files(
                 blobs,
                 f"Cloud Agent artifacts for {job_id}",
                 progress=lambda current, total, detail: self._progress(
-                    "Отправка результатов в GitHub", current, total,
+                    "Передача результатов в хранилище", current, total,
                     f"{detail} · {len(blobs)} файл(ов)",
                 ),
             )
@@ -651,7 +651,7 @@ class CloudAgent:
             elif local_agent_mode:
                 phase_text = f"запуск локального модуля агента «{agent_profile['name']}»…"
             else:
-                phase_text = "запуск Python в локальной песочнице…"
+                phase_text = "запуск локального сценария…"
             self._status(f"Выполняется задание: {job_id} — {phase_text}")
             execution_stream = dict(active_stream)
             execution_stream.update(agent_metadata)
@@ -669,7 +669,7 @@ class CloudAgent:
             local_sandbox_job_id = local_job_id
             stage_warnings = self._stage_sandbox_artifacts(self.sandbox.result_dir(local_job_id), output_dir)
             phase = "send"
-            self._status(f"Выполняется задание: {job_id} — сбор и отправка результатов в GitHub…")
+            self._status(f"Выполняется задание: {job_id} — сбор и передача результатов в хранилище…")
             output_files, output_warnings = self._collect_and_upload_outputs(
                 job_id, output_dir, github=client, secret_values=secret_values
             )
@@ -770,7 +770,7 @@ class CloudAgent:
                 if stream.get("credential_error"):
                     raise RuntimeError(str(stream["credential_error"]))
                 if not str(stream.get("token") or "").strip():
-                    raise RuntimeError("Для этого потока не задан основной или индивидуальный GitHub Token.")
+                    raise RuntimeError("Для этого потока не заданы основные или индивидуальные параметры доступа.")
                 if client is None:
                     client = GitHubClient(
                         stream["token"], stream["repository"],
@@ -821,7 +821,7 @@ class CloudAgent:
                     f"{type(exc).__name__}: {exc}"
                 )
         if not available:
-            raise RuntimeError("Нет ни одного доступного рабочего потока. Проверь GitHub-токены, репозитории и ветки.")
+            raise RuntimeError("Нет ни одного доступного рабочего потока. Проверь параметры доступа, адреса хранилищ и ветки.")
         self.streams = available
         return available
 
@@ -942,7 +942,7 @@ class CloudAgent:
             self._sync_agent_catalog()
         except Exception:
             LOG.exception("Could not publish the agent catalog on startup")
-            self._status("Не удалось обновить каталог агентов в GitHub. Очередь заданий продолжает работать.")
+            self._status("Не удалось обновить список агентов в рабочем хранилище. Очередь заданий продолжает работать.")
         self.sandbox.start()
         self._status(
             f"Cloud Agent подключён: потоков {len(self.streams)}, "
