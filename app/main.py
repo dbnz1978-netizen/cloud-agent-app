@@ -38,6 +38,7 @@ from app.core.secret_migration import migrate_legacy_secrets
 from app.core.speech import SpeechNotifier
 from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
+from app.ui.help import help_icon
 from app.ui.streams import StreamsPage
 from app.ui.agents import AgentsPage
 from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine
@@ -320,12 +321,13 @@ class SettingsDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 20, 22, 18)
         root.setSpacing(14)
+        heading_row = QHBoxLayout()
         heading = QLabel("Настройки")
         heading.setObjectName("PageTitle")
-        root.addWidget(heading)
-        intro = QLabel("Подключения, безопасность и голосовые уведомления.")
-        intro.setObjectName("PageSubtitle")
-        root.addWidget(intro)
+        heading_row.addWidget(heading)
+        heading_row.addStretch(1)
+        heading_row.addWidget(help_icon("Настройки подключения, безопасность выполнения и голосовые уведомления Windows.", self))
+        root.addLayout(heading_row)
 
         self.tabs = QTabWidget()
         self.tabs.tabBar().setContentsMargins(19, 0, 0, 0)
@@ -335,13 +337,7 @@ class SettingsDialog(QDialog):
         connection_layout = QVBoxLayout(connection_page)
         connection_layout.setContentsMargins(18, 18, 18, 18)
         connection_layout.setSpacing(14)
-        connection_intro = QLabel(
-            "Укажи ключ обработчика и адрес рабочего хранилища. Приложение проверит доступ и сохранит "
-            "параметры подключения. Задания и результаты будут передаваться через выбранное хранилище."
-        )
-        connection_intro.setWordWrap(True)
-        connection_intro.setObjectName("PageSubtitle")
-        connection_layout.addWidget(connection_intro)
+        connection_layout.addWidget(help_icon("Укажи ключ PHP-обработчика и адрес рабочего хранилища. Приложение проверит доступ и сохранит параметры подключения. Задания и результаты будут передаваться через выбранное хранилище.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         connection_group = QGroupBox("Подключение")
         form = QFormLayout(connection_group)
@@ -416,10 +412,7 @@ class SettingsDialog(QDialog):
         voice_layout = QVBoxLayout(voice_page)
         voice_layout.setContentsMargins(18, 18, 18, 18)
         voice_layout.setSpacing(12)
-        voice_intro = QLabel("Настрой, какие события озвучивать, а также громкость и скорость произношения.")
-        voice_intro.setWordWrap(True)
-        voice_intro.setObjectName("PageSubtitle")
-        voice_layout.addWidget(voice_intro)
+        voice_layout.addWidget(help_icon("Настрой, какие события озвучивать, а также громкость и скорость произношения.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         speech_cfg = config.snapshot().get("speech", {})
         speech_group = QGroupBox("Голосовые уведомления")
@@ -495,13 +488,7 @@ class SettingsDialog(QDialog):
         self.speech_test_button.setProperty("primary", True)
         self.speech_test_button.clicked.connect(self._test_speech)
         speech_layout.addWidget(self.speech_test_button, 0, Qt.AlignmentFlag.AlignLeft)
-        speech_hint = QLabel(
-            "0 — обычная скорость; отрицательные значения замедляют речь, положительные ускоряют. "
-            "Используется установленный голос Windows."
-        )
-        speech_hint.setWordWrap(True)
-        speech_hint.setObjectName("PageSubtitle")
-        speech_layout.addWidget(speech_hint)
+        speech_layout.addWidget(help_icon("0 — обычная скорость; отрицательные значения замедляют речь, положительные ускоряют. Используется установленный голос Windows.", self), 0, Qt.AlignmentFlag.AlignRight)
         self.speech_enabled.toggled.connect(
             lambda enabled: [control.setEnabled(enabled) for control in (*event_controls.values(), self.speech_volume, self.speech_rate)]
         )
@@ -1381,13 +1368,7 @@ class MainWindow(QMainWindow):
         self.poll_interval_input.sliderReleased.connect(self._save_poll_interval)
         form.addRow("Интервал получения заданий", self.poll_interval_input)
         card_layout.addLayout(form)
-        inheritance_note = QLabel(
-            "Этот основной токен используется потоками по умолчанию, если для них не задан индивидуальный токен. "
-            "Токен обновления приложения хранится отдельно и никогда не используется для очередей."
-        )
-        inheritance_note.setWordWrap(True)
-        inheritance_note.setObjectName("PageSubtitle")
-        card_layout.addWidget(inheritance_note)
+        card_layout.addWidget(help_icon("Этот основной токен используется потоками по умолчанию, если для них не задан индивидуальный токен. Токен обновления приложения хранится отдельно и никогда не используется для очередей.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         token_options = QHBoxLayout()
         self.github_show_token = QCheckBox("Показать секреты")
@@ -1396,13 +1377,7 @@ class MainWindow(QMainWindow):
         token_options.addStretch(1)
         card_layout.addLayout(token_options)
 
-        note = QLabel(
-            "Токен доступа хранится локально в защищённом виде. Ключ обработчика также остаётся на этом компьютере. "
-            "Секреты не отправляются в рабочее хранилище."
-        )
-        note.setWordWrap(True)
-        note.setObjectName("PageSubtitle")
-        card_layout.addWidget(note)
+        card_layout.addWidget(help_icon("Токен доступа хранится локально в защищённом виде. Ключ обработчика также остаётся на этом компьютере. Секреты не отправляются в рабочее хранилище.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         self.github_status_label = QLabel("Изменения параметров вступят в силу после проверки и сохранения.")
         self.github_status_label.setObjectName("PageSubtitle")
@@ -1445,7 +1420,7 @@ class MainWindow(QMainWindow):
         card_layout.setContentsMargins(24, 22, 24, 22)
         card_layout.setSpacing(14)
         card_layout.addWidget(self._make_label("Голосовые уведомления Windows", "CardTitle"))
-        card_layout.addWidget(QLabel("Настройки доступны прямо на этой странице. Изменения применяются после нажатия «Сохранить»."))
+        card_layout.addWidget(help_icon("Настройки доступны прямо на этой странице. Изменения применяются после нажатия «Сохранить».", self), 0, Qt.AlignmentFlag.AlignRight)
 
         speech_cfg = self.config.snapshot().get("speech", {})
         self.voice_enabled = QCheckBox("Включить голосовые уведомления")
@@ -1520,10 +1495,7 @@ class MainWindow(QMainWindow):
 
         self.voice_enabled.toggled.connect(self._set_voice_controls_enabled)
         self._set_voice_controls_enabled(self.voice_enabled.isChecked())
-        note = QLabel("0 — обычная скорость. Отрицательные значения замедляют речь, положительные ускоряют. Используется встроенный голос Windows.")
-        note.setObjectName("PageSubtitle")
-        note.setWordWrap(True)
-        card_layout.addWidget(note)
+        card_layout.addWidget(help_icon("0 — обычная скорость. Отрицательные значения замедляют речь, положительные ускоряют. Используется встроенный голос Windows.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         action_row = QHBoxLayout()
         self.voice_test_button = QPushButton("Проверить голос")
@@ -1598,10 +1570,7 @@ class MainWindow(QMainWindow):
         log_path.setWordWrap(True)
         log_path.setObjectName("StatusValue")
         card_layout.addWidget(log_path)
-        note = QLabel("Основной журнал содержит состояние соединения и работу очереди. Отдельный crash-журнал хранит диагностику аварий.")
-        note.setWordWrap(True)
-        note.setObjectName("PageSubtitle")
-        card_layout.addWidget(note)
+        card_layout.addWidget(help_icon("Основной журнал содержит состояние соединения и работу очереди. Отдельный crash-журнал хранит диагностику аварий.", self), 0, Qt.AlignmentFlag.AlignRight)
         open_log_button = QPushButton("Открыть журнал работы")
         open_log_button.setProperty("primary", True)
         open_log_button.clicked.connect(self.open_log)
@@ -1685,15 +1654,7 @@ class MainWindow(QMainWindow):
         access_layout.setSpacing(12)
         access_layout.addWidget(self._make_label("Доступ к обновлениям", "CardTitle"))
 
-        access_note = QLabel(
-            "Добавь отдельный ключ доступа к источнику обновлений с правом только чтения. "
-            "Он используется только для получения новых версий приложения и проверенного комплекта инструкций. "
-            "Ключи рабочих хранилищ настраиваются отдельно и не смешиваются с ключом обновлений. "
-            "Все ключи сохраняются локально в защищённом виде."
-        )
-        access_note.setObjectName("PageSubtitle")
-        access_note.setWordWrap(True)
-        access_layout.addWidget(access_note)
+        access_layout.addWidget(help_icon("Добавь отдельный ключ доступа к источнику обновлений с правом только чтения. Он используется только для получения новых версий приложения и проверенного комплекта инструкций. Ключи рабочих хранилищ настраиваются отдельно и сохраняются локально в защищённом виде.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         self.update_token_input = QLineEdit()
         self.update_token_input.setEchoMode(QLineEdit.EchoMode.Password)
