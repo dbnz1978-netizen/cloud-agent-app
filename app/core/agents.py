@@ -70,7 +70,9 @@ def normalize_agent_record(value: object) -> dict:
             raise ValueError(f"Агент {agent_id}: неизвестная операция {task_name!r}.")
         if task_name not in allowed_tasks:
             allowed_tasks.append(task_name)
-    allow_python = bool(value.get("allow_python", False))
+    allow_python = value.get("allow_python", False)
+    if type(allow_python) is not bool:
+        raise ValueError(f"Флаг allow_python агента {agent_id} должен быть логическим значением.")
     if not allowed_tasks and not allow_python:
         raise ValueError(f"У агента {agent_id} должна быть разрешена хотя бы одна операция или выполнение Python.")
     raw_streams = value.get("stream_ids", [])
@@ -89,6 +91,9 @@ def normalize_agent_record(value: object) -> dict:
         raise ValueError(f"Максимальное время агента {agent_id} задано неверно.") from exc
     if isinstance(value.get("max_timeout_seconds", 1800), bool) or not 10 <= timeout <= 86400:
         raise ValueError(f"Максимальное время агента {agent_id} должно быть от 10 секунд до 24 часов.")
+    enabled = value.get("enabled", True)
+    if type(enabled) is not bool:
+        raise ValueError(f"Флаг enabled агента {agent_id} должен быть логическим значением.")
     return {
         "id": agent_id,
         "name": name,
@@ -99,7 +104,7 @@ def normalize_agent_record(value: object) -> dict:
         "allow_python": allow_python,
         "stream_ids": stream_ids,
         "max_timeout_seconds": timeout,
-        "enabled": bool(value.get("enabled", True)),
+        "enabled": enabled,
     }
 
 
