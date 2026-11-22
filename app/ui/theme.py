@@ -71,6 +71,10 @@ def stylesheet(theme: str = "light") -> str:
     QFrame#HeroCard {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 18px; }}
     QFrame#SoftCard {{ background: {p['surface_alt']}; border: 1px solid {p['border']}; border-radius: 12px; }}
     QFrame#WarningCard {{ background: {p['warning_soft']}; border: 1px solid {p['warning']}; border-radius: 12px; }}
+    QPushButton#HelpIcon {{ min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; border-radius: 13px; border: 1px solid {p['border']}; background: {p['surface_alt']}; color: {p['muted']}; font-weight: 700; }}
+    QPushButton#HelpIcon:hover {{ border-color: {p['accent']}; color: {p['accent']}; background: {p['accent_soft']}; }}
+    QPushButton#LinkButton {{ background: transparent; border: 0; color: {p['accent']}; text-align: left; padding: 4px 2px; }}
+    QPushButton#LinkButton:hover {{ color: {p['accent_hover']}; text-decoration: underline; }}
     QPushButton {{ background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 9px; padding: 9px 15px; min-height: 20px; }}
     QPushButton:hover {{ background: {p['surface_alt']}; border-color: {p['accent']}; }}
     QPushButton:pressed {{ background: {p['selection']}; }}
