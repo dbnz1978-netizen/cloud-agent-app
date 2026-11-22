@@ -16,7 +16,7 @@ DEFAULT_CONFIG = {
     },
     "cloud_agent": {
         "enabled": True,
-        "repository": "dbnz1978-netizen/chatgpt-cloud-agent",
+        "repository": "",
         "branch": "main",
         "token_enc": "",
         "poll_seconds": 15,

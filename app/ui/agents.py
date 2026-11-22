@@ -59,8 +59,8 @@ class AgentEditDialog(QDialog):
         root.setSpacing(12)
 
         intro = QLabel(
-            "На этой странице задаются роль агента, инструкция и его локальные секреты. "
-            "Настоящие ключи не публикуются в GitHub и не передаются ChatGPT."
+            "На этой странице задаются роль специалиста, правила работы и его локальные секреты. "
+            "Настоящие ключи остаются только на этом компьютере и не передаются внешним сервисам."
         )
         intro.setWordWrap(True)
         intro.setObjectName("PageSubtitle")
@@ -100,7 +100,7 @@ class AgentEditDialog(QDialog):
         self.id_input.textEdited.connect(self._lock_id)
         root.addWidget(identity)
 
-        instructions_group = QGroupBox("Инструкция для ChatGPT")
+        instructions_group = QGroupBox("Инструкция для помощника")
         instructions_layout = QVBoxLayout(instructions_group)
         instructions_layout.setContentsMargins(15, 16, 15, 15)
         self.instructions_input = QTextEdit()
@@ -113,8 +113,8 @@ class AgentEditDialog(QDialog):
         self.instructions_input.setPlainText(str(self.agent.get("instructions") or ""))
         instructions_layout.addWidget(self.instructions_input)
         note = QLabel(
-            "Эта инструкция и перечень кодовых слов попадут в каталог GitHub. "
-            "Значения API-ключей и паролей в каталог не попадают."
+            "Эта инструкция и перечень кодовых слов будут доступны помощнику в общем каталоге. "
+            "Значения ключей и паролей остаются только на этом компьютере."
         )
         note.setWordWrap(True)
         note.setObjectName("PageSubtitle")
@@ -122,9 +122,11 @@ class AgentEditDialog(QDialog):
         root.addWidget(instructions_group, 1)
 
         secrets_group = QGroupBox("Секреты агента — только на этом компьютере")
+        secrets_group.setObjectName("AgentSecretsGroup")
         secrets_layout = QVBoxLayout(secrets_group)
         secrets_layout.setContentsMargins(15, 16, 15, 15)
         self.secrets_table = QTableWidget(0, 4)
+        self.secrets_table.setObjectName("AgentSecretsTable")
         self.secrets_table.setHorizontalHeaderLabels(["Имя секрета", "Кодовое слово в инструкции", "Значение ключа", ""])
         self.secrets_table.verticalHeader().setVisible(False)
         self.secrets_table.setAlternatingRowColors(True)
@@ -291,8 +293,8 @@ class AgentsPage(QWidget):
         root.setSpacing(12)
 
         intro = QLabel(
-            "Создавай агентов на одной странице: описание, инструкция, локальный Python-код и секреты. "
-            "ChatGPT запускает их только по прямому запросу пользователя."
+            "Создавай специалистов на одной странице: описание, инструкция, локальный модуль и секреты. "
+            "Запуск выполняется только по прямому запросу пользователя."
         )
         intro.setObjectName("PageSubtitle")
         intro.setWordWrap(True)
@@ -370,7 +372,7 @@ class AgentsPage(QWidget):
             self.list_widget.setCurrentRow(-1)
         self.status.setText(
             f"Создано агентов: {len(records)} из 100. Код и ключи остаются в локальной папке приложения; "
-            "в GitHub публикуются только инструкции и список кодовых слов."
+            "в общем каталоге доступны только инструкции и список кодовых слов."
             if records else
             "Пока агентов нет. Добавь первого специалиста — локальная папка кода создастся автоматически."
         )
@@ -467,7 +469,7 @@ class AgentsPage(QWidget):
         answer = QMessageBox.question(
             self, "Удалить агента?",
             f"Удалить профиль «{selected['name']}» ({selected['id']})?\n"
-            "Локальный Python-код и секреты этого агента также будут удалены. "
+            "Локальный программный модуль и секреты этого агента также будут удалены. "
             "Уже отправленные задания и завершённые отчёты не изменятся.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -494,7 +496,7 @@ class AgentsPage(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
             self.status.setText(
                 f"Локальный код агента открыт: {folder}. Файл для редактирования: agent.py. "
-                "Этот файл не публикуется в GitHub."
+                "Этот файл остаётся на этом компьютере и не передаётся в общее хранилище."
             )
         except Exception as exc:
             QMessageBox.warning(self, "Не удалось открыть код агента", str(exc))
@@ -522,5 +524,5 @@ class AgentsPage(QWidget):
             QMessageBox.warning(self, "Не удалось подготовить инструкцию", str(exc))
             return
         self.status.setText(
-            f"Инструкция агента «{selected['name']}» скопирована. Вставь её в нужный диалог ChatGPT."
+            f"Инструкция агента «{selected['name']}» скопирована. Её можно вставить в нужный диалог с помощником."
         )

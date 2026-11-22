@@ -306,7 +306,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.config = config
         self.speech = speech
-        self.setWindowTitle("Настройки Cloud Agent")
+        self.setWindowTitle("Настройки")
         self.setMinimumSize(720, 620)
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
 
@@ -323,11 +323,12 @@ class SettingsDialog(QDialog):
         heading = QLabel("Настройки")
         heading.setObjectName("PageTitle")
         root.addWidget(heading)
-        intro = QLabel("Подключения, безопасность и голосовые уведомления Cloud Agent.")
+        intro = QLabel("Подключения, безопасность и голосовые уведомления.")
         intro.setObjectName("PageSubtitle")
         root.addWidget(intro)
 
         self.tabs = QTabWidget()
+        self.tabs.tabBar().setContentsMargins(19, 0, 0, 0)
         root.addWidget(self.tabs, 1)
 
         connection_page = QWidget()
@@ -335,9 +336,8 @@ class SettingsDialog(QDialog):
         connection_layout.setContentsMargins(18, 18, 18, 18)
         connection_layout.setSpacing(14)
         connection_intro = QLabel(
-            "Укажи ключ хостинга и приватный GitHub-репозиторий. Для защищённой очереди Cloud Agent "
-            "проверит доступ и сохранит подключение, не записывая туда пакет приложения. Инструкции и "
-            "служебные файлы Cloud Agent обновляются через выпуски приложения."
+            "Укажи ключ обработчика и адрес рабочего хранилища. Приложение проверит доступ и сохранит "
+            "параметры подключения. Задания и результаты будут передаваться через выбранное хранилище."
         )
         connection_intro.setWordWrap(True)
         connection_intro.setObjectName("PageSubtitle")
@@ -369,8 +369,11 @@ class SettingsDialog(QDialog):
         form.addRow("Токен доступа", self.github_token)
 
         cloud_cfg = config.snapshot().get("cloud_agent", {})
-        self.repository_input = QLineEdit(str(cloud_cfg.get("repository") or APP_REPOSITORY))
-        self.repository_input.setPlaceholderText("owner/repository")
+        repository_value = str(cloud_cfg.get("repository") or "").strip()
+        if not token_enc and repository_value == APP_REPOSITORY:
+            repository_value = ""
+        self.repository_input = QLineEdit(repository_value)
+        self.repository_input.setPlaceholderText("например: организация/проект")
         form.addRow("Репозиторий", self.repository_input)
         self.branch_input = QLineEdit(str(cloud_cfg.get("branch") or DEFAULT_BRANCH))
         self.branch_input.setPlaceholderText("Пусто — ветка по умолчанию")
@@ -387,13 +390,13 @@ class SettingsDialog(QDialog):
         warning_title.setStyleSheet("font-weight: 650;")
         warning_layout.addWidget(warning_title)
         warning = QLabel(
-            "Python-код из приватного репозитория выполняется с правами текущего пользователя Windows. "
-            "Он может обращаться к доступным файлам и сети. Приватность удалённого хранилища не является изоляцией ОС."
+            "Программный сценарий из выбранного хранилища выполняется от имени текущей учётной записи Windows. "
+            "Он может обращаться к доступным файлам и сети. Закрытый доступ к хранилищу сам по себе не ограничивает его права."
         )
         warning.setWordWrap(True)
         warning_layout.addWidget(warning)
         connection_layout.addWidget(warning_card)
-        self.risk_ack = QCheckBox("Я понимаю риск и разрешаю выполнение заданий из моего приватного репозитория.")
+        self.risk_ack = QCheckBox("Я понимаю риск и разрешаю выполнение заданий из выбранного хранилища.")
         self.risk_ack.setChecked(bool(config.snapshot().get("sandbox", {}).get("risk_acknowledged", False)))
         connection_layout.addWidget(self.risk_ack)
         self.setup_status = QLabel("Очередь заданий используется только для передачи задач и результатов. Обычный репозиторий при необходимости получает комплект файлов Cloud Agent.")
@@ -571,7 +574,7 @@ class SettingsDialog(QDialog):
             "branch": requested_branch or DEFAULT_BRANCH,
         }
         self._setup_busy = True
-        self._set_setup_busy(True, "Проверяю токен и доступ к приватному репозиторию…")
+        self._set_setup_busy(True, "Проверяю параметры доступа…")
         self._setup_verify_thread = GitHubVerifyThread(token, repository, requested_branch, self)
         self._setup_verify_thread.finished.connect(self._on_setup_verify_finished)
         self._setup_verify_thread.start()
@@ -707,7 +710,7 @@ class SettingsDialog(QDialog):
         logging.warning("Initial Cloud Agent setup failed: %s", message)
         QMessageBox.critical(
             self, "Не удалось подготовить подключение",
-            f"{message}\n\nПроверь токен доступа, приватность хранилища и разрешение на чтение и запись.",
+            "Проверь ключи доступа, адрес хранилища и разрешение на чтение и запись. Подробности доступны в журнале диагностики.",
         )
 
 
@@ -984,8 +987,8 @@ class MainWindow(QMainWindow):
         ("Потоки", "streams"),
         ("Голос", "voice"),
         ("Журналы", "logs"),
-        ("Обновление", "update"),
         ("Агенты", "agents"),
+        ("Обновление", "update"),
     ]
 
     def __init__(self, config: ConfigStore, process_supervisor: ChildProcessSupervisor,
@@ -1147,8 +1150,8 @@ class MainWindow(QMainWindow):
         self._build_streams_page()
         self._build_voice_page()
         self._build_logs_page()
-        self._build_update_page()
         self._build_agents_page()
+        self._build_update_page()
 
         shell_layout.addWidget(sidebar)
         shell_layout.addWidget(main_pane, 1)
@@ -1271,8 +1274,8 @@ class MainWindow(QMainWindow):
         cards = QHBoxLayout()
         cards.setSpacing(14)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        self.github_card = self._card("Подключение", "Активно", f"{cloud_cfg.get('repository') or APP_REPOSITORY}", "◈")
-        self.sandbox_card = self._card("Локальное окружение", "Песочница", "Python · Selenium · Chrome", "▣")
+        self.github_card = self._card("Подключение", "Активно", f"{cloud_cfg.get('repository') or 'Не настроено'}", "◈")
+        self.sandbox_card = self._card("Локальное выполнение", "Готово", "Задания и работа с файлами", "▣")
         poll_seconds = normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15))
         self.queue_card = self._card("Очередь заданий", "Ожидание", f"Получение заданий каждые {poll_seconds} секунд", "≡")
         for card in (self.github_card, self.sandbox_card, self.queue_card):
@@ -1329,7 +1332,12 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(self._make_label("Параметры подключения", "CardTitle"))
 
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        self.repo_label = QLabel(f"{cloud_cfg.get('repository') or APP_REPOSITORY} / {cloud_cfg.get('branch') or DEFAULT_BRANCH}")
+        repository_value = str(cloud_cfg.get("repository") or "").strip()
+        if not cloud_cfg.get("token_enc") and repository_value == APP_REPOSITORY:
+            repository_value = ""
+        self.repo_label = QLabel(
+            f"{repository_value or 'Не настроено'} / {cloud_cfg.get('branch') or DEFAULT_BRANCH}"
+        )
         self.repo_label.setObjectName("StatusValue")
         self.repo_label.setWordWrap(True)
         card_layout.addWidget(self.repo_label)
@@ -1337,8 +1345,8 @@ class MainWindow(QMainWindow):
         form = QFormLayout()
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(14)
-        self.github_repository_input = QLineEdit(str(cloud_cfg.get("repository") or APP_REPOSITORY))
-        self.github_repository_input.setPlaceholderText("owner/repository")
+        self.github_repository_input = QLineEdit(repository_value)
+        self.github_repository_input.setPlaceholderText("например: организация/проект")
         form.addRow("Репозиторий", self.github_repository_input)
         self.github_branch_input = QLineEdit(str(cloud_cfg.get("branch") or DEFAULT_BRANCH))
         self.github_branch_input.setPlaceholderText("Пусто — ветка по умолчанию")
@@ -1357,7 +1365,7 @@ class MainWindow(QMainWindow):
 
         self.github_host_key_input = QLineEdit()
         self.github_host_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.github_host_key_input.setPlaceholderText("Ключ PHP-обработчика на твоём хостинге")
+        self.github_host_key_input.setPlaceholderText("Ключ обработчика на твоём хостинге")
         saved_host_key = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
         if saved_host_key:
             self.github_host_key_input.setText(saved_host_key[0])
@@ -1384,7 +1392,7 @@ class MainWindow(QMainWindow):
         card_layout.addLayout(token_options)
 
         note = QLabel(
-            "Токен доступа хранится локально в защищённом виде. Ключ PHP-обработчика также остаётся на этом компьютере. "
+            "Токен доступа хранится локально в защищённом виде. Ключ обработчика также остаётся на этом компьютере. "
             "Секреты не отправляются в рабочее хранилище."
         )
         note.setWordWrap(True)
@@ -1929,7 +1937,8 @@ class MainWindow(QMainWindow):
             "Отдельные сайты, хранилища, ключи доступа и параллельные задания",
             "Голосовые события, громкость и скорость произношения",
             "Журналы работы и диагностика",
-            "Проверка версий и установка обновлений по твоей команде",
+            "Профили специалистов, инструкции и локальные сценарии",
+            "Проверка версии и установка обновлений по твоей команде",
         ]
         self.page_title.setText(title)
         self.page_subtitle.setText(subtitles[index])
@@ -1977,7 +1986,7 @@ class MainWindow(QMainWindow):
             self._agent_job_busy = True
             self._agent_job_message = message
             self.agent_progress.show()
-            if "запуск Python" in message:
+            if "запуск локального сценария" in message:
                 self.agent_progress.setRange(0, 0)
                 self.agent_progress.setTextVisible(False)
         elif message.startswith("Задание ") and (": completed;" in message or ": failed;" in message):
@@ -1994,9 +2003,10 @@ class MainWindow(QMainWindow):
     def _agent_error(self, message: str) -> None:
         self._agent_starting = False
         self.agent_progress.hide()
-        self._set_status(f"Ошибка Cloud Agent: {message}")
+        safe_message = "Ошибка выполнения. Подробности доступны в журнале диагностики."
+        self._set_status(safe_message)
         self.sidebar_status.setText("Ошибка")
-        self.tray.showMessage("Cloud Agent", message[:500], QSystemTrayIcon.MessageIcon.Warning, 8000)
+        self.tray.showMessage("Cloud Agent", safe_message, QSystemTrayIcon.MessageIcon.Warning, 8000)
 
     def _agent_finished(self) -> None:
         self._agent_starting = False
@@ -2274,7 +2284,7 @@ class MainWindow(QMainWindow):
         repository = self.github_repository_input.text().strip()
         branch = self.github_branch_input.text().strip()
         if not token or not repository or "/" not in repository:
-            QMessageBox.warning(self, "Проверь параметры", "Укажи токен доступа и рабочее хранилище в формате owner/name.")
+            QMessageBox.warning(self, "Проверь параметры", "Укажи токен доступа и адрес хранилища в формате организация/проект.")
             return
         try:
             host_domain = extract_domain(host_key)
@@ -2285,7 +2295,7 @@ class MainWindow(QMainWindow):
             "token": token, "host_key": host_key, "host_domain": host_domain,
             "repository": repository, "branch": branch,
         }
-        self._set_github_busy(True, "Проверяю права токена и доступ к приватному репозиторию…")
+        self._set_github_busy(True, "Проверяю параметры доступа к рабочему хранилищу…")
         self._github_verify_thread = GitHubVerifyThread(token, repository, branch, self)
         self._github_verify_thread.finished.connect(self._on_github_verify_thread_finished)
         self._github_verify_thread.start()
@@ -2370,8 +2380,8 @@ class MainWindow(QMainWindow):
         logging.warning("GitHub connection verification failed: %s", message)
         QMessageBox.critical(
             self, "Ошибка подключения",
-            f"Не удалось проверить репозиторий.\n\n{message}\n\n"
-            "Проверь токен доступа, выбранное хранилище и разрешение на чтение и запись.",
+            "Не удалось проверить параметры доступа. Проверь ключ доступа, адрес хранилища "
+            "и разрешение на чтение и запись. Подробности доступны в журнале диагностики.",
         )
 
 
@@ -2570,8 +2580,8 @@ class MainWindow(QMainWindow):
                 "Дождись завершения текущего задания, проверки подключения или синхронизации. Затем повтори установку.",
             )
             return
-        package_kind = "windows-x64" if getattr(sys, "frozen", False) else "python"
-        description = "portable EXE" if package_kind == "windows-x64" else "Python-версии"
+        package_kind = "windows-x64" if getattr(sys, "frozen", False) else "source"
+        description = "готовой версии для Windows" if package_kind == "windows-x64" else "исходного комплекта"
         answer = QMessageBox.question(
             self,
             "Установить обновление?",
@@ -2936,9 +2946,9 @@ def main() -> int:
             logging.exception("Could not initialize crash-safe sandbox process supervision")
             QMessageBox.critical(
                 None, "Не удалось включить контроль процессов",
-                "Cloud Agent не будет запущен, поскольку Windows не позволила создать\n"
-                "контейнер автоматического завершения процессов песочницы. Это необходимо,\n"
-                f"чтобы после аварии не оставались Chrome и worker-процессы.\n\n{exc}",
+                "Cloud Agent не будет запущен, поскольку Windows не позволила включить\n"
+                "контроль фоновых процессов. Это необходимо,\n"
+                "чтобы после аварии не оставались активные процессы выполнения.",
             )
             return 1
 
