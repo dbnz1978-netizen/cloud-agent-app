@@ -642,6 +642,8 @@ class CloudAgent:
             phase = "processing"
             if json_task_mode:
                 phase_text = "запуск JSON-диспетчера в локальной песочнице…"
+            elif local_agent_mode:
+                phase_text = f"запуск локального модуля агента «{agent_profile['name']}»…"
             else:
                 phase_text = "запуск Python в локальной песочнице…"
             self._status(f"Выполняется задание: {job_id} — {phase_text}")
