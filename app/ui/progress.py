@@ -1,10 +1,72 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractAnimation, QPropertyAnimation, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette
+from PySide6.QtCore import QAbstractAnimation, Property, QPropertyAnimation, Qt
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette, QRectF
+from app.ui.theme import THEMES
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect, QLabel, QProgressBar, QSizePolicy, QWidget,
 )
+
+
+
+class TopActivityLine(QWidget):
+    """Thin shared activity indicator with a looping segment moving left to right."""
+
+    def __init__(self, theme: str = "light", parent=None):
+        super().__init__(parent)
+        self.setObjectName("TopActivityLine")
+        self.setFixedHeight(3)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._position = 0.0
+        self._active = False
+        self._track_color = QColor(THEMES.get(theme, THEMES["light"])["border"])
+        self._accent_color = QColor(THEMES.get(theme, THEMES["light"])["accent"])
+        self._animation = QPropertyAnimation(self, b"position", self)
+        self._animation.setDuration(1450)
+        self._animation.setStartValue(0.0)
+        self._animation.setEndValue(1.0)
+        self._animation.setLoopCount(-1)
+        self.hide()
+
+    def _get_position(self) -> float:
+        return self._position
+
+    def _set_position(self, value: float) -> None:
+        self._position = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    position = Property(float, _get_position, _set_position)
+
+    def set_active(self, active: bool) -> None:
+        active = bool(active)
+        if active == self._active:
+            return
+        self._active = active
+        if active:
+            self._position = 0.0
+            self.show()
+            self._animation.start()
+        else:
+            self._animation.stop()
+            self._position = 0.0
+            self.hide()
+
+    def set_theme(self, theme: str) -> None:
+        palette = THEMES.get(str(theme), THEMES["light"])
+        self._track_color = QColor(palette["border"])
+        self._accent_color = QColor(palette["accent"])
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        if not self._active or self.width() <= 0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.fillRect(self.rect(), self._track_color)
+        segment_width = max(72.0, self.width() * 0.17)
+        x = (self.width() + segment_width) * self._position - segment_width
+        painter.fillRect(QRectF(x, 0.0, segment_width, float(self.height())), self._accent_color)
+        painter.end()
 
 
 class ActivityDot(QWidget):

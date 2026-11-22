@@ -40,7 +40,7 @@ from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
 from app.ui.streams import StreamsPage
 from app.ui.agents import AgentsPage
-from app.ui.progress import ActivityDot, FadingLabel, ProgressIndicator
+from app.ui.progress import FadingLabel, ProgressIndicator, TopActivityLine
 from app.updater.client import UpdateClient, UpdateError
 from app.updater.integrity import verify_installed_integrity
 from app.updater.instructions import get_instruction_cache_status, sync_instruction_cache
@@ -1120,20 +1120,6 @@ class MainWindow(QMainWindow):
         title_block.addWidget(self.page_subtitle)
         header.addLayout(title_block, 1)
 
-        # Activity status lives inside the fixed-height header. It no longer
-        # inserts a banner above the page and pushes the content down.
-        self.operation_label = QLabel("Ожидание")
-        self.operation_label.setObjectName("PageSubtitle")
-        self.operation_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.operation_label.setMinimumWidth(76)
-        self.operation_label.setMaximumWidth(150)
-        self.operation_label.setToolTip("Сейчас активных операций нет.")
-        header.addWidget(self.operation_label)
-
-        self.operation_dot = ActivityDot()
-        self.operation_dot.hide()
-        header.addWidget(self.operation_dot)
-
         self.theme_button = QPushButton()
         self.theme_button.setToolTip("Переключить светлую и тёмную тему")
         self.theme_button.setIconSize(QSize(30, 30))
@@ -1142,6 +1128,9 @@ class MainWindow(QMainWindow):
         self.theme_button.setMinimumHeight(44)
         self._update_theme_button()
         main_layout.addLayout(header)
+
+        self.activity_line = TopActivityLine(self.theme)
+        main_layout.addWidget(self.activity_line)
 
         self.pages = QStackedWidget()
         main_layout.addWidget(self.pages, 1)
@@ -1194,7 +1183,6 @@ class MainWindow(QMainWindow):
         self.instructions_auto_timer.setInterval(updater_settings.UPDATE_CHECK_INTERVAL_MS)
         self.instructions_auto_timer.timeout.connect(lambda: self.sync_instructions(silent=True))
         self.instructions_auto_timer.start()
-        QTimer.singleShot(3500, lambda: self.check_for_updates(silent=True))
         QTimer.singleShot(4300, lambda: self.sync_instructions(silent=True))
 
     @staticmethod
@@ -1938,7 +1926,7 @@ class MainWindow(QMainWindow):
             "Голосовые события, громкость и скорость произношения",
             "Журналы работы и диагностика",
             "Профили специалистов, инструкции и локальные сценарии",
-            "Проверка версии и установка обновлений по твоей команде",
+            "Проверка версии и установка обязательных обновлений при запуске",
         ]
         self.page_title.setText(title)
         self.page_subtitle.setText(subtitles[index])
@@ -1947,6 +1935,8 @@ class MainWindow(QMainWindow):
         self.theme = "dark" if self.theme == "light" else "light"
         QApplication.instance().setStyleSheet(stylesheet(self.theme))
         self.config.save({"appearance": {"theme": self.theme}})
+        if hasattr(self, "activity_line"):
+            self.activity_line.set_theme(self.theme)
         self._update_theme_button()
 
     def _update_theme_button(self) -> None:
@@ -2117,7 +2107,6 @@ class MainWindow(QMainWindow):
             self.sync_progress.setTextVisible(False)
         label = f"{phase}: {detail}" if detail else str(phase)
         self.sync_status_label.setText(label)
-        self.operation_label.setText(label)
         self._refresh_global_operation()
 
     def _finish_sync(self, message: str = "Проверка завершена.") -> None:
@@ -2254,27 +2243,12 @@ class MainWindow(QMainWindow):
     def _refresh_global_operation(self) -> None:
         busy = (
             self._sync_busy or self._github_busy or self._agent_job_busy
+            or self._agent_starting or self._update_check_busy or self._update_download_busy
             or self._instructions_sync_busy or self._instructions_publish_busy
         )
-        if not hasattr(self, "operation_label"):
-            return
-
-        if self._instructions_publish_busy or self._instructions_sync_busy:
-            message = "Проверка и публикация инструкций…"
-        elif self._sync_busy:
-            message = self.sync_status_label.text() if hasattr(self, "sync_status_label") else "Синхронизация…"
-        elif self._github_busy:
-            message = self.github_status_label.text() if hasattr(self, "github_status_label") else "Проверка подключения…"
-        elif self._agent_job_busy:
-            message = self._agent_job_message or "Локальное задание выполняется…"
-        else:
-            message = "Ожидание"
-
-        self.operation_label.setToolTip(message)
-        # Keep the compact header legible; the full status remains available
-        # through the tooltip when the available width is limited.
-        self.operation_label.setText(message if len(message) <= 20 else message[:19].rstrip() + "…")
-        self.operation_dot.setVisible(busy)
+        indicator = getattr(self, "activity_line", None)
+        if indicator is not None:
+            indicator.set_active(busy)
 
     def _save_github_connection(self) -> None:
         if self._github_busy or self._sync_busy:
@@ -2659,7 +2633,6 @@ class MainWindow(QMainWindow):
         summary = f"{phase}: {detail}" if detail else str(phase)
         if self._agent_job_busy:
             self._agent_job_message = summary
-        self.operation_label.setText(summary)
         self._refresh_global_operation()
 
     def _on_update_downloaded(self, payload: dict) -> None:

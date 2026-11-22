@@ -79,6 +79,10 @@ def stylesheet(theme: str = "light") -> str:
     QPushButton[nav="true"] {{ text-align: left; padding: 12px 14px; border: 0; border-radius: 10px; background: transparent; color: {p['muted']}; min-height: 28px; font-size: 12pt; font-weight: 600; }}
     QPushButton[nav="true"]:hover {{ background: {p['surface_alt']}; color: {p['text']}; }}
     QPushButton[nav="true"]:checked {{ background: {p['accent_soft']}; color: {p['accent']}; font-weight: 650; }}
+    QPushButton#AgentSecretRemoveButton {{ background: transparent; color: {p['danger']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 0; min-height: 28px; max-width: 30px; font-size: 16pt; font-weight: 600; }}
+    QPushButton#AgentSecretRemoveButton:hover {{ background: {p['danger']}; color: {'#171A20' if theme == 'dark' else '#FFFFFF'}; border-color: {p['danger']}; }}
+    QPushButton#AgentSecretRemoveButton:pressed {{ background: {p['danger']}; color: {'#171A20' if theme == 'dark' else '#FFFFFF'}; }}
+    QPushButton#AgentSecretAddButton {{ padding: 7px 12px; min-height: 18px; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 8px 10px; selection-background-color: {p['selection']}; min-height: 20px; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {p['accent']}; }}
     QListWidget#StreamList {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 10px; padding: 6px; outline: 0; }}
