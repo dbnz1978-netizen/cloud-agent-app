@@ -178,6 +178,7 @@ class AgentEditDialog(QDialog):
         self.secrets_table.insertRow(row)
         name_input = QLineEdit(name)
         name_input.setPlaceholderText("DEEPSEEK_API_KEY")
+        name_input.setReadOnly(bool(reference))
         placeholder_input = QLineEdit(placeholder)
         placeholder_input.setPlaceholderText("{{DEEPSEEK_API_KEY}}")
         placeholder_input.setReadOnly(bool(reference))
