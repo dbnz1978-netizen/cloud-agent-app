@@ -29,7 +29,7 @@ def _profile(**overrides):
 
 
 def test_slugify_agent_id_is_ascii_and_stable():
-    assert slugify_agent_id("Архивный помощник") == "agent"
+    assert slugify_agent_id("Архивный помощник") == "arhivnyj-pomoshchnik"
     assert slugify_agent_id("Web / Research Agent") == "web-research-agent"
 
 
@@ -70,6 +70,23 @@ def test_python_permission_and_stream_wildcard_are_explicit():
     resolved = resolve_agent_for_job({"agents": [profile]}, "file-helper", "site-blog", "python")
     assert resolved["allow_python"] is True
     assert resolved["stream_ids"] == []
+
+
+def test_json_task_runner_embeds_and_enforces_profile_task_allowlist():
+    from app.cloud_agent.agent import CloudAgent
+
+    code = CloudAgent._build_json_task_runner_code(
+        {"tasks": [{"id": "step1", "name": "filesystem.list", "parameters": {}}]},
+        allowed_tasks=["filesystem.list"],
+    )
+    assert "_cloud_agent_allowed" in code
+    assert "'filesystem.list'" in code
+    assert "Agent profile does not allow task" in code
+
+    legacy_code = CloudAgent._build_json_task_runner_code(
+        {"tasks": [{"id": "step1", "name": "filesystem.list", "parameters": {}}]}
+    )
+    assert "_cloud_agent_allowed" not in legacy_code
 
 
 def test_copyable_prompt_contains_id_allowed_tasks_streams_and_python_rule():
