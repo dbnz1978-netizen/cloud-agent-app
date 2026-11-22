@@ -326,6 +326,11 @@ _default_vault: PortableVault | None = None
 
 def configure_default_vault(path: Path | None = None) -> PortableVault:
     global _default_vault
+    # An omitted path means "use the already configured vault"; it must not
+    # silently switch a caller from a selected portable folder to APP_ROOT.
+    # Pass an explicit Path to switch stores.
+    if path is None and _default_vault is not None:
+        return _default_vault
     target = Path(path) if path is not None else Path(_default_vault_path())
     if _default_vault is None or _default_vault.path.resolve() != target.resolve():
         if _default_vault is not None:
