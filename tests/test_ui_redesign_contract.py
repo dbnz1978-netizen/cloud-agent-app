@@ -531,7 +531,7 @@ def test_scrollbars_share_a_thin_theme_aware_style_in_both_directions():
         assert "QScrollBar::handle:vertical:pressed" in qss
         assert "QScrollBar::handle:horizontal:pressed" in qss
     assert "class SmoothScrollController(QObject)" in progress_source
-    assert "QPropertyAnimation(bar, b\\"value\\", bar)" in progress_source
+    assert 'QPropertyAnimation(bar, b"value", bar)' in progress_source
     assert "QEasingCurve.Type.OutCubic" in progress_source
     assert "app.installEventFilter(smooth_scroll_controller)" in main_source
 
