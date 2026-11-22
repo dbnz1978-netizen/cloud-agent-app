@@ -72,6 +72,34 @@ def test_active_or_queued_job_is_never_selected_even_if_it_has_a_completed_marke
     assert plan["jobs_count"] == 0
 
 
+def test_cleanup_plan_only_selects_the_requested_stream_when_a_branch_is_shared():
+    entries = {
+        "completed/main-job.json": {"type": "blob", "size": 10},
+        "results/main-job.json": {"type": "blob", "size": 100},
+        "artifacts/main-job/out.bin": {"type": "blob", "size": 200},
+        "completed/site-job.json": {"type": "blob", "size": 10},
+        "results/site-job.json": {"type": "blob", "size": 100},
+        "artifacts/site-job/out.bin": {"type": "blob", "size": 300},
+        "completed/legacy-job.json": {"type": "blob", "size": 10},
+        "results/legacy-job.json": {"type": "blob", "size": 100},
+    }
+    ownership = {
+        "main-job": "main",
+        "site-job": "site_shop",
+        "legacy-job": "main",
+    }
+
+    plan = build_completed_cleanup_plan(
+        entries, stream_id="site_shop", job_stream_ids=ownership,
+    )
+
+    assert plan["job_ids"] == ["site-job"]
+    assert set(plan["paths"]) == {
+        "results/site-job.json",
+        "artifacts/site-job/out.bin",
+    }
+
+
 def test_repository_write_lock_is_shared_by_repository_and_branch():
     first = repository_write_lock("Owner/Queue", "main")
     second = repository_write_lock("owner/queue", "main")
