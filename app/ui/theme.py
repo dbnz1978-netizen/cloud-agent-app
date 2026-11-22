@@ -92,6 +92,10 @@ def stylesheet(theme: str = "light") -> str:
     QCheckBox::indicator:checked {{ background: {p['accent']}; border-color: {p['accent']}; }}
     QGroupBox {{ border: 1px solid {p['border']}; border-radius: 12px; margin-top: 12px; padding: 14px; font-weight: 650; background: {p['surface']}; }}
     QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 5px; color: {p['muted']}; }}
+    QGroupBox#AgentSecretsGroup {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 12px; }}
+    QTableWidget#AgentSecretsTable {{ background: {p['input']}; alternate-background-color: {p['surface_alt']}; color: {p['text']}; gridline-color: {p['border']}; border: 1px solid {p['border']}; border-radius: 8px; selection-background-color: {p['selection']}; selection-color: {p['text']}; }}
+    QTableWidget#AgentSecretsTable::item {{ padding: 6px; }}
+    QHeaderView::section {{ background: {p['surface_alt']}; color: {p['muted']}; border: 0; border-bottom: 1px solid {p['border']}; padding: 8px; font-weight: 600; }}
     QTabWidget::pane {{ border: 1px solid {p['border']}; border-radius: 12px; background: {p['surface']}; top: -1px; }}
     QTabBar::tab {{ background: {p['surface_alt']}; color: {p['muted']}; padding: 10px 18px; margin-right: 4px; border-top-left-radius: 8px; border-top-right-radius: 8px; }}
     QTabBar::tab:selected {{ background: {p['surface']}; color: {p['accent']}; font-weight: 650; }}
