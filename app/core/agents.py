@@ -58,6 +58,22 @@ def normalize_agent_secrets(value: object) -> list[dict]:
     return result
 
 
+
+def validate_agent_public_text(profile: dict, secret_values: list[str] | tuple[str, ...]) -> None:
+    """Prevent local secret values from being copied into metadata sent to GitHub."""
+    public_fields = (
+        "name", "role", "description", "instructions",
+    )
+    public_text = "\n".join(str(profile.get(field) or "") for field in public_fields)
+    for secret in secret_values:
+        value = str(secret or "")
+        if value and value in public_text:
+            raise ValueError(
+                "Описание или инструкция агента содержит настоящее значение секрета. "
+                "Замени его кодовым словом вида {{SECRET_NAME}}."
+            )
+
+
 def normalize_agent_record(value: object) -> dict:
     """Normalize the agent's identity and instructions, not its execution rights."""
     if not isinstance(value, dict):
