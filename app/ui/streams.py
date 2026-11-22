@@ -12,37 +12,50 @@ from PySide6.QtWidgets import (
 
 from app.cloud_agent.streams import build_stream_chat_context, site_hostname, validate_branch, validate_repository, validate_stream_id
 from app.cloud_agent.github_client import GitHubClient
+from app.cloud_agent.repository_sync import RepositorySynchronizer
+from app.core.paths import APP_ROOT
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
 from app.core.secret_store import protect_secret, unprotect_secret
 
 
-class TokenHelpDialog(QDialog):
-    def __init__(self, parent=None):
+class StreamRepositoryCreateThread(QThread):
+    completed = Signal(object)
+    def __init__(self, token: str, repository_name: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle('Инструкция получения GitHub-токена')
-        self.setMinimumWidth(600)
-        layout = QVBoxLayout(self)
-        label = QLabel(
-            "<h3>Как создать Fine-grained personal access token</h3>"
-            "<ol>"
-            "<li>Откройте <a href='https://github.com/settings/personal-access-tokens/new'>страницу создания токена</a>.</li>"
-            "<li>Укажите имя, например <b>Cloud Agent</b>, и срок действия.</li>"
-            "<li>Для существующих репозиториев выберите владельца и Only select repositories, затем отметьте нужные приватные репозитории.</li>"
-            "<li>Repository permissions: <b>Metadata — Read-only</b> и <b>Contents — Read and write</b>.</li>"
-            "<li>Для автоматического создания и удаления репозиториев дополнительно нужны <b>Repository creation — Read and write</b> и <b>Administration — Read and write</b>.</li>"
-            "<li>Нажмите Generate token и скопируйте его сразу: GitHub показывает значение только один раз.</li>"
-            "<li>Вставьте токен в поле индивидуального доступа или сохраните как основной во вкладке Подключение. Не отправляйте токен в чат.</li>"
-            "</ol><p><b>Важно:</b> Administration: write позволяет управлять и удалять репозитории в пределах области токена. Для автоматического создания новых репозиториев может потребоваться доступ ко всем репозиториям владельца. Используйте отдельный токен только для Cloud Agent.</p>"
-            "<p><a href='https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens'>Подробная официальная документация GitHub</a></p>"
-        )
-        label.setWordWrap(True)
-        label.setTextFormat(Qt.TextFormat.RichText)
-        label.setOpenExternalLinks(True)
-        layout.addWidget(label)
-        close_button = QPushButton('Понятно')
-        close_button.clicked.connect(self.accept)
-        layout.addWidget(close_button, 0, Qt.AlignmentFlag.AlignRight)
+        self.token = str(token)
+        self.repository_name = str(repository_name)
+    def run(self) -> None:
+        info = None
+        try:
+            info = GitHubClient.create_private_repository(self.token, self.repository_name, 'Cloud Agent workspace')
+            client = GitHubClient(self.token, info['repository'], info.get('default_branch') or 'main')
+            try:
+                identity = client.verify()
+                if identity.get('private') is not True or not identity.get('can_write'): raise RuntimeError('Репозиторий создан, но токен не подтвердил доступ на запись.')
+                sync = RepositorySynchronizer(client, APP_ROOT / 'bootstrap' / 'package', APP_ROOT / 'bootstrap' / 'sync_backups')
+                with repository_write_lock(info['repository'], client.branch):
+                    plan = sync.preview()
+                    info['workspace_sync'] = sync.apply(plan, allow_deletes=False)
+            finally:
+                client.close()
+            self.completed.emit({'ok': True, 'repository_info': info})
+        except Exception as exc:
+            self.completed.emit({'ok': False, 'repository_info': info, 'error': f'{type(exc).__name__}: {exc}'})
+
+
+class StreamRepositoryDeleteThread(QThread):
+    completed = Signal(object)
+    def __init__(self, token: str, record: dict, parent=None):
+        super().__init__(parent)
+        self.token = str(token)
+        self.record = dict(record)
+    def run(self) -> None:
+        try:
+            GitHubClient.delete_app_created_repository(self.token, str(self.record.get('repository') or ''), int(self.record.get('repository_id') or 0), str(self.record.get('repository_owner') or ''))
+            self.completed.emit({'ok': True, 'stream_id': self.record.get('id')})
+        except Exception as exc:
+            self.completed.emit({'ok': False, 'error': f'{type(exc).__name__}: {exc}'})
 
 
 class StreamStorageCheckThread(QThread):
@@ -208,6 +221,10 @@ class StreamEditDialog(QDialog):
         self.repository_input = QLineEdit(str(self.stream.get("repository") or ""))
         self.repository_input.setPlaceholderText(f"Пусто — {primary_repository}")
         form.addRow("Рабочее хранилище", self.repository_input)
+        self.create_repository_input = QCheckBox("Создать новый приватный репозиторий GitHub автоматически")
+        self.create_repository_input.setVisible(stream is None)
+        self.create_repository_input.toggled.connect(self._toggle_repository_creation)
+        form.addRow("", self.create_repository_input)
         self.branch_input = QLineEdit(str(self.stream.get("branch") or ""))
         self.branch_input.setPlaceholderText(f"Пусто — основная ветка ({primary_branch})")
         form.addRow("Ветка", self.branch_input)
@@ -263,15 +280,23 @@ class StreamEditDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
-    def _validate_and_accept(self) -> None:
-        name = self.name_input.text().strip()
+    def _toggle_repository_creation(self, enabled: bool) -> None:
+        self.repository_input.setPlaceholderText('Например: my-site-workspace' if enabled else 'Пусто — основной репозиторий')
+        self.branch_input.setEnabled(not enabled)
+        if enabled: self.branch_input.clear()
+
+    def _validate_and_accept(self) -> None:        name = self.name_input.text().strip()
         if not name or len(name) > 100:
             QMessageBox.warning(self, "Название потока", "Укажи название длиной до 100 символов.")
             return
         try:
             site_hostname(self.site_input.text())
-            repository = validate_repository(self.repository_input.text(), allow_empty=True)
-            branch = validate_branch(self.branch_input.text(), allow_empty=True)
+            create_repository = bool(self.create_repository_input.isChecked())
+            repository_name = self.repository_input.text().strip() if create_repository else ''
+            if create_repository and not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', repository_name):
+                raise ValueError('Укажи имя нового репозитория: латинские буквы, цифры, точка, дефис или подчёркивание.')
+            repository = '' if create_repository else validate_repository(self.repository_input.text(), allow_empty=True)
+            branch = '' if create_repository else validate_branch(self.branch_input.text(), allow_empty=True)
             stream_id = validate_stream_id(self.stream.get("id") or self.id_label.text().split(": ", 1)[-1])
         except ValueError as exc:
             QMessageBox.warning(self, "Проверь параметры потока", str(exc))
@@ -287,13 +312,14 @@ class StreamEditDialog(QDialog):
             "token_enc": protect_secret(token) if token else "",
             "handler_key_enc": protect_secret(handler_key) if handler_key else "",
             "enabled": self.enabled_input.isChecked(),
+            "create_repository": create_repository,
+            "repository_name": repository_name,
         }
         self.accept()
 
 
 class StreamsPage(QWidget):
     streamsChanged = Signal()
-    syncRequested = Signal()
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -331,22 +357,18 @@ class StreamsPage(QWidget):
         pool_layout.addWidget(self.worker_save_button, 0, Qt.AlignmentFlag.AlignLeft)
         root.addWidget(pool_group)
 
-        intro_row = QHBoxLayout()
-        intro_title = QLabel('Рабочие потоки')
-        intro_title.setObjectName('CardTitle')
-        intro_row.addWidget(intro_title)
-        intro_row.addStretch(1)
-        help_button = QPushButton('?')
-        help_button.setObjectName('HelpIcon')
-        help_button.setFixedSize(28, 28)
-        help_button.setToolTip('У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: если он не задан, используется основной токен подключения. Токен обновления Cloud Agent отделён.')
-        intro_row.addWidget(help_button)
-        root.addLayout(intro_row)
-        self.token_help_button = QPushButton('ⓘ Инструкция получения GitHub-токена')
-        self.token_help_button.setObjectName('LinkButton')
-        self.token_help_button.setToolTip('Пошаговая инструкция и официальные ссылки GitHub.')
-        self.token_help_button.clicked.connect(lambda: TokenHelpDialog(self).exec())
-        root.addWidget(self.token_help_button, 0, Qt.AlignmentFlag.AlignLeft)
+        info = QGroupBox("Рабочие потоки и репозитории")
+        info_layout = QVBoxLayout(info)
+        info_layout.setContentsMargins(16, 14, 16, 14)
+        info_layout.setSpacing(8)
+        label = QLabel(
+            "У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: "
+            "при пустом поле используется основной токен подключения к облаку. "
+            "Токен обновления Cloud Agent полностью отделён."
+        )
+        label.setWordWrap(True)
+        info_layout.addWidget(label)
+        root.addWidget(info)
 
         self.list_widget = QListWidget()
         self.list_widget.setObjectName("StreamList")
@@ -393,16 +415,11 @@ class StreamsPage(QWidget):
         self.storage_button.clicked.connect(self._check_storage_sizes)
         self.cleanup_button = QPushButton("Очистить завершённые данные")
         self.cleanup_button.clicked.connect(self._preview_cleanup)
-        self.sync_button = QPushButton("Синхронизировать все рабочие репозитории")
-        self.sync_button.setToolTip("Обновить управляемые файлы и папки комплекта Cloud Agent во всех дополнительных потоках.")
-        self.sync_button.clicked.connect(self.syncRequested.emit)
         maintenance_actions.addWidget(self.storage_button)
         maintenance_actions.addWidget(self.cleanup_button)
-        maintenance_actions.addWidget(self.sync_button)
         maintenance_actions.addStretch(1)
         self.storage_button.setMinimumHeight(36)
         self.cleanup_button.setMinimumHeight(36)
-        self.sync_button.setMinimumHeight(36)
         root.addWidget(self.maintenance_panel)
 
         self.status = QLabel()
@@ -524,7 +541,6 @@ class StreamsPage(QWidget):
         self._maintenance_busy = bool(busy)
         self.storage_button.setEnabled(not busy)
         self.cleanup_button.setEnabled(not busy and self.list_widget.currentRow() >= 0)
-        self.sync_button.setEnabled(not busy)
         self.add_button.setEnabled(not busy)
         self.edit_button.setEnabled(not busy and self.list_widget.currentRow() > 0)
         self.remove_button.setEnabled(not busy and self.list_widget.currentRow() > 0)
