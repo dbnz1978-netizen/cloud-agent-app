@@ -65,6 +65,13 @@ class AgentStatistics:
             self._write(data)
             return dict(data)
 
+    def reset(self) -> dict:
+        """Reset counters atomically without touching logs, jobs or settings."""
+        with self._lock:
+            data = {name: 0 for name in _COUNTERS} | {"updated_at": _now()}
+            self._write(data)
+            return dict(data)
+
     def snapshot(self) -> dict:
         with self._lock:
             return self._read()
