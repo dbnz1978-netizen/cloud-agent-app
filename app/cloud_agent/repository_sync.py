@@ -118,6 +118,77 @@ class SyncPlan:
         }
 
 
+
+def sync_workspace_to_streams(
+    cloud_config: dict, primary_token: str, package_root: Path, backup_root: Path,
+) -> dict[str, Any]:
+    """Synchronize the managed bootstrap workspace to every non-runtime stream.
+
+    Existing queue files are protected by RepositorySynchronizer's three-way
+    manifest; user edits become conflicts, obsolete files are retained, and
+    the runtime queue repository is deliberately excluded.
+    """
+    from app.cloud_agent.repository_locks import repository_write_lock
+    from app.cloud_agent.streams import resolve_runtime_streams
+
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    streams = resolve_runtime_streams(cloud_config, primary_token)
+    for stream in streams:
+        repository = str(stream.get("repository") or "").strip()
+        branch = str(stream.get("branch") or "").strip()
+        if not repository or is_protected_runtime_repository(repository):
+            continue
+        key = f"{repository.casefold()}@{branch.casefold()}"
+        if key in seen:
+            continue
+        seen.add(key)
+        client = None
+        try:
+            if stream.get("credential_error"):
+                raise GitHubError(str(stream["credential_error"]))
+            token = str(stream.get("token") or "").strip()
+            if not token:
+                raise GitHubError("No GitHub token is configured for this stream")
+            client = GitHubClient(token, repository, branch or "main")
+            identity = client.verify()
+            if identity.get("private") is not True:
+                raise GitHubError("Workspace repositories must be private")
+            if not identity.get("can_write"):
+                raise GitHubError("The stream token needs Contents: Read and write")
+            if not branch:
+                client.branch = str(identity.get("default_branch") or "main")
+            synchronizer = RepositorySynchronizer(client, package_root, backup_root)
+            with repository_write_lock(repository, client.branch):
+                plan = synchronizer.preview()
+                applied = synchronizer.apply(plan, allow_deletes=False)
+            conflicts = list(applied.get("unresolved_conflicts") or [])
+            results.append({
+                "repository": repository, "branch": client.branch,
+                "status": "conflicts" if conflicts else ("published" if applied.get("commit") else "current"),
+                "written": list(applied.get("written") or []),
+                "backed_up": list(applied.get("backed_up_remote") or []),
+                "conflicts": conflicts,
+                "pending_deletions": list(applied.get("pending_deletions") or []),
+                "commit": applied.get("commit"),
+            })
+        except Exception as exc:
+            results.append({
+                "repository": repository, "branch": branch,
+                "status": "error", "error": f"{type(exc).__name__}: {exc}",
+            })
+        finally:
+            if client is not None:
+                client.close()
+    return {
+        "total": len(results),
+        "published": sum(1 for item in results if item["status"] in {"published", "current"}),
+        "failed": sum(1 for item in results if item["status"] == "error"),
+        "conflicts": sum(1 for item in results if item["status"] == "conflicts"),
+        "results": results,
+    }
+
+
 class RepositorySynchronizer:
     """Three-way synchronizer for the local bootstrap package and one GitHub repo.
 
