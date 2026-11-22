@@ -77,7 +77,7 @@ def resolve_repository_sync_plan(plan, parent=None, *, allow_delete_prompt: bool
         local_update_note = (
             f"Автоматически подготовлено к публикации: новых файлов — {overview['additions']}, "
             f"локальных обновлений — {overview['updates']}. "
-            f"Версии GitHub, которые будут заменены, предварительно сохраняются в bootstrap/sync_backups."
+            f"Старые версии файлов, которые будут заменены, предварительно сохраняются локально в bootstrap/sync_backups."
         )
         logging.info("Repository sync plan: %s", local_update_note)
 
@@ -92,7 +92,7 @@ def resolve_repository_sync_plan(plan, parent=None, *, allow_delete_prompt: bool
             QMessageBox.warning(
                 parent, "Нужна ручная проверка путей",
                 "Эти конфликты связаны с файлом/папкой или ссылкой и не могут быть разрешены автоматической заменой. "
-                "Переименуй один из путей в локальном комплекте или GitHub, затем проверь синхронизацию снова.\n\n"
+                "Переименуй один из конфликтующих путей в локальном комплекте или рабочем хранилище, затем проверь синхронизацию снова.\n\n"
                 + manual_paths,
             )
         for index, item in enumerate(resolvable, start=1):
@@ -105,8 +105,8 @@ def resolve_repository_sync_plan(plan, parent=None, *, allow_delete_prompt: bool
                 "Выбери решение только для этого файла. Остальные конфликты будут рассмотрены отдельно."
             )
             local_button = box.addButton("Использовать локальную версию", QMessageBox.ButtonRole.DestructiveRole)
-            remote_button = box.addButton("Принять версию GitHub", QMessageBox.ButtonRole.AcceptRole)
-            keep_button = box.addButton("Оставить GitHub без изменений", QMessageBox.ButtonRole.RejectRole)
+            remote_button = box.addButton("Принять версию хранилища", QMessageBox.ButtonRole.AcceptRole)
+            keep_button = box.addButton("Оставить хранилище без изменений", QMessageBox.ButtonRole.RejectRole)
             cancel_button = box.addButton("Отменить синхронизацию", QMessageBox.ButtonRole.NoRole)
             box.setDefaultButton(keep_button)
             box.exec()
@@ -153,7 +153,7 @@ def resolve_repository_sync_plan(plan, parent=None, *, allow_delete_prompt: bool
         answer = QMessageBox.question(
             parent, "Подтверждение удаления",
             f"Локально удалены {len(plan.pending_deletes)} ранее управляемых файлов. "
-            "Удалить эти же файлы из GitHub?\n\n" + paths,
+            "Удалить эти же файлы из рабочего хранилища?\n\n" + paths,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -633,7 +633,7 @@ class SettingsDialog(QDialog):
         if sync_result.get("unresolved_conflicts"):
             note += "\nНе разрешены конфликты: " + ", ".join(sync_result["unresolved_conflicts"][:8])
         if sync_result.get("backed_up_remote"):
-            note += "\nСтарые версии GitHub сохранены локально: " + str(len(sync_result["backed_up_remote"]))
+            note += "\nСтарые версии файлов сохранены локально: " + str(len(sync_result["backed_up_remote"]))
         if sync_result.get("pending_deletions"):
             note += "\nОжидают отдельного подтверждения удаления: " + str(len(sync_result["pending_deletions"]))
         identity = pending.get("identity") or {}
@@ -2139,7 +2139,7 @@ class MainWindow(QMainWindow):
         message = (
             f"Репозиторий: {self.config.snapshot().get('cloud_agent', {}).get('repository')}\n"
             f"Записано файлов: {len(result.get('written') or [])}\n"
-            f"Резервных копий старых версий GitHub: {len(result.get('backed_up_remote') or [])}\n"
+            f"Локальных резервных копий: {len(result.get('backed_up_remote') or [])}\n"
             f"Удалено файлов: {len(result.get('deleted') or [])}\n"
             f"Принято одинаковых файлов: {len(result.get('adopted') or [])}\n"
             f"Неразрешённые конфликты: {len(result.get('unresolved_conflicts') or [])}\n"
