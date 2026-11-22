@@ -173,7 +173,7 @@ class AgentEditDialog(QDialog):
     def _lock_id(self, _text: str) -> None:
         self._auto_id = False
 
-    def _add_secret_row(self, *, name: str = "", placeholder: str = "", reference: str = "") -> None:
+    def _add_secret_row(self, _checked: bool = False, *, name: str = "", placeholder: str = "", reference: str = "") -> None:
         row = self.secrets_table.rowCount()
         self.secrets_table.insertRow(row)
         name_input = QLineEdit(name)
