@@ -577,11 +577,19 @@ class CloudAgent:
                     raise RuntimeError(f"Не удалось получить локальный секрет {secret_name}.") from exc
                 agent_secrets[secret_name] = secret_value
             secret_values = list(agent_secrets.values())
+            stream_id_for_paths = str(active_stream.get("id") or "main")
+            local_workspace = JOBS_ROOT / "streams" / stream_id_for_paths / job_id
+            safe_agent_stream = {
+                key: active_stream.get(key)
+                for key in ("id", "name", "repository", "branch", "site_url", "project_domain")
+            }
+            safe_agent_stream.update(agent_metadata)
             code = build_agent_runner_code(
                 agent_profile["id"], parameters, agent_secrets,
-                job_id=job_id, input_dir=str(input_dir if "input_dir" in locals() else ""),
-                output_dir=str(output_dir if "output_dir" in locals() else ""),
-                stream={**active_stream, **agent_metadata},
+                job_id=job_id,
+                input_dir=str(local_workspace / "input"),
+                output_dir=str(local_workspace / "output"),
+                stream=safe_agent_stream,
             )
             task_filename = f"{job_id}_agent.py"
         else:
@@ -653,8 +661,11 @@ class CloudAgent:
             stage_warnings = self._stage_sandbox_artifacts(self.sandbox.result_dir(local_job_id), output_dir)
             phase = "send"
             self._status(f"Выполняется задание: {job_id} — сбор и отправка результатов в GitHub…")
-            output_files, output_warnings = self._collect_and_upload_outputs(job_id, output_dir, github=client)
+            output_files, output_warnings = self._collect_and_upload_outputs(
+                job_id, output_dir, github=client, secret_values=secret_values
+            )
             output_warnings = stage_warnings + output_warnings
+            report = _redact_secret_values(report, secret_values)
             if isinstance(report, dict) and output_warnings:
                 report_skipped = report.get("files_skipped")
                 if not isinstance(report_skipped, list):
@@ -687,7 +698,9 @@ class CloudAgent:
             output_files: list[dict] = []
             output_warnings: list[str] = []
             try:
-                output_files, output_warnings = self._collect_and_upload_outputs(job_id, output_dir, github=client)
+                output_files, output_warnings = self._collect_and_upload_outputs(
+                    job_id, output_dir, github=client, secret_values=secret_values
+                )
             except Exception:
                 LOG.exception("Could not upload partial output files for %s", job_id)
             result = {
@@ -696,7 +709,7 @@ class CloudAgent:
                 **agent_metadata,
                 "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
                 "status": "failed",
-                "error": f"{type(exc).__name__}: {exc}",
+                "error": _redact_secret_values(f"{type(exc).__name__}: {exc}", secret_values),
                 "duration_seconds": round(time.monotonic() - started, 3),
                 "finished_at": _utc_now(), "output_files": output_files,
                 "output_warnings": output_warnings,
