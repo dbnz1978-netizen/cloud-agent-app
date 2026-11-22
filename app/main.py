@@ -2575,7 +2575,7 @@ class MainWindow(QMainWindow):
         if not token:
             QMessageBox.information(self, "Токен не настроен", "Сначала добавь токен доступа к обновлениям.")
             return
-        if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy or self._instructions_publish_busy:
+        if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy or self._instructions_publish_busy or self._workspace_sync_busy:
             QMessageBox.information(
                 self, "Cloud Agent занят",
                 "Дождись завершения текущего задания, проверки подключения или синхронизации. Затем повтори установку.",
@@ -2825,7 +2825,7 @@ class MainWindow(QMainWindow):
         if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy:
             QMessageBox.information(
                 self, "Операция ещё выполняется",
-                "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки подключения, обновления или инструкций.",
+                "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки подключения, обновления, инструкций или синхронизации рабочих репозиториев.",
             )
             return
         self._allow_real_close = True
