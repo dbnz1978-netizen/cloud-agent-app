@@ -124,10 +124,14 @@ def sync_workspace_to_streams(cloud_config: dict, primary_token: str, package_ro
     from app.cloud_agent.streams import resolve_runtime_streams
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for stream in resolve_runtime_streams(cloud_config, primary_token):
+    streams = resolve_runtime_streams(cloud_config, primary_token)
+    # The primary stream is a live task queue, even when its repository name
+    # differs from the built-in default. Never treat it as a template target.
+    runtime_repositories = {str(item.get('repository') or '').casefold() for item in streams if str(item.get('id') or '') == 'main'}
+    for stream in streams:
         repository = str(stream.get('repository') or '').strip()
         branch = str(stream.get('branch') or '').strip()
-        if not repository or is_protected_runtime_repository(repository): continue
+        if not repository or str(stream.get('id') or '') == 'main' or repository.casefold() in runtime_repositories or is_protected_runtime_repository(repository): continue
         key = f'{repository.casefold()}@{branch.casefold()}'
         if key in seen: continue
         seen.add(key)
