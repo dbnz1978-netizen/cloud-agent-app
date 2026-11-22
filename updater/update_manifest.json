@@ -1,30 +1,30 @@
 {
   "channel": "stable",
-  "latest_version": "1.9.0",
+  "latest_version": "1.9.1",
   "minimum_updater_version": "1.0.0",
   "packages": {
     "python": {
-      "asset_id": 778813057,
-      "filename": "CloudAgent_Python_Source_v1.9.0.zip",
-      "sha256": "f196fae8add92b81d4ceebef924b8a36f8c38b5d8f260e33219b5003f85360f9",
-      "size_bytes": 453090
+      "asset_id": 778848014,
+      "filename": "CloudAgent_Python_Source_v1.9.1.zip",
+      "sha256": "e1af2f621ff0ca107c48a38fc4b35c06bd51f04a19eb3d29dc064c3eec6c682a",
+      "size_bytes": 454470
     },
     "updater": {
-      "asset_id": 778813055,
+      "asset_id": 778848019,
       "filename": "CloudAgentUpdater.exe",
-      "sha256": "fdd72720a060fb69b83a0b57280f4183c567cede33cd4e2372c38694e77b99b5",
-      "size_bytes": 12207421
+      "sha256": "89b56a4652876e15cf2aaf257f1cec1c267891f914c44ac6c5eed2e0aeb4ae50",
+      "size_bytes": 12207535
     },
     "windows-x64": {
-      "asset_id": 778813053,
-      "filename": "CloudAgent_Windows_x64_v1.9.0.zip",
-      "sha256": "5730ae4db467f55160d3b88a74771d045d18ad52d40d4a37acdd0f43b6d46206",
-      "size_bytes": 71095469
+      "asset_id": 778848015,
+      "filename": "CloudAgent_Windows_x64_v1.9.1.zip",
+      "sha256": "7cb711a5b14ebc2ddf2aaf1ce5fe681bc539151e2fed58b9e3b50fc676317889",
+      "size_bytes": 71095576
     }
   },
   "product": "CloudAgent",
-  "published_at": "2026-11-22T11:18:44Z",
-  "release_notes": "## What's Changed\n* Remove vault password prompts and simplify agent profiles by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/10\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.8.0...v1.9.0",
-  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.9.0",
+  "published_at": "2026-11-22T11:32:53Z",
+  "release_notes": "## What's Changed\n* Fix startup when hosting vault reference is stale by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/11\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.9.0...v1.9.1",
+  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.9.1",
   "schema": "cloud-agent-update-manifest/v2"
 }
