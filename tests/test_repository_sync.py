@@ -291,7 +291,7 @@ def test_github_client_can_initialize_a_truly_empty_repository():
     def fake_request(method, path="", **kwargs):
         calls.append((method, path, kwargs))
         if method == "GET" and path == "git/ref/heads/main":
-            raise GitHubError("GitHub resource not found: git/ref/heads/main")
+            raise GitHubError("GitHub HTTP 409: Git Repository is empty.")
         if method == "GET" and not path:
             # GitHub may expose a configured default_branch even before the first commit.
             return {"size": 0, "default_branch": "main"}
@@ -316,6 +316,26 @@ def test_github_client_can_initialize_a_truly_empty_repository():
             {"README.md": b"ready"}, [], "Initialize Cloud Agent", expected_head_sha="",
         )
         assert result["commit"] == "commit-sha"
+    finally:
+        client.close()
+
+
+def test_github_client_does_not_treat_empty_repo_409_as_empty_when_repository_has_content():
+    from app.cloud_agent.github_client import GitHubClient
+
+    client = GitHubClient("x" * 24, "owner/not-empty-repo", "main")
+
+    def fake_request(method, path="", **kwargs):
+        if method == "GET" and path == "git/ref/heads/main":
+            raise GitHubError("GitHub HTTP 409: Git Repository is empty.")
+        if method == "GET" and not path:
+            return {"size": 12, "default_branch": "main"}
+        raise AssertionError((method, path, kwargs))
+
+    client._request = fake_request
+    try:
+        with pytest.raises(GitHubError, match="GitHub HTTP 409: Git Repository is empty"):
+            client.get_branch_head()
     finally:
         client.close()
 
