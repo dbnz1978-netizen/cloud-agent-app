@@ -243,10 +243,13 @@ class GitHubClient:
         try:
             ref = self._request("GET", f"git/ref/heads/{self.branch}")
         except GitHubError as exc:
-            # GitHub repositories created without a README have no branch ref yet.
-            # Treat only a genuinely unborn/empty repository as an empty tree; a typo
-            # in a branch name on a populated repository must remain an error.
-            if "not found" not in str(exc).lower():
+            # GitHub may report an unborn repository as either 404 (missing ref)
+            # or HTTP 409 ("Git Repository is empty"). Both mean that no first
+            # commit exists yet. Do not suppress other errors or bad branch names.
+            message = str(exc).casefold()
+            if "git repository is empty" in message:
+                return ""
+            if "not found" not in message:
                 raise
             repo = self._request("GET")
             if int(repo.get("size") or 0) == 0:

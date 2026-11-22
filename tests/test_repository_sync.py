@@ -282,7 +282,11 @@ def test_take_remote_delete_conflict_requires_explicit_confirmation(tmp_path):
     assert (package / "prompts/main.md").read_bytes() == b"local edit"
 
 
-def test_github_client_can_initialize_a_truly_empty_repository():
+@pytest.mark.parametrize("empty_repo_error", [
+    "GitHub resource not found: git/ref/heads/main",
+    "GitHub HTTP 409: Git Repository is empty.",
+])
+def test_github_client_can_initialize_a_truly_empty_repository(empty_repo_error):
     from app.cloud_agent.github_client import GitHubClient
 
     client = GitHubClient("x" * 24, "owner/empty-repo", "main")
@@ -291,7 +295,7 @@ def test_github_client_can_initialize_a_truly_empty_repository():
     def fake_request(method, path="", **kwargs):
         calls.append((method, path, kwargs))
         if method == "GET" and path == "git/ref/heads/main":
-            raise GitHubError("GitHub resource not found: git/ref/heads/main")
+            raise GitHubError(empty_repo_error)
         if method == "GET" and not path:
             # GitHub may expose a configured default_branch even before the first commit.
             return {"size": 0, "default_branch": "main"}
