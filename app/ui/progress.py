@@ -50,9 +50,9 @@ class SmoothScrollController(QObject):
 
         if use_horizontal:
             bar = area.horizontalScrollBar()
-            delta = pixel_delta.x() if pixel_delta.x() else (
-                angle_delta.y() if shift else angle_delta.x()
-            )
+            delta = pixel_delta.x() or (
+                pixel_delta.y() if shift else 0
+            ) or (angle_delta.y() if shift else angle_delta.x())
         else:
             bar = area.verticalScrollBar()
             delta = pixel_delta.y() if pixel_delta.y() else angle_delta.y()
