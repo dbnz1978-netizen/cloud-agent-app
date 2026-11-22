@@ -101,7 +101,7 @@ def test_generated_prompt_gives_full_profile_capabilities_and_all_streams():
     assert "https://shop.example" in prompt
     assert "нет собственного списка разрешённых операций" in prompt
     assert "нет персональных ограничений на рабочие потоки" in prompt
-    assert "Python" in prompt
+    assert "operation='python'" in prompt
 
 
 def test_agent_secret_placeholders_are_validated_and_preserved_without_values():
