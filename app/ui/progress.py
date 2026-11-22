@@ -1,12 +1,90 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractAnimation, Property, QPropertyAnimation, Qt, QRectF
+from PySide6.QtCore import (
+    QAbstractAnimation, QEvent, QEasingCurve, QObject, Property,
+    QPropertyAnimation, Qt, QRectF,
+)
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette
 from app.ui.theme import THEMES
 from PySide6.QtWidgets import (
-    QGraphicsOpacityEffect, QLabel, QProgressBar, QSizePolicy, QWidget,
+    QAbstractScrollArea, QGraphicsOpacityEffect, QLabel, QProgressBar,
+    QSizePolicy, QWidget,
 )
 
+
+
+
+class SmoothScrollController(QObject):
+    """Animate wheel scrolling in every Qt scroll area without changing drag behavior."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+    @staticmethod
+    def _scroll_area_for(watched):
+        widget = watched if isinstance(watched, QWidget) else None
+        while widget is not None:
+            if isinstance(widget, QAbstractScrollArea):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def eventFilter(self, watched, event):
+        if event.type() != QEvent.Type.Wheel:
+            return False
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            return False
+
+        area = self._scroll_area_for(watched)
+        if area is None:
+            return False
+
+        pixel_delta = event.pixelDelta()
+        angle_delta = event.angleDelta()
+        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        use_horizontal = shift or (
+            bool(pixel_delta.x()) and not bool(pixel_delta.y())
+        ) or (
+            bool(angle_delta.x()) and not bool(angle_delta.y())
+        )
+
+        if use_horizontal:
+            bar = area.horizontalScrollBar()
+            delta = pixel_delta.x() if pixel_delta.x() else (
+                angle_delta.y() if shift else angle_delta.x()
+            )
+        else:
+            bar = area.verticalScrollBar()
+            delta = pixel_delta.y() if pixel_delta.y() else angle_delta.y()
+
+        if not delta or bar.maximum() <= bar.minimum():
+            return False
+
+        current = bar.value()
+        if pixel_delta.x() or pixel_delta.y():
+            distance = float(delta)
+        else:
+            steps = float(delta) / 120.0
+            distance = steps * max(24, int(bar.singleStep()) * 3)
+
+        target = int(round(current - distance))
+        target = max(bar.minimum(), min(bar.maximum(), target))
+        if target == current:
+            return False
+
+        animation = getattr(bar, "_cloud_agent_wheel_animation", None)
+        if animation is None:
+            animation = QPropertyAnimation(bar, b"value", bar)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+            setattr(bar, "_cloud_agent_wheel_animation", animation)
+
+        animation.stop()
+        animation.setDuration(max(120, min(220, 120 + int(abs(target - current) * 0.35))))
+        animation.setStartValue(current)
+        animation.setEndValue(target)
+        animation.start()
+        event.accept()
+        return True
 
 
 class TopActivityLine(QWidget):

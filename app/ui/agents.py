@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt, Signal, QSize, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
+    QAbstractItemView,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -137,18 +138,34 @@ class AgentEditDialog(QDialog):
         secrets_group.setObjectName("AgentSecretsGroup")
         secrets_layout = QVBoxLayout(secrets_group)
         secrets_layout.setContentsMargins(15, 16, 15, 15)
-        secrets_layout.setSpacing(10)
+        secrets_layout.setSpacing(12)
         self.secrets_table = QTableWidget(0, 4)
         self.secrets_table.setObjectName("AgentSecretsTable")
-        self.secrets_table.setHorizontalHeaderLabels(["Имя секрета", "Кодовое слово в инструкции", "Значение ключа", ""])
+        self.secrets_table.setHorizontalHeaderLabels(["Имя секрета", "Кодовое слово", "Значение ключа", ""])
         self.secrets_table.verticalHeader().setVisible(False)
+        self.secrets_table.verticalHeader().setDefaultSectionSize(42)
+        self.secrets_table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.secrets_table.setAlternatingRowColors(True)
-        self.secrets_table.setMinimumHeight(150)
-        self.secrets_table.setWordWrap(True)
-        self.secrets_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.secrets_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.secrets_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.secrets_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.secrets_table.setMinimumHeight(148)
+        self.secrets_table.setMaximumHeight(236)
+        self.secrets_table.setWordWrap(False)
+        self.secrets_table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.secrets_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.secrets_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.secrets_table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.secrets_table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        header = self.secrets_table.horizontalHeader()
+        header.setMinimumSectionSize(64)
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.secrets_table.setColumnWidth(0, 142)
+        self.secrets_table.setColumnWidth(1, 154)
+        self.secrets_table.setColumnWidth(3, 32)
+        self.secrets_table.horizontalHeaderItem(0).setToolTip("Имя секрета латинскими заглавными буквами")
+        self.secrets_table.horizontalHeaderItem(1).setToolTip("Автоматическое кодовое слово, которое используется в инструкции агента")
         secrets_layout.addWidget(self.secrets_table)
         secret_note = QLabel(
             "Имя вводи латинскими заглавными буквами, например DEEPSEEK_API_KEY. "
@@ -157,9 +174,11 @@ class AgentEditDialog(QDialog):
         )
         secret_note.setWordWrap(True)
         secret_note.setObjectName("PageSubtitle")
-        secret_note.setContentsMargins(0, 2, 0, 0)
+        secret_note.setContentsMargins(8, 4, 8, 0)
         secrets_layout.addWidget(secret_note)
         secret_actions = QHBoxLayout()
+        secret_actions.setContentsMargins(8, 4, 0, 0)
+        secret_actions.setSpacing(8)
         add_secret = QPushButton("＋  Добавить секрет")
         add_secret.setObjectName("AgentSecretAddButton")
         add_secret.setToolTip("Добавить ещё один локальный секрет")
@@ -216,6 +235,9 @@ class AgentEditDialog(QDialog):
         name_input.textChanged.connect(lambda value, target=placeholder_input: self._set_placeholder(target, value))
         if name:
             self._set_placeholder(placeholder_input, name)
+        value_input.setMinimumWidth(72)
+        value_input.setToolTip("Значение секрета хранится только в локальном зашифрованном хранилище")
+        self.secrets_table.setRowHeight(row, 42)
         self._refresh_remove_buttons()
 
     @staticmethod
@@ -232,7 +254,8 @@ class AgentEditDialog(QDialog):
                 previous.deleteLater()
             button = QPushButton("×")
             button.setObjectName("AgentSecretRemoveButton")
-            button.setFixedSize(30, 30)
+            button.setFlat(True)
+            button.setFixedSize(28, 28)
             button.setToolTip("Удалить секрет")
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.clicked.connect(lambda _checked=False, target=row: self._remove_secret_row(target))
