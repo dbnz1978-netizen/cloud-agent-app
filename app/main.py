@@ -2441,6 +2441,7 @@ class MainWindow(QMainWindow):
     def _on_update_token_check_succeeded(self, message: str) -> None:
         self.update_token_status.setText(message)
         QTimer.singleShot(150, lambda: self.sync_instructions(silent=True))
+        QTimer.singleShot(250, lambda: self.check_for_updates(silent=True))
 
     def _on_update_token_check_failed(self, message: str) -> None:
         self.update_token_status.setText(f"Проверка не пройдена: {message}")
@@ -2508,7 +2509,11 @@ class MainWindow(QMainWindow):
         self.update_current_label.setText(f"Установленная версия: {result.current_version}")
         self.update_latest_label.setText(f"Последняя стабильная версия: {result.latest_version}")
         if result.update_available:
-            self.update_status_label.setText("Доступно обновление. Оно не будет установлено без твоей команды.")
+            self.update_status_label.setText(
+                "Обнаружено обязательное обновление. Оно будет установлено при следующем запуске."
+                if result.update_required else
+                "Доступно необязательное обновление. Его можно установить вручную."
+            )
             notes = result.manifest.release_notes.strip() or "Описание изменений не приложено."
             self.update_notes_label.setText(notes[:5000])
             self.update_install_button.setEnabled(True)
@@ -2554,7 +2559,7 @@ class MainWindow(QMainWindow):
                 "Дождись завершения текущего задания, проверки подключения или синхронизации. Затем повтори установку.",
             )
             return
-        package_kind = "windows-x64" if getattr(sys, "frozen", False) else "source"
+        package_kind = "windows-x64" if getattr(sys, "frozen", False) else "python"
         description = "готовой версии для Windows" if package_kind == "windows-x64" else "исходного комплекта"
         answer = QMessageBox.question(
             self,
@@ -2860,6 +2865,257 @@ def _credentials_ready(config: ConfigStore) -> bool:
         return False
 
 
+
+
+def _startup_update_progress(app: QApplication, worker: QThread, title: str, label: str,
+                             on_progress=None) -> dict:
+    """Run an update worker with a responsive, non-cancellable modal progress dialog."""
+    state: dict = {}
+    if hasattr(worker, "checked"):
+        worker.checked.connect(lambda value: state.update(result=value))
+    if hasattr(worker, "failed"):
+        worker.failed.connect(lambda message: state.update(error=str(message)))
+    if on_progress is not None and hasattr(worker, "progress"):
+        worker.progress.connect(on_progress)
+
+    dialog = QProgressDialog(label, "", 0, 0)
+    dialog.setWindowTitle(title)
+    dialog.setCancelButton(None)
+    dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+    dialog.setMinimumDuration(0)
+    dialog.setAutoClose(False)
+    dialog.setAutoReset(False)
+    dialog.show()
+    worker.start()
+    while worker.isRunning():
+        app.processEvents()
+        worker.wait(40)
+    app.processEvents()
+    dialog.close()
+    return state
+
+
+def _prompt_startup_update_token(app: QApplication, config: ConfigStore) -> str | None:
+    """Collect and verify a per-computer read-only update credential."""
+    while True:
+        token, accepted = QInputDialog.getText(
+            None,
+            "Доступ к обновлениям",
+            "Для проверки новых версий нужен отдельный read-only ключ доступа к приватному источнику обновлений.\\n"
+            "Ключ будет сохранён только на этом компьютере в зашифрованном хранилище.",
+            QLineEdit.EchoMode.Password,
+        )
+        if not accepted:
+            return None
+        token = str(token or "").strip()
+        if not token:
+            QMessageBox.information(None, "Ключ не указан", "Введи ключ доступа или закрой окно, чтобы выйти.")
+            continue
+
+        state = _startup_update_progress(
+            app,
+            UpdateTokenCheckThread(token),
+            "Проверка доступа",
+            "Проверяю доступ к источнику обновлений…",
+        )
+        error = str(state.get("error") or "")
+        if error:
+            QMessageBox.warning(
+                None,
+                "Не удалось проверить ключ",
+                error + "\\n\\nПроверь ключ и разрешение Contents: Read-only. Можно ввести другой ключ или выйти.",
+            )
+            continue
+        try:
+            config.save({"updates": {"access_token_enc": protect_secret(token)}})
+        except Exception as exc:
+            QMessageBox.critical(
+                None,
+                "Не удалось сохранить ключ",
+                f"Ключ не сохранён в локальном зашифрованном хранилище.\\n\\n{exc}",
+            )
+            return None
+        return token
+
+
+def _launch_startup_update(payload: dict, app_pid: int) -> None:
+    """Start the independent helper; it waits until this process releases app files."""
+    helper_path = Path(payload["helper_path"])
+    package_path = Path(payload["package_path"])
+    package_asset = payload["package_asset"]
+    result = payload["manifest"]
+    mode = "exe" if getattr(sys, "frozen", False) else "python"
+    command = [
+        str(helper_path), "--apply",
+        "--archive", str(package_path),
+        "--target", str(APP_ROOT),
+        "--sha256", str(package_asset.sha256),
+        "--version", str(result.latest_version),
+        "--parent-pid", str(app_pid),
+        "--restart-mode", mode,
+    ]
+    if mode == "python":
+        command.extend(["--python-executable", sys.executable])
+    creationflags = 0
+    if os.name == "nt":
+        creationflags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        )
+    subprocess.Popen(
+        command,
+        cwd=str(APP_ROOT),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        creationflags=creationflags,
+    )
+
+
+def _startup_update_gate(app: QApplication, config: ConfigStore) -> bool:
+    """Require a successful startup check and install any manifest-mandated release."""
+    encrypted = str(config.snapshot().get("updates", {}).get("access_token_enc") or "")
+    token = ""
+    if encrypted:
+        try:
+            token = unprotect_secret(encrypted).strip()
+        except Exception as exc:
+            logging.warning("Saved update token could not be decrypted: %s", exc)
+            QMessageBox.warning(
+                None,
+                "Ключ обновлений недоступен",
+                "Не удалось прочитать сохранённый ключ доступа к обновлениям. Введи его заново.",
+            )
+
+    if not token:
+        token = _prompt_startup_update_token(app, config) or ""
+        if not token:
+            return False
+
+    while True:
+        check_state = _startup_update_progress(
+            app,
+            UpdateCheckThread(token),
+            "Проверка обновлений",
+            "Проверяю опубликованную версию Cloud Agent…",
+        )
+        result = check_state.get("result")
+        error = str(check_state.get("error") or "")
+        if error or result is None:
+            dialog = QMessageBox()
+            dialog.setIcon(QMessageBox.Icon.Warning)
+            dialog.setWindowTitle("Не удалось проверить обновления")
+            dialog.setText("Проверка обновлений не завершилась успешно.")
+            dialog.setInformativeText(
+                (error or "Источник обновлений не вернул результат.")
+                + "\\n\\nБез успешной проверки нельзя подтвердить, что версия приложения актуальна."
+            )
+            retry_button = dialog.addButton("Повторить", QMessageBox.ButtonRole.AcceptRole)
+            change_button = dialog.addButton("Изменить ключ", QMessageBox.ButtonRole.ActionRole)
+            exit_button = dialog.addButton("Выйти", QMessageBox.ButtonRole.RejectRole)
+            dialog.setDefaultButton(retry_button)
+            dialog.exec()
+            clicked = dialog.clickedButton()
+            if clicked == retry_button:
+                continue
+            if clicked == change_button:
+                token = _prompt_startup_update_token(app, config) or ""
+                if token:
+                    continue
+            return False
+
+        if not result.update_required:
+            logging.info(
+                "Startup update check completed: current=%s latest=%s available=%s required=%s",
+                result.current_version,
+                result.latest_version,
+                result.update_available,
+                result.update_required,
+            )
+            return True
+
+        decision = QMessageBox()
+        decision.setIcon(QMessageBox.Icon.Information)
+        decision.setWindowTitle("Обязательное обновление")
+        decision.setText(f"Для продолжения работы необходимо установить Cloud Agent {result.latest_version}.")
+        notes = str(result.manifest.release_notes or "").strip() or "Описание изменений не приложено."
+        decision.setInformativeText(
+            f"Установленная версия: {result.current_version}\\n\\n"
+            "Это обязательное обновление. Продолжить работу без его установки нельзя.\\n\\n"
+            + notes[:4500]
+        )
+        install_button = decision.addButton("Обновить", QMessageBox.ButtonRole.AcceptRole)
+        exit_button = decision.addButton("Выйти", QMessageBox.ButtonRole.RejectRole)
+        decision.setDefaultButton(install_button)
+        decision.exec()
+        if decision.clickedButton() != install_button:
+            return False
+
+        package_kind = "windows-x64" if getattr(sys, "frozen", False) else "python"
+        while True:
+            progress_dialog = QProgressDialog(
+                "Загружаю пакет приложения и независимый обновлятор…",
+                "",
+                0,
+                0,
+            )
+            progress_dialog.setWindowTitle("Обязательное обновление")
+            progress_dialog.setCancelButton(None)
+            progress_dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+            progress_dialog.setMinimumDuration(0)
+            progress_dialog.setAutoClose(False)
+            progress_dialog.setAutoReset(False)
+
+            download_state: dict = {}
+            worker = UpdateDownloadThread(result.manifest, package_kind, token)
+
+            def update_download_progress(current: int, total: int, filename: str) -> None:
+                progress_dialog.setLabelText(f"Загружаю {filename}…")
+                if total > 0:
+                    progress_dialog.setRange(0, total)
+                    progress_dialog.setValue(min(total, max(0, int(current))))
+                else:
+                    progress_dialog.setRange(0, 0)
+
+            worker.progress.connect(update_download_progress)
+            progress_dialog.show()
+            worker.start()
+            while worker.isRunning():
+                app.processEvents()
+                worker.wait(40)
+            app.processEvents()
+            progress_dialog.close()
+            download_state["payload"] = worker.payload
+            download_state["error"] = worker.error_message
+
+            payload = download_state.get("payload")
+            download_error = str(download_state.get("error") or "")
+            if payload:
+                try:
+                    _launch_startup_update(payload, os.getpid())
+                    logging.info("Mandatory update helper launched for version %s", result.latest_version)
+                    return False
+                except Exception as exc:
+                    download_error = f"Не удалось запустить независимый обновлятор: {exc}"
+                    logging.exception("Could not launch mandatory update helper")
+
+            retry = QMessageBox()
+            retry.setIcon(QMessageBox.Icon.Critical)
+            retry.setWindowTitle("Не удалось подготовить обновление")
+            retry.setText("Обновление не установлено.")
+            retry.setInformativeText(
+                (download_error or "Не получен проверенный пакет обновления.")
+                + "\\n\\nСтарая версия приложения не изменялась. Можно повторить загрузку или выйти."
+            )
+            retry_button = retry.addButton("Повторить", QMessageBox.ButtonRole.AcceptRole)
+            retry.addButton("Выйти", QMessageBox.ButtonRole.RejectRole)
+            retry.setDefaultButton(retry_button)
+            retry.exec()
+            if retry.clickedButton() != retry_button:
+                return False
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Cloud Agent")
@@ -2957,6 +3213,11 @@ def main() -> int:
             settings = SettingsDialog(config, speech)
             if settings.exec() != QDialog.DialogCode.Accepted:
                 return 0
+
+        # A verified update check is a startup gate: an unavailable source is
+        # never interpreted as "no updates", and a mandatory release blocks launch.
+        if not _startup_update_gate(app, config):
+            return 0
 
         try:
             ensure_runtime_with_progress(app)
