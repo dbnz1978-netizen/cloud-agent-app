@@ -7,7 +7,7 @@ sidecar file beside the vault so the complete application folder can move
 between computers without a password. Anyone with both files can decrypt the
 secrets; use normal Windows account and folder permissions to protect them.
 Legacy password-protected vaults are converted once after their old password
-is entered. Legacy DPAPI values remain readable for migration.
+are discarded when no credentials were configured. Legacy DPAPI values remain readable for migration.
 """
 
 import base64
@@ -33,8 +33,9 @@ _PREFIX_DPAPI = "dpapi:v1:"
 _PREFIX_LEGACY_PORTABLE = "portable-test:v1:"
 _PREFIX_VAULT = "vault:v1:"
 _VAULT_FORMAT = "cloud-agent-portable-vault"
-_VAULT_VERSION = 1
+_VAULT_VERSION = 2
 _AAD = b"CloudAgent portable secret vault v1"
+_AAD_AUTO = b"CloudAgent portable secret vault v2"
 _SCRYPT_N = 1 << 15
 _SCRYPT_R = 8
 _SCRYPT_P = 1
@@ -216,15 +217,25 @@ class PortableVault:
     def unlock_automatic(self) -> None:
         """Automatically unlock v2 vaults; signal once-only migration for v1."""
         if not self.exists:
-            if self.key_path.exists():
-                raise VaultError("Файл хранилища отсутствует, но файл его ключа сохранился. Восстанови резервную копию data/vault.")
+            # A sidecar without a vault contains no credentials and can be
+            # safely regenerated (for example, after an interrupted first run).
+            if self.key_path.is_symlink():
+                raise VaultError("Файл ключа хранилища не может быть символической ссылкой.")
+            self.key_path.unlink(missing_ok=True)
             self.create_automatic()
             return
         document = self._read_document()
         if document.get("version") == 1:
-            raise VaultMigrationRequired(
-                "Старое хранилище защищено мастер-паролем и требует однократного переноса."
-            )
+            # The owner confirmed that no keys were entered. Drop the obsolete
+            # password-protected file instead of asking for, or retaining, its
+            # password/contents. There is deliberately no backup copy.
+            self.lock()
+            self.path.unlink()
+            if self.key_path.is_symlink():
+                raise VaultError("Файл ключа хранилища не может быть символической ссылкой.")
+            self.key_path.unlink(missing_ok=True)
+            self.create_automatic()
+            return
         cipher = document.get("cipher")
         if not isinstance(cipher, dict) or cipher.get("name") != "AES-256-GCM":
             raise VaultError("Алгоритм шифрования хранилища не поддерживается.")
