@@ -232,10 +232,10 @@ def _validate_site_files_payload(payload: Any) -> dict[str, Any]:
         "zip_extract":{"op","path","destination","overwrite"},
         "db_ping":{"op"}, "db_schema":{"op","limit","cursor"},
         "db_query":{"op","sql","params","max_rows","offset","max_bytes"},
-        "db_execute":{"op","statements"}, "db_export_create":{"op"},
+        "db_execute":{"op","statements","operation_id"}, "db_export_create":{"op"},
         "db_export_read":{"op","export_id","offset","limit"}, "db_export_delete":{"op","export_id"},
         "db_backup_list":{"op","limit","cursor"}, "db_backup_restore":{"op","backup_id"},
-        "db_backup_delete":{"op","backup_id"},
+        "db_backup_restore_group":{"op","backup_ids"}, "db_backup_delete":{"op","backup_id"},
         "backup_list":{"op","limit","cursor"},
         "backup_restore":{"op","backup_id","destination","expected_target_sha256"},
         "delete":{"op","path"}, "mkdir":{"op","path","parents"}, "rmdir":{"op","path"},
@@ -251,7 +251,7 @@ def _validate_site_files_payload(payload: Any) -> dict[str, Any]:
     pathless = {
         "capabilities","walk_close","upload_chunk","upload_status","upload_commit","upload_abort",
         "db_ping","db_schema","db_query","db_execute","db_export_create","db_export_read","db_export_delete",
-        "db_backup_list","db_backup_restore","db_backup_delete","backup_list","backup_restore",
+        "db_backup_list","db_backup_restore","db_backup_restore_group","db_backup_delete","backup_list","backup_restore",
     }
     if op not in pathless:
         out["path"] = _validate_site_file_path(
@@ -339,6 +339,9 @@ def _validate_site_files_payload(payload: Any) -> dict[str, Any]:
             or type(size) is not int or not 1024<=size<=128*1024):
             raise NetworkPolicyError("files.db_query: invalid read parameters")
     if op=="db_execute":
+        operation_id=payload.get("operation_id")
+        if operation_id is not None and (not isinstance(operation_id,str) or not re.fullmatch(r"[A-Za-z0-9._:-]{16,128}",operation_id)):
+            raise NetworkPolicyError("files.db_execute: invalid operation_id")
         statements=payload.get("statements")
         if not isinstance(statements,list) or not 1<=len(statements)<=100:
             raise NetworkPolicyError("files.db_execute: expected 1–100 statements")
@@ -355,6 +358,11 @@ def _validate_site_files_payload(payload: Any) -> dict[str, Any]:
                 or not isinstance(params,(list,dict))
                 or not re.match(r"^\s*(?:INSERT\s+(?:IGNORE\s+)?INTO|REPLACE\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b",sql,re.IGNORECASE)):
                 raise NetworkPolicyError("files.db_execute: only single-table INSERT/REPLACE/UPDATE/DELETE statements are accepted")
+    if op=="db_backup_restore_group":
+        backup_ids=payload.get("backup_ids")
+        if (not isinstance(backup_ids,list) or not 1<=len(backup_ids)<=512
+            or any(not isinstance(item,str) or not re.fullmatch(r"[a-f0-9]{32}",item) for item in backup_ids)):
+            raise NetworkPolicyError("files.db_backup_restore_group: invalid backup_ids")
     if op in {"db_backup_restore","db_backup_delete"}:
         backup_id=payload.get("backup_id")
         if not isinstance(backup_id,str) or not re.fullmatch(r"[a-f0-9]{32}",backup_id):
