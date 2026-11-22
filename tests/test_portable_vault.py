@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 from pathlib import Path
@@ -10,26 +11,23 @@ from app.core.secret_store import (
     PortableVault,
     VaultError,
     VaultLockedError,
-    VaultUnlockError,
     configure_default_vault,
-    create_vault,
     lock_vault,
     protect_secret,
     unprotect_secret,
 )
 from app.core.config import ConfigStore
 from app.core.secret_migration import migrate_legacy_secrets
-from app.sandbox.bootstrap import extract_domain
 
 
-PASSWORD = "Portable master passphrase 2026!"
+PASSWORD = "Old password only for testing legacy-vault deletion!"
 
 
 @pytest.fixture
 def unlocked_vault(tmp_path: Path):
     path = tmp_path / "CloudAgent" / "data" / "vault" / "secrets.vault"
     configure_default_vault(path)
-    create_vault(PASSWORD, path)
+    PortableVault(path).unlock_automatic()
     try:
         yield path
     finally:
@@ -37,63 +35,73 @@ def unlocked_vault(tmp_path: Path):
         configure_default_vault(None)
 
 
-def test_encrypted_vault_can_be_moved_with_portable_folder(tmp_path: Path, unlocked_vault: Path):
+def test_passwordless_vault_moves_with_the_complete_portable_folder(tmp_path: Path, unlocked_vault: Path):
     reference_one = protect_secret("provider-api-key-value", "Qwen API key")
     reference_two = protect_secret("ftp-password-value", "FTP password")
     original = unlocked_vault.read_text(encoding="utf-8")
     assert "provider-api-key-value" not in original
     assert "ftp-password-value" not in original
-    assert PASSWORD not in original
+
+    key_path = unlocked_vault.with_name(unlocked_vault.name + ".key")
+    assert key_path.is_file()
+    assert len(key_path.read_bytes()) == 32
 
     lock_vault()
     moved_root = tmp_path / "USB" / "CloudAgent"
     moved_vault_path = moved_root / "data" / "vault" / "secrets.vault"
     moved_vault_path.parent.mkdir(parents=True)
     shutil.copy2(unlocked_vault, moved_vault_path)
+    shutil.copy2(key_path, moved_vault_path.with_name(moved_vault_path.name + ".key"))
 
     moved_vault = PortableVault(moved_vault_path)
-    moved_vault.unlock(PASSWORD)
+    moved_vault.unlock_automatic()
     assert moved_vault.get(reference_one) == "provider-api-key-value"
     assert moved_vault.get(reference_two) == "ftp-password-value"
     moved_vault.lock()
 
 
-def test_wrong_master_password_does_not_unlock_vault(unlocked_vault: Path):
-    lock_vault()
-    vault = PortableVault(unlocked_vault)
-    with pytest.raises(VaultUnlockError):
-        vault.unlock("Wrong master passphrase 2026!")
-    assert not vault.unlocked
+def test_automatic_unlock_creates_a_vault_without_any_password(tmp_path: Path):
+    path = tmp_path / "fresh" / "secrets.vault"
+    vault = PortableVault(path)
+    vault.unlock_automatic()
+    assert vault.unlocked
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 2
+    assert path.with_name(path.name + ".key").is_file()
+    vault.lock()
+    PortableVault(path).unlock_automatic()
 
 
-def test_tampered_vault_ciphertext_is_rejected(tmp_path: Path):
+def test_old_password_vault_is_deleted_and_replaced_without_a_backup(tmp_path: Path):
+    path = tmp_path / "data" / "vault" / "secrets.vault"
+    legacy = PortableVault(path)
+    legacy.create(PASSWORD)
+    legacy.lock()
+
+    current = PortableVault(path)
+    current.unlock_automatic()
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document["version"] == 2
+    assert current.unlocked
+    assert path.with_name(path.name + ".key").is_file()
+    assert not list(path.parent.glob("*.legacy*"))
+    assert not list(path.parent.glob("*.backup*"))
+    assert list(path.parent.iterdir()) == [path, path.with_name(path.name + ".key")]
+    current.lock()
+
+
+def test_tampered_passwordless_vault_is_rejected(tmp_path: Path):
     path = tmp_path / "secrets.vault"
     vault = PortableVault(path)
-    vault.create(PASSWORD)
+    vault.create_automatic()
     vault.lock()
     document = json.loads(path.read_text(encoding="utf-8"))
     ciphertext = document["cipher"]["ciphertext"]
     document["cipher"]["ciphertext"] = ("A" if ciphertext[0] != "A" else "B") + ciphertext[1:]
     path.write_text(json.dumps(document), encoding="utf-8")
 
-    with pytest.raises((VaultUnlockError, VaultError)):
-        PortableVault(path).unlock(PASSWORD)
-
-
-def test_master_password_can_be_changed_without_losing_secrets(unlocked_vault: Path):
-    reference = protect_secret("retained-api-secret")
-    vault = PortableVault(unlocked_vault)
-    # Unlock a second object to ensure the password change persists to disk.
-    vault.unlock(PASSWORD)
-    vault.change_password("Another master password 2026!")
-    vault.lock()
-
-    with pytest.raises(VaultUnlockError):
-        PortableVault(unlocked_vault).unlock(PASSWORD)
-    moved = PortableVault(unlocked_vault)
-    moved.unlock("Another master password 2026!")
-    assert moved.get(reference) == "retained-api-secret"
-    moved.lock()
+    with pytest.raises(VaultError):
+        PortableVault(path).unlock_automatic()
 
 
 def test_locked_vault_never_returns_secret_values(unlocked_vault: Path):
@@ -115,7 +123,6 @@ def test_legacy_config_and_hosting_key_migrate_without_plaintext(tmp_path: Path,
     })
 
     domain = "example.com"
-    import base64
     encoded = base64.b64encode(domain.encode("utf-8")).decode("ascii").rstrip("=")
     host_key = f"header.{encoded}.signature"
     hosting_path = tmp_path / "sandbox" / "sbx_config.json"
@@ -139,8 +146,3 @@ def test_legacy_config_and_hosting_key_migrate_without_plaintext(tmp_path: Path,
     assert unprotect_secret(saved_host["api_key_ref"]) == host_key
     assert host_key not in hosting_path.read_text(encoding="utf-8")
     assert token not in (tmp_path / "config.json").read_text(encoding="utf-8")
-
-
-def test_short_master_password_is_rejected(tmp_path: Path):
-    with pytest.raises(VaultError, match="12 символов"):
-        PortableVault(tmp_path / "vault.json").create("too-short")
