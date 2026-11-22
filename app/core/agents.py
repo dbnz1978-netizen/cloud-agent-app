@@ -45,7 +45,7 @@ def normalize_agent_secrets(value: object) -> list[dict]:
         if not AGENT_SECRET_NAME_RE.fullmatch(name):
             raise ValueError("Имя секрета должно содержать заглавные латинские буквы, цифры и подчёркивания.")
         if placeholder != "{{" + name + "}}":
-            raise ValueError(f"Кодовое слово для {name} должно быть {{ {{ {name} }} }} без пробелов: {{{{{name}}}}}.")
+            raise ValueError(f"Кодовое слово для {name} должно быть " + "{{" + name + "}}.")
         if not AGENT_SECRET_REF_RE.fullmatch(reference):
             raise ValueError(f"Для секрета {name} не сохранена локальная зашифрованная ссылка.")
         if name in seen_names or reference in seen_refs:
@@ -127,7 +127,7 @@ def resolve_agent_for_job(
         raise ValueError(f"Агент {requested} не найден в локальном конструкторе.")
     if not profile["enabled"]:
         raise ValueError(f"Агент «{profile['name']}» отключён в приложении.")
-    if operation not in {"task", "python"}:
+    if operation not in {"task", "python", "agent"}:
         raise ValueError(f"Формат задания {operation!r} не поддерживается исполнителем Cloud Agent.")
     return profile
 
