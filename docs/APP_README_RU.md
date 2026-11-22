@@ -58,6 +58,6 @@ Windows-интеграционные возможности должны доп�
 
 ## Site Handler API v2
 
-Начиная с Cloud Agent 1.5.0 клиентский шлюз понимает Site Files API v2: постраничные списки и полный рекурсивный обход, контроль SHA-256, большие возобновляемые передачи, ZIP и MySQL через PDO-адаптер хостинга. Новый SDK доступен в Python-задачах как `sbx.files_v2`; прежний `sbx.files` сохранён для обратной совместимости.
+Начиная с Cloud Agent 1.5.0 клиентский шлюз поддерживает Site Files API v2. В Cloud Agent 1.6.9 Python SDK `sbx.files_v2` включает транзакционную пакетную запись MySQL через PHP Handler 2.2.0: `db_execute(statements, operation_id=None)`, ссылки `$ref` на ID предыдущих операторов и `db_backup_restore_group(backup_ids)` для согласованного восстановления связанных таблиц. Старый `sbx.files` сохранён для обратной совместимости.
 
-Перед расширенными операциями получайте `capabilities()`. ZIP/MySQL требуют соответствующих расширений PHP и конфигурации закрытого PDO-адаптера. Физические лимиты тарифа, диска, PHP-FPM и сети сохраняются.
+Перед расширенными операциями получайте `capabilities()`. Для новой DB-функциональности проверяйте `database_write`, `database_table_backups`, `database_group_restore` и `database_idempotency`. Для `operation_id` администратор сайта должен один раз установить SQL-файл `database/install_idempotency.sql` из пакета PHP Handler 2.2.0. Это не выполняется приложением автоматически. Физические лимиты тарифа, диска, PHP-FPM и сети сохраняются.
