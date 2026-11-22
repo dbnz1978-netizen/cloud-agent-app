@@ -35,6 +35,7 @@ def test_public_catalog_includes_instructions_and_placeholders_but_never_secret_
     assert catalog["agents"][0]["id"] == "deepseek"
     assert catalog["agents"][0]["enabled"] is True
     assert catalog["agents"][0]["local_module_available"] is True
+    assert catalog["agents"][0]["module_ready"] is False
     assert catalog["agents"][0]["required_secrets"] == [{
         "name": "DEEPSEEK_API_KEY",
         "placeholder": "{{DEEPSEEK_API_KEY}}",
@@ -63,3 +64,14 @@ def test_catalog_serialization_is_deterministic():
     assert first == second
     assert revision_one == revision_two
     assert first.endswith("\n")
+
+
+def test_catalog_marks_implemented_local_module_as_ready(tmp_path: Path):
+    folder = ensure_agent_workspace("deepseek", root=tmp_path)
+    (folder / "agent.py").write_text(
+        "def run(context):\n    return {'status': 'ok'}\n",
+        encoding="utf-8",
+    )
+    catalog = build_agent_catalog({"agents": [_profile()]}, agents_root=tmp_path)
+    assert catalog["agents"][0]["local_module_available"] is True
+    assert catalog["agents"][0]["module_ready"] is True
