@@ -29,6 +29,7 @@ Cloud Agent получает канонический комплект из пр
    - `CHATGPT_CLOUD_AGENT_PROMPT_RU.md`
    - `CLOUD_AGENT_PROTOCOL_RU.md`
    - `SANDBOX_CAPABILITIES_RU.md`
+   - `DB_SAFE_OPERATIONS_RU.md` — обязательно перед любыми операциями с базой данных
    - `SECURITY_RULES_RU.md`
    - `SITE_PROJECT_CONTEXT_RU.md`
 5. Для полного резервного копирования сайтов и крупных каталогов дополнительно прочитай `LARGE_BACKUP_WORKFLOW_RU.md`.
