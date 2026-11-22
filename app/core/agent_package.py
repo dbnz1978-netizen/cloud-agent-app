@@ -36,10 +36,10 @@ _BLOCKED_FILES = {
 _BLOCKED_SUFFIXES = {".key", ".token", ".pfx", ".p12", ".vault", ".secret", ".pem"}
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SECRET_ASSIGNMENT_RE = re.compile(
-    rb"(?i)\\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd)\\b\\s*[:=]\\s*[\\\"']?([A-Za-z0-9_./+=-]{16,})"
+    rb"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd)\b\s*[:=]\s*["']?([A-Za-z0-9_./+=-]{16,})"
 )
 _SECRET_TOKEN_RE = re.compile(
-    rb"(?i)\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\\b"
+    rb"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b"
 )
 _WINDOWS_RESERVED = {
     "CON", "PRN", "AUX", "NUL",
