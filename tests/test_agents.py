@@ -74,6 +74,17 @@ def test_legacy_job_without_agent_id_remains_compatible():
     assert resolve_agent_for_job({"agents": []}, "", "main", "python") is None
 
 
+def test_json_task_runner_has_no_per_agent_operation_allowlist():
+    from app.cloud_agent.agent import CloudAgent
+
+    code = CloudAgent._build_json_task_runner_code({
+        "tasks": [{"id": "step1", "name": "filesystem.list", "parameters": {"path": "."}}],
+    })
+    assert "_cloud_agent_dispatch" in code
+    assert "_cloud_agent_allowed" not in code
+    assert "Agent profile does not allow task" not in code
+
+
 def test_generated_prompt_gives_full_profile_capabilities_and_all_streams():
     profile = _profile(
         allowed_tasks=["filesystem.list"],
