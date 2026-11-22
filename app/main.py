@@ -198,7 +198,7 @@ class PollIntervalSlider(QWidget):
     def __init__(self, seconds: int = 15, parent=None):
         super().__init__(parent)
         self.setObjectName("PollIntervalControl")
-        self.setToolTip("Интервал опроса GitHub: от 5 секунд до 1 часа. Чем чаще опрос, тем выше расход GitHub API.")
+        self.setToolTip("Интервал опроса рабочего хранилища: от 5 секунд до 1 часа. Чем чаще опрос, тем больше сетевых запросов.")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 5, 2, 5)
         layout.setSpacing(2)
@@ -296,7 +296,7 @@ class SettingsDialog(QDialog):
         connection_layout.setContentsMargins(18, 18, 18, 18)
         connection_layout.setSpacing(14)
         connection_intro = QLabel(
-            "Укажи ключ хостинга и GitHub-репозиторий. При проверке подключения Cloud Agent "
+            "Укажи ключ хостинга и адрес рабочего хранилища. При проверке подключения Cloud Agent "
             "проверит доступ к выбранной очереди заданий. Инструкции загружаются отдельно через токен обновлений."
         )
         connection_intro.setWordWrap(True)
@@ -319,14 +319,14 @@ class SettingsDialog(QDialog):
 
         self.github_token = QLineEdit()
         self.github_token.setEchoMode(QLineEdit.EchoMode.Password)
-        self.github_token.setPlaceholderText("Fine-grained GitHub Token")
+        self.github_token.setPlaceholderText("Персональный токен доступа")
         token_enc = str(config.snapshot().get("cloud_agent", {}).get("token_enc") or "")
         if token_enc:
             try:
                 self.github_token.setText(unprotect_secret(token_enc))
             except Exception:
                 logging.warning("Saved GitHub token could not be decrypted", exc_info=True)
-        form.addRow("GitHub Token", self.github_token)
+        form.addRow("Токен доступа", self.github_token)
 
         cloud_cfg = config.snapshot().get("cloud_agent", {})
         self.repository_input = QLineEdit(str(cloud_cfg.get("repository") or APP_REPOSITORY))
@@ -348,7 +348,7 @@ class SettingsDialog(QDialog):
         warning_layout.addWidget(warning_title)
         warning = QLabel(
             "Python-код из приватного репозитория выполняется с правами текущего пользователя Windows. "
-            "Он может обращаться к доступным файлам и сети. Приватность GitHub не является изоляцией ОС."
+            "Он может обращаться к доступным файлам и сети. Приватность удалённого хранилища не является изоляцией ОС."
         )
         warning.setWordWrap(True)
         warning_layout.addWidget(warning)
@@ -356,7 +356,7 @@ class SettingsDialog(QDialog):
         self.risk_ack = QCheckBox("Я понимаю риск и разрешаю выполнение заданий из моего приватного репозитория.")
         self.risk_ack.setChecked(bool(config.snapshot().get("sandbox", {}).get("risk_acknowledged", False)))
         connection_layout.addWidget(self.risk_ack)
-        self.setup_status = QLabel("После проверки Cloud Agent подготовит структуру выбранного GitHub-репозитория.")
+        self.setup_status = QLabel("После проверки Cloud Agent подготовит структуру выбранного рабочего хранилища.")
         self.setup_status.setObjectName("PageSubtitle")
         self.setup_status.setWordWrap(True)
         connection_layout.addWidget(self.setup_status)
@@ -508,7 +508,7 @@ class SettingsDialog(QDialog):
         repository = self.repository_input.text().strip()
         requested_branch = self.branch_input.text().strip()
         if not host_key or not token or not repository:
-            QMessageBox.warning(self, "Не заполнены данные", "Нужно ввести ключ хостинга, GitHub Token и имя репозитория.")
+            QMessageBox.warning(self, "Не заполнены данные", "Нужно ввести ключ хостинга, токен доступа и имя рабочего хранилища.")
             self.tabs.setCurrentIndex(0)
             return
         if not self.risk_ack.isChecked():
@@ -570,9 +570,9 @@ class SettingsDialog(QDialog):
             decisions = resolve_repository_sync_plan(plan, self, allow_delete_prompt=False)
             if decisions.get("cancelled"):
                 self._setup_busy = False
-                self._set_setup_busy(False, "Подключение отменено. Изменения в GitHub не опубликованы.")
+                self._set_setup_busy(False, "Подключение отменено. Изменения в рабочем хранилище не опубликованы.")
                 return
-            self._set_setup_busy(True, "Подготавливаю структуру GitHub. Не закрывай окно…")
+            self._set_setup_busy(True, "Подготавливаю рабочее хранилище. Не закрывай окно…")
             self._setup_apply_thread = RepositorySyncApplyThread(
                 self._pending_setup["token"], self._pending_setup["repository"],
                 self._pending_setup["branch"], plan, decisions, self,
@@ -639,7 +639,7 @@ class SettingsDialog(QDialog):
         identity = pending.get("identity") or {}
         QMessageBox.information(
             self, "Подключение проверено",
-            f"GitHub: {identity.get('full_name') or pending['repository']} / {pending['branch']}\n"
+            f"Хранилище: {identity.get('full_name') or pending['repository']} / {pending['branch']}\n"
             f"Хостинг: {pending['domain']}{note}",
         )
         self.accept()
@@ -650,7 +650,7 @@ class SettingsDialog(QDialog):
         logging.warning("Initial Cloud Agent setup failed: %s", message)
         QMessageBox.critical(
             self, "Не удалось подготовить подключение",
-            f"{message}\n\nПроверь GitHub Token, приватность репозитория и разрешение Contents: Read and write.",
+            f"{message}\n\nПроверь токен доступа, приватность хранилища и разрешение на чтение и запись.",
         )
 
 
@@ -922,7 +922,7 @@ class UpdateDownloadThread(QThread):
 class MainWindow(QMainWindow):
     NAV_ITEMS = [
         ("Обзор", "overview"),
-        ("Подключение", "github"),
+        ("Подключение", "sync"),
         ("Потоки", "streams"),
         ("Голос", "voice"),
         ("Журналы", "logs"),
@@ -1241,7 +1241,7 @@ class MainWindow(QMainWindow):
         actions = QHBoxLayout()
         actions.setSpacing(10)
         self.settings_button = QPushButton("Настройки подключений")
-        self.settings_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "github.svg"))))
+        self.settings_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "sync.svg"))))
         self.settings_button.setIconSize(QSize(28, 28))
         self.settings_button.clicked.connect(lambda: self._navigate(1))
         self.log_button = QPushButton("Открыть журнал")
@@ -1902,7 +1902,7 @@ class MainWindow(QMainWindow):
         self.agent_thread = worker
         self._agent_starting = True
         self.agent_progress.show()
-        self.status_label.setText("Подключаюсь к GitHub и запускаю локальную песочницу…")
+        self.status_label.setText("Подключаюсь к рабочему хранилищу и запускаю локальную песочницу…")
         self.sidebar_status.setText("Подключение…")
         self.pause_button.setEnabled(True)
         self.restart_button.hide()
@@ -2075,7 +2075,7 @@ class MainWindow(QMainWindow):
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         token_enc = str(cloud_cfg.get("token_enc") or "")
         if not token_enc:
-            QMessageBox.warning(self, "Нет GitHub Token", "Сначала открой раздел GitHub и сохрани подключение.")
+            QMessageBox.warning(self, "Нет токена доступа", "Сначала открой раздел «Подключение» и сохрани параметры.")
             self._navigate(1)
             return
         try:
@@ -2086,7 +2086,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Не удалось прочитать подключение", str(exc))
             return
 
-        self._set_sync_busy(True, "Подключение к GitHub и анализ файлов комплекта…")
+        self._set_sync_busy(True, "Подключение к рабочему хранилищу и анализ файлов комплекта…")
         self.sync_button.setText("Проверяем…")
         self.sync_page_button.setText("Проверяем…")
         self._sync_preview_thread = RepositorySyncPreviewThread(token, repository, branch, self)
@@ -2116,7 +2116,7 @@ class MainWindow(QMainWindow):
             token = unprotect_secret(str(cloud_cfg.get("token_enc") or ""))
             repository = str(cloud_cfg.get("repository") or APP_REPOSITORY)
             branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH)
-            self._set_sync_busy(True, "Публикация изменений в GitHub. Не закрывай приложение…")
+            self._set_sync_busy(True, "Публикация изменений в рабочее хранилище. Не закрывай приложение…")
             self._sync_apply_thread = RepositorySyncApplyThread(
                 token, repository, branch, plan, decisions, self
             )
@@ -2194,7 +2194,7 @@ class MainWindow(QMainWindow):
         elif self._sync_busy:
             message = self.sync_status_label.text() if hasattr(self, "sync_status_label") else "Синхронизация…"
         elif self._github_busy:
-            message = self.github_status_label.text() if hasattr(self, "github_status_label") else "Проверка GitHub…"
+            message = self.github_status_label.text() if hasattr(self, "github_status_label") else "Проверка подключения…"
         elif self._agent_job_busy:
             message = self._agent_job_message or "Локальное задание выполняется…"
         else:
@@ -2214,7 +2214,7 @@ class MainWindow(QMainWindow):
         repository = self.github_repository_input.text().strip()
         branch = self.github_branch_input.text().strip()
         if not token or not repository or "/" not in repository:
-            QMessageBox.warning(self, "Проверь параметры", "Укажи GitHub Token и репозиторий в формате owner/repository.")
+            QMessageBox.warning(self, "Проверь параметры", "Укажи токен доступа и рабочее хранилище в формате owner/name.")
             return
         try:
             host_domain = extract_domain(host_key)
@@ -2265,10 +2265,10 @@ class MainWindow(QMainWindow):
             self.streams_page.refresh()
         self.github_status_label.setText(
             f"Подключение подтверждено: {identity.get('full_name') or repository} / {branch}. "
-            f"GitHub Token и ключ хостинга сохранены локально ({pending['host_domain']})."
+            f"Токен доступа и ключ хостинга сохранены локально ({pending['host_domain']})."
         )
         self._set_github_busy(False)
-        QMessageBox.information(self, "GitHub подключён", f"Репозиторий: {identity.get('full_name') or repository}\nВетка: {branch}\nПрава записи подтверждены.")
+        QMessageBox.information(self, "Подключение проверено", f"Хранилище: {identity.get('full_name') or repository}\nВетка: {branch}\nПрава записи подтверждены.")
         self._request_agent_restart()
         self._publish_cached_instructions()
 
@@ -2309,9 +2309,9 @@ class MainWindow(QMainWindow):
         self._set_github_busy(False, "Не удалось проверить подключение. Исправь параметры и повтори.")
         logging.warning("GitHub connection verification failed: %s", message)
         QMessageBox.critical(
-            self, "Ошибка подключения GitHub",
+            self, "Ошибка подключения",
             f"Не удалось проверить репозиторий.\n\n{message}\n\n"
-            "Проверь Fine-grained Token, доступ к выбранному репозиторию и Contents: Read and write.",
+            "Проверь токен доступа, выбранное хранилище и разрешение на чтение и запись.",
         )
 
 
@@ -2360,7 +2360,7 @@ class MainWindow(QMainWindow):
             return
         token = self.update_token_input.text().strip()
         if not token:
-            QMessageBox.information(self, "Токен не указан", "Вставь Fine-grained GitHub Token в поле выше.")
+            QMessageBox.information(self, "Токен не указан", "Вставь персональный токен доступа в поле выше.")
             return
         try:
             self.config.save({"updates": {"access_token_enc": protect_secret(token)}})
@@ -2507,7 +2507,7 @@ class MainWindow(QMainWindow):
         if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy or self._instructions_publish_busy:
             QMessageBox.information(
                 self, "Cloud Agent занят",
-                "Дождись завершения текущего задания, проверки GitHub или синхронизации. Затем повтори установку.",
+                "Дождись завершения текущего задания, проверки подключения или синхронизации. Затем повтори установку.",
             )
             return
         package_kind = "windows-x64" if getattr(sys, "frozen", False) else "python"
@@ -2700,7 +2700,7 @@ class MainWindow(QMainWindow):
                 self.sidebar_status.setText("Требуется перезапуск")
                 QMessageBox.warning(
                     self, "Агент ещё занят",
-                    "Параметры GitHub сохранены. Агент пока выполняет текущее задание; для безопасного переключения дождись его завершения и перезапусти программу.",
+                    "Параметры подключения сохранены. Агент пока выполняет текущее задание; для безопасного переключения дождись его завершения и перезапусти программу.",
                 )
             return
         if self._restart_poll_timer is not None:
@@ -2751,7 +2751,7 @@ class MainWindow(QMainWindow):
         if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy:
             QMessageBox.information(
                 self, "Операция ещё выполняется",
-                "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки GitHub, обновления или инструкций.",
+                "Cloud Agent выполняет сетевую операцию. Дождись завершения проверки подключения, обновления или инструкций.",
             )
             return
         self._allow_real_close = True
@@ -2890,7 +2890,7 @@ def main() -> int:
         credentials_ready = False
         if host_saved and token_saved:
             check_thread = CredentialsCheckThread(config)
-            progress = QProgressDialog("Проверяю сохранённое подключение к GitHub…", "", 0, 0)
+            progress = QProgressDialog("Проверяю сохранённое подключение к рабочему хранилищу…", "", 0, 0)
             progress.setWindowTitle("Проверка подключения")
             progress.setCancelButton(None)
             progress.setWindowModality(Qt.WindowModality.ApplicationModal)
