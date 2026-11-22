@@ -100,7 +100,7 @@ def test_sync_runs_in_background_and_guards_duplicate_or_exit_during_upload():
     ]:
         assert item in source
 
-def test_updater_page_uses_app_managed_readonly_credentials_and_manual_install_confirmation():
+def test_updater_page_uses_app_managed_readonly_credentials_and_mandatory_startup_gate():
     root = Path(__file__).resolve().parents[1]
     main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
     updater_settings = (root / "app" / "updater" / "settings.py").read_text(encoding="utf-8")
@@ -109,7 +109,11 @@ def test_updater_page_uses_app_managed_readonly_credentials_and_manual_install_c
     config_source = (root / "app" / "core" / "config.py").read_text(encoding="utf-8")
     icon_source = (root / "app" / "ui" / "icons" / "update.svg").read_text(encoding="utf-8")
     assert '("Обновление", "update")' in main_source
-    assert "QTimer.singleShot(3500, lambda: self.check_for_updates(silent=True))" in main_source
+    assert "def _startup_update_gate(app: QApplication, config: ConfigStore) -> bool:" in main_source
+    assert "if not _startup_update_gate(app, config):" in main_source
+    assert "QTimer.singleShot(3500, lambda: self.check_for_updates(silent=True))" not in main_source
+    assert "result.update_required" in main_source
+    assert "minimum_version" in updater_manifest
     assert "self.update_auto_timer.setInterval(updater_settings.UPDATE_CHECK_INTERVAL_MS)" in main_source
     assert "QMessageBox.question(" in main_source
     assert "self._update_download_thread.finished.connect(self._on_update_download_thread_finished)" not in main_source
@@ -148,8 +152,10 @@ def test_long_running_local_jobs_publish_phases_and_show_global_spinner():
     assert "self._agent_job_busy = True" in main_source
     assert "self._agent_job_busy = False" in main_source
     assert "self._agent_job_busy or" in main_source or "or self._agent_job_busy" in main_source
-    assert 'self.operation_label = QLabel("Ожидание")' in main_source
-    assert "self.operation_dot.setVisible(busy)" in main_source
+    assert 'self.activity_line = TopActivityLine(self.theme)' in main_source
+    assert "indicator.set_active(busy)" in main_source
+    assert "self.operation_label" not in main_source
+    assert "self.operation_dot" not in main_source
     assert "self.operation_banner.setVisible(busy)" not in main_source
 
 
@@ -310,7 +316,7 @@ def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
     assert "self._set_active_visibility(False)" in hide_method
     assert "QWidget.setVisible(self, self._active)" in progress
     assert "self._set_active_visibility(False)" in progress.split("def __init__", 1)[1].split("def setRange", 1)[0]
-    assert "from app.ui.progress import ActivityDot, FadingLabel, ProgressIndicator" in main
+    assert "from app.ui.progress import FadingLabel, ProgressIndicator, TopActivityLine" in main
     assert "QProgressBar()" not in main
     assert main.count("ProgressIndicator()") >= 4  # instructions page is no longer part of the UI
 
@@ -333,15 +339,18 @@ def test_stream_selector_has_a_theme_specific_object_name():
     assert 'self.list_widget.setObjectName("StreamList")' in source
     assert "self.list_widget.setWordWrap(True)" in source
 
-def test_blinking_dot_stays_in_the_fixed_header_without_pushing_pages():
+def test_animated_activity_line_sits_under_the_shared_header_and_hides_when_idle():
     root = Path(__file__).resolve().parents[1]
     source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    progress = (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
     assert "self.operation_banner" not in source
-    assert 'self.operation_label = QLabel("Ожидание")' in source
-    assert "self.operation_dot = ActivityDot()" in source
-    assert "self.operation_dot.setVisible(busy)" in source
-    assert "self.setFixedSize(7, 7)" in (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
-    assert "self.operation_label.setToolTip(message)" in source
+    assert "self.operation_label" not in source
+    assert "self.operation_dot" not in source
+    assert 'self.activity_line = TopActivityLine(self.theme)' in source
+    assert source.index("main_layout.addLayout(header)") < source.index("main_layout.addWidget(self.activity_line)") < source.index("main_layout.addWidget(self.pages, 1)")
+    assert "self.setFixedHeight(3)" in progress
+    assert "self._animation.setLoopCount(-1)" in progress
+    assert "self._animation.start()" in progress and "self._animation.stop()" in progress
 
 
 

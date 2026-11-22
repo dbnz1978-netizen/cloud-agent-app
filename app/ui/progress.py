@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractAnimation, Property, QPropertyAnimation, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette, QRectF
+from PySide6.QtCore import QAbstractAnimation, Property, QPropertyAnimation, Qt, QRectF
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette
 from app.ui.theme import THEMES
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect, QLabel, QProgressBar, QSizePolicy, QWidget,
