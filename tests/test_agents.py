@@ -65,6 +65,13 @@ def test_legacy_job_without_agent_id_remains_compatible():
     assert resolve_agent_for_job({"agents": []}, "", "main", "python") is None
 
 
+def test_profile_boolean_permissions_must_be_boolean_values():
+    with pytest.raises(ValueError, match="логическим значением"):
+        normalize_agent_records({"agents": [_profile(allow_python="false")]})
+    with pytest.raises(ValueError, match="логическим значением"):
+        normalize_agent_records({"agents": [_profile(enabled="false")]})
+ 
+
 def test_python_permission_and_stream_wildcard_are_explicit():
     profile = _profile(allow_python=True, stream_ids=[])
     resolved = resolve_agent_for_job({"agents": [profile]}, "file-helper", "site-blog", "python")
