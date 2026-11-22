@@ -1,12 +1,28 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
+
+
+def read_completed_job_stream_ids(client, entries: Mapping[str, Mapping]) -> dict[str, str]:
+    """Read the stream owner from terminal markers; legacy markers belong to main."""
+    stream_ids = {}
+    base_plan = build_completed_cleanup_plan(entries)
+    for job_id in base_plan["job_ids"]:
+        raw, _sha = client.read_text(f"completed/{job_id}.json")
+        marker = json.loads(raw)
+        if not isinstance(marker, dict):
+            raise ValueError(f"Invalid completed marker for job {job_id}")
+        stream_ids[job_id] = str(marker.get("stream_id") or "main")
+    return stream_ids
 
 
 def build_completed_cleanup_plan(
     entries: Mapping[str, Mapping],
     *,
     include_history: bool = False,
+    stream_id: str | None = None,
+    job_stream_ids: Mapping[str, str] | None = None,
 ) -> dict:
     """Select only data belonging to terminal jobs which are no longer queued/running.
 
@@ -25,6 +41,14 @@ def build_completed_cleanup_plan(
         if f"inbox/{marker}" in paths or f"running/{marker}" in paths:
             continue
         terminal_ids.add(job_id)
+
+    if stream_id is not None:
+        ownership = job_stream_ids or {}
+        requested_stream = str(stream_id or "main")
+        terminal_ids = {
+            job_id for job_id in terminal_ids
+            if str(ownership.get(job_id) or "unknown") == requested_stream
+        }
 
     selected: set[str] = set()
     for job_id in terminal_ids:
