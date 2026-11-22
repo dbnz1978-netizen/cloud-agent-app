@@ -143,7 +143,7 @@ def test_long_running_local_jobs_publish_phases_and_show_global_spinner():
     root = Path(__file__).resolve().parents[1]
     agent_source = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
     main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
-    for phase in ("получение входных файлов", "запуск Python в локальной песочнице", "сбор и отправка результатов в GitHub", "публикация отчёта и подтверждения завершения"):
+    for phase in ("получение входных файлов", "запуск локального сценария", "сбор и передача результатов в хранилище", "публикация отчёта и подтверждения завершения"):
         assert phase in agent_source
     assert "self._agent_job_busy = True" in main_source
     assert "self._agent_job_busy = False" in main_source
@@ -254,7 +254,7 @@ def test_larger_navigation_and_theme_svg_assets_are_packaged():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
-    for name in ("overview.svg", "github.svg", "sync.svg", "instructions.svg", "instructions-white.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg"):
+    for name in ("overview.svg", "agents.svg", "sync.svg", "instructions.svg", "instructions-white.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg"):
         assert (root / "app" / "ui" / "icons" / name).is_file()
         assert name in spec
     assert "setIconSize(QSize(30, 30))" in main
@@ -437,3 +437,44 @@ def test_agent_prompt_policy_is_explicit_opt_in_and_uses_live_catalog():
     assert "chat-cloud-job/v4" in protocol
     assert 'operation: "agent"' in protocol
     assert "python_code" in protocol
+
+
+
+def test_first_run_setup_keeps_repository_blank_and_offsets_tabs():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    config = (root / "app" / "core" / "config.py").read_text(encoding="utf-8")
+    assert '"repository": ""' in config
+    setup = main.split("class SettingsDialog", 1)[1].split("class AgentThread", 1)[0]
+    assert "self.tabs.tabBar().setContentsMargins(19, 0, 0, 0)" in setup
+    assert 'self.repository_input.setPlaceholderText("например: организация/проект")' in setup
+    assert 'QLineEdit(str(cloud_cfg.get("repository") or APP_REPOSITORY))' not in setup
+
+
+def test_agents_page_has_packaged_icon_and_updates_are_last():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
+    nav = main.split("NAV_ITEMS = [", 1)[1].split("]", 1)[0]
+    assert nav.index('("Агенты", "agents")') < nav.index('("Обновление", "update")')
+    build_order = main.split("self._build_overview_page()", 1)[1].split("shell_layout.addWidget(sidebar)", 1)[0]
+    assert build_order.index("self._build_agents_page()") < build_order.index("self._build_update_page()")
+    assert '"agents.svg"' in spec
+
+
+def test_agent_secret_table_uses_light_and_dark_theme_palette():
+    root = Path(__file__).resolve().parents[1]
+    agents = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
+    theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+    assert 'secrets_group.setObjectName("AgentSecretsGroup")' in agents
+    assert 'self.secrets_table.setObjectName("AgentSecretsTable")' in agents
+    assert "QGroupBox#AgentSecretsGroup" in theme
+    assert "QTableWidget#AgentSecretsTable" in theme
+    assert "{p['surface']}" in theme and "{p['surface_alt']}" in theme and "{p['input']}" in theme
+
+
+def test_user_facing_agent_editor_copy_has_no_service_or_language_branding():
+    root = Path(__file__).resolve().parents[1]
+    agents = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
+    for forbidden in ("Инструкция для ChatGPT", "GitHub", "ChatGPT", "Python", "Питон"):
+        assert forbidden not in agents
