@@ -52,7 +52,7 @@ def build_agent_catalog(cloud_config: dict, *, agents_root: Path | None = None) 
                         for node in ast.walk(run_function)
                     )
                 )
-        except (OSError, UnicodeDecodeError, ValueError):
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
             script_available = False
             module_ready = False
         public_agents.append({
