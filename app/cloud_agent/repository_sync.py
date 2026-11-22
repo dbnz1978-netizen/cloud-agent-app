@@ -22,6 +22,12 @@ MAX_PACKAGE_BYTES = 100 * 1024 * 1024
 PROTECTED_RUNTIME_REPOSITORIES = frozenset({"dbnz1978-netizen/chatgpt-cloud-agent"})
 
 
+def is_protected_runtime_repository(repository: str) -> bool:
+    """Return whether a repository is reserved for Cloud Agent queue transport/results."""
+    normalized = str(repository or "").strip().casefold()
+    return normalized in PROTECTED_RUNTIME_REPOSITORIES
+
+
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -140,8 +146,7 @@ class RepositorySynchronizer:
             pass
 
     def _assert_sync_allowed(self) -> None:
-        repository = str(self.github.repository or "").strip().casefold()
-        if repository in PROTECTED_RUNTIME_REPOSITORIES:
+        if is_protected_runtime_repository(self.github.repository):
             raise GitHubError(
                 "Prompt/package synchronization is disabled for the protected Cloud Agent runtime queue repository. "
                 "The repository is reserved for job transport and results; use the application release to update prompts."
