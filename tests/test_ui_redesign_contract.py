@@ -204,7 +204,7 @@ def test_streams_expose_repository_sizes_and_protected_completed_cleanup():
     assert "build_completed_cleanup_plan" in streams
     assert "expected_head_sha=head" in streams
     assert "repository_write_lock" in streams
-    assert '"inbox/"' in maintenance and '"running/"' in maintenance
+    assert 'f"inbox/{marker}"' in maintenance and 'f"running/{marker}"' in maintenance
     assert "repository_write_lock(repository, branch)" in agent
     assert "_repository_locks.setdefault" in locks
 
@@ -399,7 +399,7 @@ def test_navigation_and_primary_instruction_icons_use_requested_colors():
     assert 'stroke="#3978E8"' in streams
     assert 'stroke="#3978E8"' in instructions
     assert 'stroke="#FFFFFF"' in white_instructions
-    assert 'resource_path("app", "ui", "icons", "instructions-white.svg")' in main
+    assert 'resource_path("app", "ui", "icons", "instructions-white.svg")' not in main
 
 
 def test_activity_dot_has_theme_aware_style():
