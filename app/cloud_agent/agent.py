@@ -19,7 +19,7 @@ from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.github_client import GitHubClient, GitHubError
 from app.cloud_agent.streams import resolve_runtime_streams, route_stream
 from app.core.config import ConfigStore, normalize_poll_seconds
-from app.core.agents import resolve_agent_for_job
+from app.core.agents import resolve_agent_for_job, normalize_agent_records
 from app.core.agent_workspace import agent_script_path, ensure_agent_workspace, build_agent_runner_code
 from app.cloud_agent.agent_catalog import AGENT_CATALOG_PATH, build_agent_catalog, serialize_agent_catalog
 from app.core.paths import APP_ROOT, AGENTS_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH, SANDBOX_ROOT
