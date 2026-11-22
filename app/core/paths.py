@@ -35,6 +35,7 @@ LOG_PATH = APP_ROOT / "cloud_agent.log"
 STATS_PATH = APP_ROOT / "cloud_agent_stats.json"
 CONTROL_PATH = APP_ROOT / "cloud_agent_control.json"
 JOBS_ROOT = APP_ROOT / "jobs"
+AGENTS_ROOT = APP_ROOT / "agents"
 DATA_ROOT = APP_ROOT / "data"
 VAULT_ROOT = DATA_ROOT / "vault"
 VAULT_PATH = VAULT_ROOT / "secrets.vault"
@@ -44,7 +45,7 @@ BACKUPS_ROOT = APP_ROOT / "backups"
 CACHE_ROOT = APP_ROOT / "cache"
 
 for _directory in (
-    SANDBOX_ROOT, JOBS_ROOT, DATA_ROOT, VAULT_ROOT, AGENT_CONFIG_ROOT,
+    SANDBOX_ROOT, JOBS_ROOT, AGENTS_ROOT, DATA_ROOT, VAULT_ROOT, AGENT_CONFIG_ROOT,
     FILES_ROOT, BACKUPS_ROOT, CACHE_ROOT,
 ):
     _directory.mkdir(parents=True, exist_ok=True)
