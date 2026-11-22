@@ -314,6 +314,8 @@ class GitHubClient:
                 raise GitHubError("Cannot initialize an empty GitHub repository: no workspace file is available for the first commit")
             seed_path = seed_candidates[0]
             seed_data = normalized.pop(seed_path)
+            if len(seed_data) > 50 * 1024 * 1024:
+                raise GitHubError(f"Sync file exceeds 50 MiB: {seed_path}")
             seed_result = None
             for attempt in range(3):
                 try:
@@ -385,10 +387,9 @@ class GitHubClient:
                 "sha": commit["sha"], "force": False,
             })
         else:
-            # First commit in a genuinely empty repository creates the branch ref.
-            self._request("POST", "git/refs", json={
-                "ref": f"refs/heads/{self.branch}", "sha": commit["sha"],
-            })
+            # Creating the first reference in an empty GitHub repository is
+            # rejected by GitHub; the Contents API bootstrap above must create it.
+            raise GitHubError("Cannot create a Git reference in an empty repository; initialize the first file through the Contents API")
         return {"commit": commit.get("sha"), "files": sorted(normalized), "deleted": deletions}
 
     @staticmethod

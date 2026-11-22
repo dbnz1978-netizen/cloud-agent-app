@@ -332,7 +332,7 @@ def test_github_client_initializes_empty_repository_through_contents_api_before_
             "files": ["README.md", "templates/START_HERE.md"],
             "deleted": [],
         }
-        assert any(method == "PUT" and path == "README.md" for method, path, _kwargs in calls)
+        assert ("PUT", "README.md", calls[2][2]) in calls
         assert not any(method == "POST" and path == "git/refs" for method, path, _kwargs in calls)
     finally:
         client.close()
