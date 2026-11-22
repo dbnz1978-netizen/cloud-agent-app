@@ -99,6 +99,7 @@ class GitHubClient:
             "full_name": repo.get("full_name"),
             "private": bool(repo.get("private")),
             "default_branch": repo.get("default_branch") or self.branch,
+            "size_kb": max(0, int(repo.get("size") or 0)),
             "can_read": bool(permissions.get("pull", True)),
             "can_write": bool(permissions.get("push", False)),
         }
