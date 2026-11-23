@@ -7,7 +7,7 @@ declare(strict_types=1);
  * This file is deliberately standalone and independent of the main handler.
  * It manages exactly three PHP files in the Cloud Agent namespace.
  */
-const DCH_UPDATER_VERSION = '1.3.0';
+const DCH_UPDATER_VERSION = '1.3.1';
 const DCH_UPDATER_MANAGED_FILES = [
     'cloud-agent/handler_security.php',
     'cloud-agent/handler.php',
