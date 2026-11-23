@@ -4,7 +4,7 @@ import base64
 import json
 from pathlib import Path
 
-from app.core.secret_store import configure_default_vault, lock_vault
+from app.core.secret_store import configure_default_vault, lock_vault, protect_secret
 from app.sandbox.bootstrap import (
     read_saved_key, read_saved_updater_key, save_key, save_updater_key,
     clear_saved_updater_key,
