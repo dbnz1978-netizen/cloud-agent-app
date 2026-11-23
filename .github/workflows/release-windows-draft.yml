@@ -244,7 +244,8 @@ jobs:
           target_commitish: ${{ github.sha }}
           draft: false
           prerelease: false
-          generate_release_notes: true
+          generate_release_notes: false
+          body_path: release_notes/${{ steps.meta.outputs.tag }}.md
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
