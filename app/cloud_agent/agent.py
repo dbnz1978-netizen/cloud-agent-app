@@ -22,14 +22,13 @@ from app.core.config import ConfigStore
 from app.core.agents import resolve_agent_for_job, normalize_agent_records, validate_agent_public_text
 from app.core.agent_workspace import agent_script_path, ensure_agent_workspace, build_agent_runner_code
 from app.cloud_agent.agent_catalog import AGENT_CATALOG_PATH, build_agent_catalog, serialize_agent_catalog
-from app.core.paths import APP_ROOT, AGENTS_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH, SANDBOX_ROOT
+from app.core.paths import APP_ROOT, AGENTS_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH
 from app.core.statistics import AgentStatistics
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.core.process_lifecycle import ChildProcessSupervisor
 from app.core.secret_store import unprotect_secret
 from app.core.speech import SpeechNotifier
 from app.sandbox.controller import SandboxController
-from app.sandbox.bootstrap import read_saved_key
 
 def _available_memory_bytes() -> int:
     """Return an OS-reported estimate of currently available physical memory."""
@@ -233,7 +232,6 @@ class CloudAgent:
         # Credentials and repositories are owned by individual stream records.
         self.repository = ""
         self.branch = DEFAULT_BRANCH
-        self.primary_token = ""
         self.github: GitHubClient | None = None
         self._last_agent_catalog_revisions: dict[str, str] = {}
         self._stream_clients: list[GitHubClient] = []
@@ -796,8 +794,7 @@ class CloudAgent:
 
     def _prepare_streams(self) -> list[dict]:
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        main_handler = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-        runtime_streams = resolve_runtime_streams(cloud_cfg, "", main_handler)
+        runtime_streams = resolve_runtime_streams(cloud_cfg)
         available: list[dict] = []
         for stream in runtime_streams:
             client = None
