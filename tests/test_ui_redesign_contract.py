@@ -42,8 +42,8 @@ def test_main_window_keeps_core_actions_and_adds_navigation_theme_toggle():
 def test_settings_dialog_preserves_github_and_speech_controls_in_tabs():
     source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
     for item in [
-        "class SettingsDialog(QDialog):", "self.tabs.addTab(connection_page, \"Подключение\")",
-        "self.tabs.addTab(voice_page, \"Голос\")", "self.github_token",
+        "class SettingsDialog(QDialog):", "self.tabs.addTab(_scrollable_page(connection_page, self.tabs), \"Подключение\")",
+        "self.tabs.addTab(_scrollable_page(voice_page, self.tabs), \"Голос\")", "self.github_token",
         "self.repository_input", "self.speech_rate", "self.speech_volume",
         "self._save_and_accept", "self.speech.test(volume=self.speech_volume.value(), rate=self.speech_rate.value())",
     ]:
@@ -435,7 +435,8 @@ def test_vault_page_is_removed_and_agent_editor_contains_secrets_and_local_code_
     assert "Хранилище" not in main.split("NAV_ITEMS = [", 1)[1].split("]", 1)[0]
     assert "Секреты агента — только на этом компьютере" in agents
     assert "protect_secret(secret_value" in agents
-    assert "Открыть код агента" in agents
+    assert 'self.open_code_button = QPushButton("Код")' in agents
+    assert "Открыть локальную папку с кодом агента" in agents
     assert "ensure_agent_workspace" in agents
     assert "vault.svg" not in spec
 
@@ -518,8 +519,11 @@ def test_agent_secret_block_places_note_before_add_button_and_uses_remove_glyph(
     remove = agents.index('button = QPushButton("×")')
     assert note < add < remove
     assert 'button.setToolTip("Удалить секрет")' in agents
-    assert 'self.export_button = QPushButton("Экспорт")' in agents
-    assert 'self.import_button = QPushButton("Импорт")' in agents
+    assert 'self.export_button = QPushButton()' in agents
+    assert 'self.import_button = QPushButton()' in agents
+    assert "SP_DialogSaveButton" in agents and "SP_DialogOpenButton" in agents
+    assert 'self.export_button.setAccessibleName("Экспорт агента")' in agents
+    assert 'self.import_button.setAccessibleName("Импорт агента")' in agents
 
 
 
