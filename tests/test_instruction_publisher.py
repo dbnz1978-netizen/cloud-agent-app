@@ -4,6 +4,9 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
+from app.cloud_agent.github_client import GitHubError
 from app.cloud_agent.instruction_publisher import publish_instruction_bundle
 
 
@@ -74,31 +77,21 @@ def _make_bundle(root: Path, version: str = "1.2.2") -> Path:
     return root
 
 
-def test_instruction_publisher_targets_selected_repo_and_keeps_queue_files(tmp_path):
+def test_instruction_publisher_preserves_existing_user_instruction_file_and_queue(tmp_path):
     from app.updater.instructions import INSTRUCTIONS_DIRECTORY
 
     old_path = f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md"
-    old = b"old instruction text"
+    old = b"custom site-specific operating instructions"
     queue_file = "inbox/keep-this-job.json"
     gh = FakeGitHub({old_path: old, queue_file: b'{"job_id":"keep"}'})
-    backup_root = tmp_path / "backups"
 
-    result = publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle"), backup_root)
+    with pytest.raises(GitHubError, match="не будут перезаписаны|не будет перезаписан"):
+        publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle"), tmp_path / "backups")
 
-    assert result["status"] == "published"
-    assert result["verified"] is True
-    assert result["verified_files"] == 9
-    assert result["instruction_version"] == "1.2.2"
-    assert result["repository"] == "other-owner/private-queue"
-    assert result["branch"] == "work"
-    assert len(result["written"]) == 9
-    assert result["backed_up"] == [old_path]
-    target_manifest = json.loads(gh.files[f"{INSTRUCTIONS_DIRECTORY}/manifest.json"])
-    assert target_manifest["source_repository"] == "other-owner/private-queue"
-    assert target_manifest["source_branch"] == "work"
+    assert gh.files[old_path] == old
     assert gh.files[queue_file] == b'{"job_id":"keep"}'
-    saved = list(backup_root.rglob("START_HERE.md"))
-    assert len(saved) == 1 and saved[0].read_bytes() == old
+    assert f"{INSTRUCTIONS_DIRECTORY}/manifest.json" not in gh.files
+    assert gh.commits == []
 
 
 def test_instruction_publisher_does_not_create_commit_when_bundle_is_current(tmp_path):
