@@ -42,7 +42,12 @@ datas += [
     )
     for name in dch_component_files
 ]
-icon_names = ("overview.svg", "agents.svg", "streams.svg", "sync.svg", "instructions.svg", "instructions-white.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg", "update.svg")
+icon_names = (
+    "overview.svg", "agents.svg", "streams.svg", "sync.svg", "instructions.svg",
+    "instructions-white.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg",
+    "update.svg", "settings-white.svg", "status-active.svg", "status-ready.svg",
+    "status-waiting.svg",
+)
 datas += [(f"app/ui/icons/{name}", "app/ui/icons") for name in icon_names]
 datas += [("VERSION", ".")]
 hiddenimports = ["PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtSvg", "requests", "cryptography.hazmat.bindings._rust"]

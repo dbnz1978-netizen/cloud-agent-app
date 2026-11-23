@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -8,14 +9,14 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QThread, QTimer, Qt, QUrl, Signal, QSize
+from PySide6.QtCore import QIODevice, QLockFile, QSaveFile, QThread, QTimer, Qt, QUrl, Signal, QSize
 from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
     QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressDialog, QProgressBar, QPushButton,
     QSystemTrayIcon, QVBoxLayout, QWidget, QGroupBox, QSlider, QHBoxLayout,
     QFrame, QStackedWidget, QButtonGroup, QTabWidget, QGridLayout, QInputDialog,
-    QScrollArea,
+    QScrollArea, QFileDialog,
 )
 
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
@@ -1260,7 +1261,10 @@ class MainWindow(QMainWindow):
         label.setObjectName(object_name)
         return label
 
-    def _card(self, title: str, value: str, detail: str, glyph: str = "•") -> QFrame:
+    def _card(
+        self, title: str, value: str, detail: str, glyph: str = "•",
+        icon_name: str | None = None,
+    ) -> QFrame:
         frame = QFrame()
         frame.setObjectName("Card")
         frame.setMinimumHeight(132)
@@ -1268,8 +1272,16 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(5)
         top = QHBoxLayout()
-        icon = QLabel(glyph)
-        icon.setStyleSheet("font-size: 23pt; color: #3978E8; font-weight: 650;")
+        icon = QLabel()
+        if icon_name:
+            icon.setObjectName("StatusCardIcon")
+            icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            icon.setFixedSize(40, 40)
+            icon_path = resource_path("app", "ui", "icons", icon_name)
+            icon.setPixmap(QIcon(str(icon_path)).pixmap(QSize(36, 36)))
+        else:
+            icon.setText(glyph)
+            icon.setStyleSheet("font-size: 23pt; color: #3978E8; font-weight: 650;")
         top.addWidget(icon)
         top.addStretch(1)
         layout.addLayout(top)
@@ -1335,10 +1347,21 @@ class MainWindow(QMainWindow):
         cards = QHBoxLayout()
         cards.setSpacing(14)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        self.github_card = self._card("Подключение", "Активно", f"{cloud_cfg.get('repository') or 'Не настроено'}", "◈")
-        self.sandbox_card = self._card("Локальное выполнение", "Готово", "Задания и работа с файлами", "▣")
+        self.github_card = self._card(
+            "Подключение", "Активно",
+            f"{cloud_cfg.get('repository') or 'Не настроено'}",
+            icon_name="status-active.svg",
+        )
+        self.sandbox_card = self._card(
+            "Локальное выполнение", "Готово", "Задания и работа с файлами",
+            icon_name="status-ready.svg",
+        )
         poll_seconds = normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15))
-        self.queue_card = self._card("Очередь заданий", "Ожидание", f"Получение заданий каждые {poll_seconds} секунд", "≡")
+        self.queue_card = self._card(
+            "Очередь заданий", "Ожидание",
+            f"Получение заданий каждые {poll_seconds} секунд",
+            icon_name="status-waiting.svg",
+        )
         for card in (self.github_card, self.sandbox_card, self.queue_card):
             cards.addWidget(card, 1)
         layout.addLayout(cards)
@@ -1372,8 +1395,17 @@ class MainWindow(QMainWindow):
         self.log_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "logs.svg"))))
         self.log_button.setIconSize(QSize(28, 28))
         self.log_button.clicked.connect(self.open_log)
-        actions.addWidget(self.settings_button)
-        actions.addWidget(self.log_button)
+        self.updater_download_button = QPushButton("Скачать updater.php")
+        self.updater_download_button.setObjectName("DownloadUpdaterButton")
+        self.updater_download_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "update.svg"))))
+        self.updater_download_button.setIconSize(QSize(22, 22))
+        self.updater_download_button.setToolTip(
+            "Сохранить встроенный и проверенный updater.php для первоначальной установки на новый сайт."
+        )
+        self.updater_download_button.clicked.connect(self._download_site_updater)
+        for button in (self.settings_button, self.log_button, self.updater_download_button):
+            button.setMinimumHeight(42)
+            actions.addWidget(button)
         actions.addStretch(1)
         layout.addLayout(actions)
 
@@ -1487,6 +1519,7 @@ class MainWindow(QMainWindow):
         self.streams_page.busyChanged.connect(self._on_streams_busy_changed)
         self.streams_page.retryInstructionsRequested.connect(self._retry_instruction_publication)
         self.streams_page.workerSettingsChanged.connect(self._on_stream_worker_settings_changed)
+        self.streams_page.downloadUpdaterRequested.connect(self._download_site_updater)
         self.pages.addWidget(_scrollable_page(self.streams_page, self.pages))
 
     def _on_streams_busy_changed(self, busy: bool) -> None:
@@ -2884,6 +2917,77 @@ class MainWindow(QMainWindow):
     def _build_agents_page(self) -> None:
         self.agents_page = AgentsPage(self.config, self)
         self.pages.addWidget(_scrollable_page(self.agents_page, self.pages))
+
+    def _download_site_updater(self) -> None:
+        """Save the checksum-verified bootstrap updater bundled with this app."""
+        bundle_root = resource_path("server_components", "dch_site_handler")
+        try:
+            manifest_path = bundle_root / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            entry = manifest.get("files", {}).get("cloud-agent/updater.php")
+            if not isinstance(entry, dict):
+                raise RuntimeError("В манифесте PHP-компонентов отсутствует updater.php.")
+            relative_path = Path(str(entry.get("path") or ""))
+            if relative_path.is_absolute() or not relative_path.parts or ".." in relative_path.parts:
+                raise RuntimeError("В манифесте указан небезопасный путь updater.php.")
+            root_resolved = bundle_root.resolve()
+            source = (bundle_root / relative_path).resolve()
+            if not source.is_relative_to(root_resolved) or not source.is_file():
+                raise RuntimeError("В комплекте приложения не найден встроенный updater.php.")
+            contents = source.read_bytes()
+            expected_sha256 = str(entry.get("sha256") or "").lower()
+            actual_sha256 = hashlib.sha256(contents).hexdigest()
+            if len(expected_sha256) != 64 or actual_sha256 != expected_sha256:
+                raise RuntimeError("Контрольная сумма встроенного updater.php не совпадает с манифестом. Скачивание отменено.")
+        except Exception as exc:
+            QMessageBox.critical(self, "Не удалось подготовить updater.php", str(exc))
+            logging.exception("Could not verify bundled DCH updater.php")
+            return
+
+        downloads = Path.home() / "Downloads"
+        if not downloads.is_dir():
+            downloads = Path.home()
+        filename, _selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Сохранить начальный PHP-обновлятор",
+            str(downloads / "updater.php"),
+            "PHP-файлы (*.php)",
+        )
+        if not filename:
+            return
+        destination = Path(filename)
+        if destination.name.lower() != "updater.php":
+            QMessageBox.warning(
+                self,
+                "Неверное имя файла",
+                "Для установки на хостинг файл должен называться updater.php. Повтори сохранение и оставь предложенное имя.",
+            )
+            return
+        destination = destination.with_name("updater.php")
+        output = QSaveFile(str(destination))
+        if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+            QMessageBox.warning(self, "Не удалось сохранить updater.php", output.errorString())
+            return
+        try:
+            written = output.write(contents)
+            if written != len(contents):
+                error = output.errorString() or "Записан не весь файл."
+                output.cancelWriting()
+                raise OSError(error)
+            if not output.commit():
+                raise OSError(output.errorString() or "Не удалось завершить безопасное сохранение файла.")
+        except Exception as exc:
+            output.cancelWriting()
+            QMessageBox.warning(self, "Не удалось сохранить updater.php", str(exc))
+            return
+
+        QMessageBox.information(
+            self,
+            "Файл updater.php сохранён",
+            f"Файл сохранён и проверен по SHA-256:\n{destination}\n\n"
+            "Загрузи его на хостинг в папку /cloud-agent/ с тем же именем updater.php.",
+        )
+        logging.info("Bundled DCH updater.php exported to %s (sha256=%s)", destination, actual_sha256)
 
     def open_log(self) -> None:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)

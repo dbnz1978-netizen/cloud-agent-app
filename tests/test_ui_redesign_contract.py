@@ -837,3 +837,63 @@ def test_overview_progress_indicator_and_status_text_are_horizontally_responsive
     assert "page.setMinimumWidth(0)" in overview
     assert "hero.setMinimumWidth(0)" in overview
     assert "self.agent_progress.setMinimumWidth(0)" in overview
+
+
+def test_button_borders_keep_consistent_geometry_in_every_interaction_state():
+    for name in ("light", "dark"):
+        qss = stylesheet(name)
+        base = qss.split("QPushButton {", 1)[1].split("}", 1)[0]
+        hover = qss.split("QPushButton:hover {", 1)[1].split("}", 1)[0]
+        pressed = qss.split("QPushButton:pressed {", 1)[1].split("}", 1)[0]
+        focus = qss.split("QPushButton:focus {", 1)[1].split("}", 1)[0]
+        assert "margin: 1px" in base
+        assert "border: 1px solid" in base
+        assert "border: 1px solid" in hover
+        assert "border: 1px solid" in pressed
+        assert "border: 1px solid" in focus
+
+
+def test_stream_parameters_button_is_persistently_red_in_both_themes():
+    for name in ("light", "dark"):
+        qss = stylesheet(name)
+        base = qss.split("QPushButton#StreamParametersButton {", 1)[1].split("}", 1)[0]
+        hover = qss.split("QPushButton#StreamParametersButton:hover {", 1)[1].split("}", 1)[0]
+        pressed = qss.split("QPushButton#StreamParametersButton:pressed {", 1)[1].split("}", 1)[0]
+        assert "background: #D92D3A" in base
+        assert "color: #FFFFFF" in base
+        assert "border: 1px solid" in base
+        assert "background: #C62836" in hover
+        assert "color: #FFFFFF" in hover
+        assert "background: #A61F2A" in pressed
+
+
+def test_updater_php_download_is_available_on_overview_and_streams_and_integrity_checked():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    manifest = __import__("json").loads(
+        (root / "server_components" / "dch_site_handler" / "manifest.json").read_text(encoding="utf-8")
+    )
+    updater = manifest["files"]["cloud-agent/updater.php"]
+    updater_path = root / "server_components" / "dch_site_handler" / updater["path"]
+    import hashlib
+    assert hashlib.sha256(updater_path.read_bytes()).hexdigest() == updater["sha256"]
+    assert "def _download_site_updater(self)" in main
+    assert "QSaveFile" in main and "QFileDialog.getSaveFileName" in main
+    assert "hashlib.sha256(contents).hexdigest()" in main
+    assert 'self.updater_download_button = QPushButton("Скачать updater.php")' in main
+    assert "downloadUpdaterRequested.connect(self._download_site_updater)" in main
+    assert "downloadUpdaterRequested = Signal()" in streams
+    assert 'self.download_updater_button = QPushButton("Скачать updater.php")' in streams
+    assert "self.downloadUpdaterRequested.emit" in streams
+
+
+def test_overview_status_cards_use_larger_semantic_icons():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
+    for icon in ("status-active.svg", "status-ready.svg", "status-waiting.svg"):
+        assert f'icon_name="{icon}"' in main
+        assert f'"{icon}"' in spec
+    assert "QSize(36, 36)" in main
+    assert "QLabel#StatusCardIcon" in stylesheet("light")

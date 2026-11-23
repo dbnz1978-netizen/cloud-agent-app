@@ -4,7 +4,10 @@ import uuid
 import re
 import logging
 
-from PySide6.QtCore import Qt, Signal, QThread, QTimer
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal, QThread, QTimer, QSize
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox,
     QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
@@ -394,6 +397,7 @@ class StreamsPage(QWidget):
     streamsChanged = Signal()
     syncRequested = Signal()
     busyChanged = Signal(bool)
+    downloadUpdaterRequested = Signal()
     retryInstructionsRequested = Signal()
     workerSettingsChanged = Signal()
 
@@ -487,6 +491,9 @@ class StreamsPage(QWidget):
         actions.setContentsMargins(0, 7, 0, 0)
         actions.setSpacing(8)
         self.copy_button = QPushButton("Параметры")
+        self.copy_button.setObjectName("StreamParametersButton")
+        self.copy_button.setIcon(QIcon(str(Path(__file__).resolve().parent / "icons" / "settings-white.svg")))
+        self.copy_button.setIconSize(QSize(18, 18))
         self.copy_button.setToolTip("Копировать параметры выбранного рабочего потока")
         self.copy_button.clicked.connect(self._copy_selected)
         self.add_button = QPushButton("Добавить поток")
@@ -524,6 +531,11 @@ class StreamsPage(QWidget):
             "При необходимости установить встроенный комплект и проверить работу API."
         )
         self.server_components_button.clicked.connect(self._sync_server_components)
+        self.download_updater_button = QPushButton("Скачать updater.php")
+        self.download_updater_button.setToolTip(
+            "Скачать встроенный проверенный файл updater.php для добавления нового сайта."
+        )
+        self.download_updater_button.clicked.connect(self.downloadUpdaterRequested.emit)
         self.sync_button = QPushButton("Синхронизировать рабочие репозитории")
         self.sync_button.setToolTip("Обновить управляемые файлы и папки комплекта приложения во всех дополнительных потоках.")
         self.sync_button.clicked.connect(self.syncRequested.emit)
@@ -531,13 +543,19 @@ class StreamsPage(QWidget):
         maintenance_row.addWidget(self.cleanup_button)
         maintenance_row.addWidget(self.server_components_button)
         maintenance_row.addStretch(1)
+        download_row = QHBoxLayout()
+        download_row.setSpacing(8)
+        download_row.addWidget(self.download_updater_button)
+        download_row.addStretch(1)
         sync_row.addWidget(self.sync_button)
         sync_row.addStretch(1)
         maintenance_actions.addLayout(maintenance_row)
+        maintenance_actions.addLayout(download_row)
         maintenance_actions.addLayout(sync_row)
         self.storage_button.setMinimumHeight(36)
         self.cleanup_button.setMinimumHeight(36)
         self.server_components_button.setMinimumHeight(36)
+        self.download_updater_button.setMinimumHeight(36)
         self.sync_button.setMinimumHeight(36)
         root.addWidget(self.maintenance_panel)
 

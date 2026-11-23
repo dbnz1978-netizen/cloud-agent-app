@@ -64,6 +64,7 @@ def stylesheet(theme: str = "light") -> str:
     QLabel#CardTitle {{ font-size: 11pt; font-weight: 650; }}
     QLabel#CardValue {{ font-size: 14pt; font-weight: 650; }}
     QLabel#StatusValue {{ font-size: 13pt; font-weight: 650; }}
+    QLabel#StatusCardIcon {{ background: transparent; padding: 0; }}
     QLabel#PollIntervalValue {{ color: {p['accent']}; background: {p['accent_soft']}; border: 1px solid {p['border']}; border-radius: 9px; padding: 5px 11px; font-size: 12pt; font-weight: 700; }}
     QLabel#PollIntervalEndpoint {{ color: {p['muted']}; font-size: 9pt; }}
     QWidget#PollIntervalControl {{ background: transparent; border: 0; }}
@@ -72,19 +73,24 @@ def stylesheet(theme: str = "light") -> str:
     QFrame#SoftCard {{ background: {p['surface_alt']}; border: 1px solid {p['border']}; border-radius: 12px; }}
     QFrame#WarningCard {{ background: {p['warning_soft']}; border: 1px solid {p['warning']}; border-radius: 12px; }}
     QPushButton#HelpIcon {{ min-width: 18px; max-width: 18px; min-height: 18px; max-height: 18px; border-radius: 9px; border: 1px solid {p['border']}; background: {p['surface_alt']}; color: {p['muted']}; padding: 0; margin: 0; font-size: 8pt; font-weight: 700; text-align: center; }}
-    QPushButton#HelpIcon:hover {{ border-color: {p['accent']}; color: {p['accent']}; background: {p['accent_soft']}; }}
-    QPushButton#LinkButton {{ background: transparent; border: 0; color: {p['accent']}; text-align: left; padding: 4px 2px; }}
-    QPushButton#LinkButton:hover {{ color: {p['accent_hover']}; text-decoration: underline; }}
-    QPushButton {{ background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 9px; padding: 9px 15px; min-height: 20px; }}
-    QPushButton:hover {{ background: {p['surface_alt']}; border-color: {p['accent']}; }}
-    QPushButton:pressed {{ background: {p['selection']}; }}
-    QPushButton:disabled {{ color: {p['muted']}; background: {p['surface_alt']}; border-color: {p['border']}; }}
+    QPushButton#HelpIcon:hover {{ border: 1px solid {p['accent']}; color: {p['accent']}; background: {p['accent_soft']}; }}
+    QPushButton#LinkButton {{ background: transparent; border: 0; color: {p['accent']}; text-align: left; padding: 4px 2px; margin: 0; }}
+    QPushButton#LinkButton:hover {{ color: {p['accent_hover']}; text-decoration: underline; border: 0; }}
+    QPushButton {{ background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 9px; padding: 9px 15px; min-height: 20px; margin: 1px; }}
+    QPushButton:hover {{ background: {p['surface_alt']}; color: {p['text']}; border: 1px solid {p['accent']}; }}
+    QPushButton:pressed {{ background: {p['selection']}; border: 1px solid {p['accent']}; }}
+    QPushButton:focus {{ border: 1px solid {p['accent']}; }}
+    QPushButton:disabled {{ color: {p['muted']}; background: {p['surface_alt']}; border: 1px solid {p['border']}; }}
     QPushButton[primary="true"] {{ background: {p['accent']}; color: {'#14233D' if theme == 'dark' else '#FFFFFF'}; border: 1px solid {p['accent']}; font-weight: 650; }}
-    QPushButton[primary="true"]:hover {{ background: {p['accent_hover']}; }}
-    QPushButton[nav="true"] {{ text-align: left; padding: 12px 14px; border: 0; border-radius: 10px; background: transparent; color: {p['muted']}; min-height: 28px; font-size: 12pt; font-weight: 600; }}
-    QPushButton[nav="true"]:hover {{ background: {p['surface_alt']}; color: {p['text']}; }}
-    QPushButton[nav="true"]:checked {{ background: {p['accent_soft']}; color: {p['accent']}; font-weight: 650; }}
-    QPushButton#AgentSecretRemoveButton {{ background: transparent; color: {p['danger']}; border: 0; border-radius: 14px; padding: 0; min-height: 0; max-width: 28px; font-size: 18pt; font-weight: 500; }}
+    QPushButton[primary="true"]:hover {{ background: {p['accent_hover']}; color: {'#14233D' if theme == 'dark' else '#FFFFFF'}; border: 1px solid {p['accent_hover']}; }}
+    QPushButton[nav="true"] {{ text-align: left; padding: 12px 14px; border: 0; margin: 0; border-radius: 10px; background: transparent; color: {p['muted']}; min-height: 28px; font-size: 12pt; font-weight: 600; }}
+    QPushButton[nav="true"]:hover {{ background: {p['surface_alt']}; color: {p['text']}; border: 0; }}
+    QPushButton[nav="true"]:checked {{ background: {p['accent_soft']}; color: {p['accent']}; border: 0; font-weight: 650; }}
+    QPushButton#StreamParametersButton {{ background: #D92D3A; color: #FFFFFF; border: 1px solid #D92D3A; font-weight: 700; }}
+    QPushButton#StreamParametersButton:hover {{ background: #C62836; color: #FFFFFF; border: 1px solid #C62836; }}
+    QPushButton#StreamParametersButton:pressed {{ background: #A61F2A; color: #FFFFFF; border: 1px solid #A61F2A; }}
+    QPushButton#StreamParametersButton:disabled {{ background: #D92D3A; color: #FFFFFF; border: 1px solid #D92D3A; }}
+    QPushButton#AgentSecretRemoveButton {{ background: transparent; color: {p['danger']}; border: 0; margin: 0; border-radius: 14px; padding: 0; min-height: 0; max-width: 28px; font-size: 18pt; font-weight: 500; }}
     QPushButton#AgentSecretRemoveButton:hover {{ background: {p['surface_alt']}; color: {p['danger']}; border: 0; }}
     QPushButton#AgentSecretRemoveButton:pressed {{ background: {p['selection']}; color: {p['danger']}; border: 0; }}
     QPushButton#AgentSecretAddButton {{ padding: 7px 12px; min-height: 18px; }}
