@@ -6,8 +6,13 @@ import json
 from pathlib import Path, PurePosixPath
 
 
-EXPECTED_SCHEMA = "dch-site-handler-package/v2"
+EXPECTED_SCHEMA = "dch-site-handler-package/v3"
 EXPECTED_FILES = {
+    "cloud-agent/handler_security.php",
+    "cloud-agent/handler.php",
+    "cloud-agent/updater.php",
+}
+EXPECTED_MIGRATION_FILES = {
     "cloud-agent/handler_security.php",
     "cloud-agent/handler.php",
     "cloud-agent/updater.php",
@@ -57,24 +62,28 @@ def validate_bundle(root: Path) -> dict:
         if len(parts) != 3 or any(not part.isdigit() for part in parts):
             raise ValueError(f"Invalid semantic component version: {version!r}")
     final_files = _validate_group(root, manifest.get("files"), EXPECTED_FILES, "files")
+    migration_files = _validate_group(root, manifest.get("migration_files"), EXPECTED_MIGRATION_FILES, "migration_files")
     legacy_files = _validate_group(root, manifest.get("legacy_files"), EXPECTED_LEGACY_FILES, "legacy_files")
     return {
         "handler_version": versions[0],
         "updater_version": versions[1],
         "files": final_files,
+        "migration_files": migration_files,
         "legacy_files": legacy_files,
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify the namespaced Cloud Agent PHP bundle and SHA-256 manifests.")
+    parser = argparse.ArgumentParser(description="Verify the compact three-file Cloud Agent PHP bundle and migration resources.")
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     result = validate_bundle(args.root)
     print(
         "Cloud Agent component bundle verified: "
         f"handler {result['handler_version']}, updater {result['updater_version']}, "
-        f"{len(result['files'])} final files and {len(result['legacy_files'])} migration files."
+        f"{len(result['files'])} final files, "
+        f"{len(result['migration_files'])} transition files and "
+        f"{len(result['legacy_files'])} legacy bootstrap files."
     )
     return 0
 

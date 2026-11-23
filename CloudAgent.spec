@@ -19,9 +19,9 @@ dch_component_files = (
     "handler/handler_security.php",
     "handler/allowed_site_paths.example.json",
     "handler/README_handler_storage.txt",
-    "updater/dch-updater.php",
-    # The old root endpoint files are retained as a one-time bridge for
-    # websites whose updater still speaks the v1 three-file protocol.
+    "updater/updater.php",
+    # Temporary migration-only resources for existing v1.0/v1.1 installations.
+    # They are not deployed as an additional set on the hosting account.
     "compat/handler.php",
     "compat/handler_security.php",
     "compat/dch-updater.php",

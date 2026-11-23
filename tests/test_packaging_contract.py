@@ -89,8 +89,12 @@ def test_server_components_are_bundled_in_portable_app_and_verified_by_manifest(
         "manifest.json",
         "handler/handler.php",
         "handler/handler_security.php",
-        "updater/dch-updater.php",
+        "updater/updater.php",
     ):
         assert relative in spec
     assert "server_components/dch_site_handler" in spec
+    assert "compat/handler.php" in spec
+    assert "legacy/dch-updater.php" in spec
+    assert "EXPECTED_FILES" in validator
+    assert "EXPECTED_MIGRATION_FILES" in validator
     assert "hashlib.sha256" in validator

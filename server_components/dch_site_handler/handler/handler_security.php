@@ -307,7 +307,7 @@ function dch_verify_internal_private_http_block(string $baseDir, string $private
         throw new RuntimeException('Не удалось сформировать путь проверки внутреннего хранилища.');
     }
 
-    $scriptName = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_NAME'] ?? '/handler.php'));
+    $scriptName = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_NAME'] ?? '/cloud-agent/handler.php'));
     $scriptDir = dirname($scriptName);
     $scriptPrefix = ($scriptDir === '.' || $scriptDir === '/' || $scriptDir === '\\') ? '' : '/' . trim($scriptDir, '/');
     $probeExtensions = ['key', 'log', 'bak', 'tmp', 'php'];

@@ -33,7 +33,7 @@ jobs:
         run: python3 scripts/validate_server_component_bundle.py --root server_components/dch_site_handler
       - name: Lint PHP components
         run: |
-          php -l server_components/dch_site_handler/updater/dch-updater.php
+          php -l server_components/dch_site_handler/updater/updater.php
           php -l server_components/dch_site_handler/handler/handler.php
           php -l server_components/dch_site_handler/handler/handler_security.php
           php -l server_components/dch_site_handler/tests/test_updater.php

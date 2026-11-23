@@ -5,6 +5,7 @@ import hashlib
 import json
 import shutil
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -17,95 +18,135 @@ def _key(domain: str) -> str:
 
 
 class FakeResponse:
-    def __init__(self, payload: dict, status_code: int = 200):
+    def __init__(self, payload: dict | None, status_code: int = 200, text: str = ""):
         self.payload = payload
         self.status_code = status_code
-        self.text = json.dumps(payload)
+        self.text = text or (json.dumps(payload) if payload is not None else "")
 
     def json(self):
+        if self.payload is None:
+            raise ValueError("not JSON")
         return self.payload
 
 
 class FakeUpdaterSession:
-    def __init__(self, legacy_mode: bool = True):
-        self.legacy_mode = legacy_mode
-        self.files: dict[str, dict] = {}
-        self.previous: dict[str, dict] = {}
+    """Models the old root updater, the v1.14 six-file updater and the compact v1.2 updater."""
+
+    def __init__(self, mode: str = "v1.0", missing_file: str | None = None):
+        self.mode = mode
+        self.bundle = manager._load_bundle()
         self.calls: list[str] = []
         self.closed = False
-        if not legacy_mode:
-            for name in manager.MANAGED_FILES:
-                self.files[name] = self._missing_entry()
+        self.previous_mode = ""
+        self.previous_files: dict[str, dict] = {}
+        self.missing_file = missing_file
+        self.root_bridges = mode == "v1.1"
+        self.files = self._status_files(mode)
 
     @staticmethod
-    def _missing_entry() -> dict:
+    def _entry(digest: str, version: str | None = None) -> dict:
         return {
-            "exists": False, "readable": False, "size_bytes": None,
-            "sha256": None, "syntax_ok": False, "version": None,
+            "exists": True, "readable": True, "size_bytes": 123,
+            "sha256": digest, "syntax_ok": True, "version": version,
         }
 
-    def _set_file(self, name: str, digest: str, size: int, handler_version: str, updater_version: str):
-        self.files[name] = {
-            "exists": True, "readable": True, "size_bytes": size,
-            "sha256": digest, "syntax_ok": True,
-            "version": (
-                handler_version if name in {"handler.php", "cloud-agent/handler.php"}
-                else updater_version if name in {"dch-updater.php", "cloud-agent/updater.php"}
-                else None
-            ),
+    def _status_files(self, mode: str) -> dict[str, dict]:
+        if mode == "v1.0":
+            return {
+                name: self._entry(self.bundle["manifest"]["legacy_files"][name]["sha256"])
+                for name in manager.LEGACY_MANAGED_FILES
+            }
+        if mode == "v1.1":
+            files = {}
+            for name in manager.MIGRATION_FILES:
+                digest = self.bundle["manifest"]["migration_files"][name]["sha256"]
+                version = None
+                if name == "cloud-agent/handler.php":
+                    version = self.bundle["handler_version"]
+                elif name == "cloud-agent/updater.php":
+                    digest = self.bundle["manifest"]["legacy_files"]["dch-updater.php"]["sha256"]
+                    version = "1.1.0"
+                files[name] = self._entry(digest, version)
+            return files
+        files = {
+            name: self._entry(self.bundle["manifest"]["files"][name]["sha256"])
+            for name in manager.MANAGED_FILES
         }
+        if self.missing_file:
+            files[self.missing_file] = self._entry("0" * 64, "0.0.1")
+        return files
 
     def post(self, url, *, json: dict, headers: dict, timeout):
-        assert url.startswith("https://site.example/dch-updater.php")
         assert headers["X-DCH-Updater-Key"] == _key("site.example")
+        path = urlsplit(url).path
+        assert path in {manager.NEW_UPDATER_ENDPOINT, manager.OLD_UPDATER_ENDPOINT}
+        self.calls.append(f"{json['op']}:{path}")
+
+        if self.mode == "v1.0" and path == manager.NEW_UPDATER_ENDPOINT:
+            return FakeResponse(None, 404, "Not Found")
+
         operation = json["op"]
-        self.calls.append(operation)
         if operation == "status":
-            return FakeResponse({
-                "ok": True,
-                "updater_version": "1.0.0" if self.legacy_mode else "1.1.0",
-                "files": self.files,
-            })
+            version = {"v1.0": "1.0.0", "v1.1": "1.1.0", "v1.2": "1.2.0"}[self.mode]
+            return FakeResponse({"ok": True, "updater_version": version, "files": self.files})
+
         if operation == "install":
             payload = json["files"]
-            self.previous = dict(self.files)
-            if self.legacy_mode:
+            self.previous_mode = self.mode
+            self.previous_files = dict(self.files)
+            if self.mode == "v1.0":
+                assert path == manager.OLD_UPDATER_ENDPOINT
                 assert set(payload) == set(manager.LEGACY_MANAGED_FILES)
+                self.mode = "v1.1"
+                self.root_bridges = True
+                self.files = self._status_files("v1.1")
+            elif self.mode == "v1.1":
+                assert set(payload) == set(manager.MIGRATION_FILES)
+                self.mode = "v1.2"
+                self.files = self._status_files("v1.2")
             else:
                 assert set(payload) == set(manager.MANAGED_FILES)
+                self.mode = "v1.2"
+                # The deliberately corrupted/missing entry is repaired by this install.
+                self.missing_file = None
+                self.files = self._status_files("v1.2")
             for name, entry in payload.items():
-                content = base64.b64decode(entry["content_base64"], validate=True)
-                assert hashlib.sha256(content).hexdigest() == entry["sha256"]
-                self._set_file(name, entry["sha256"], len(content), json["handler_version"], json["updater_version"])
-            if self.legacy_mode:
-                # A fresh request executes the newly installed standalone updater.
-                self.legacy_mode = False
-                for name in manager.MANAGED_FILES:
-                    self.files.setdefault(name, self._missing_entry())
+                raw = base64.b64decode(entry["content_base64"], validate=True)
+                assert hashlib.sha256(raw).hexdigest() == entry["sha256"]
             return FakeResponse({"ok": True, "backup_id": "c" * 24})
+
+        if operation == "prune_legacy_bridges":
+            removed = ["handler.php", "handler_security.php", "dch-updater.php"] if self.root_bridges else []
+            self.root_bridges = False
+            return FakeResponse({"ok": True, "removed": removed, "preserved": []})
+
         if operation == "rollback":
-            self.files = self.previous
+            self.mode = self.previous_mode
+            self.files = self.previous_files
             return FakeResponse({"ok": True, "restored": list(self.files)})
+
         raise AssertionError(f"unexpected updater operation: {operation}")
 
     def close(self):
         self.closed = True
 
 
-def test_bundled_package_manifest_matches_final_and_legacy_php_files():
+def test_bundled_package_manifest_has_three_final_files_and_migration_resources():
     bundle = manager._load_bundle()
     assert bundle["handler_version"] == "2.3.0"
-    assert bundle["updater_version"] == "1.1.0"
+    assert bundle["updater_version"] == "1.2.0"
     assert set(bundle["files"]) == set(manager.MANAGED_FILES)
+    assert len(bundle["files"]) == 3
+    assert set(bundle["migration_files"]) == set(manager.MIGRATION_FILES)
     assert set(bundle["legacy_files"]) == set(manager.LEGACY_MANAGED_FILES)
-    for group in ("files", "legacy_files"):
+    for group in ("files", "migration_files", "legacy_files"):
         for name, content in bundle[group].items():
             expected = bundle["manifest"][group][name]["sha256"]
             assert hashlib.sha256(content).hexdigest() == expected
 
 
-def test_sync_site_migrates_old_updater_then_installs_namespaced_files():
-    session = FakeUpdaterSession(legacy_mode=True)
+def test_sync_site_migrates_v10_then_reduces_installation_to_three_files():
+    session = FakeUpdaterSession("v1.0")
     synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
 
     result = synchronizer.sync_site({
@@ -115,11 +156,39 @@ def test_sync_site_migrates_old_updater_then_installs_namespaced_files():
 
     assert result["status"] == "updated"
     assert result["handler_version"] == "2.3.0"
-    assert result["updater_version"] == "1.1.0"
+    assert result["updater_version"] == "1.2.0"
     assert result["api_check"]["status"] == "skipped"
     assert set(session.files) == set(manager.MANAGED_FILES)
-    assert session.calls == ["status", "install", "status", "install", "status"]
+    assert session.root_bridges is False
+    assert set(result["removed_bridges"]) == {"handler.php", "handler_security.php", "dch-updater.php"}
+    assert session.calls == [
+        f"status:{manager.NEW_UPDATER_ENDPOINT}",
+        f"status:{manager.OLD_UPDATER_ENDPOINT}",
+        f"install:{manager.OLD_UPDATER_ENDPOINT}",
+        f"status:{manager.OLD_UPDATER_ENDPOINT}",
+        f"install:{manager.OLD_UPDATER_ENDPOINT}",
+        f"status:{manager.NEW_UPDATER_ENDPOINT}",
+        f"prune_legacy_bridges:{manager.NEW_UPDATER_ENDPOINT}",
+    ]
     assert session.closed is True
+
+
+def test_sync_site_migrates_v114_six_file_installation_to_three_files():
+    session = FakeUpdaterSession("v1.1")
+    synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
+    result = synchronizer.sync_site({
+        "id": "main", "name": "Основной сайт", "domain": "site.example",
+        "updater_key": _key("site.example"),
+    })
+    assert result["status"] == "updated"
+    assert set(session.files) == set(manager.MANAGED_FILES)
+    assert session.root_bridges is False
+    assert session.calls == [
+        f"status:{manager.NEW_UPDATER_ENDPOINT}",
+        f"install:{manager.NEW_UPDATER_ENDPOINT}",
+        f"status:{manager.NEW_UPDATER_ENDPOINT}",
+        f"prune_legacy_bridges:{manager.NEW_UPDATER_ENDPOINT}",
+    ]
 
 
 def test_sync_site_does_not_contact_hosting_before_updater_key_is_configured():
@@ -132,37 +201,40 @@ def test_sync_site_does_not_contact_hosting_before_updater_key_is_configured():
     assert session.calls == []
 
 
-def test_sync_site_installs_namespaced_files_when_new_updater_is_already_present():
-    session = FakeUpdaterSession(legacy_mode=False)
-    synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
-    result = synchronizer.sync_site({
-        "id": "main", "name": "Основной сайт", "domain": "site.example",
-        "updater_key": _key("site.example"),
-    })
-    assert result["status"] == "updated"
-    assert session.calls == ["status", "install", "status"]
-    assert set(session.files) == set(manager.MANAGED_FILES)
-
-
-def test_sync_site_reinstalls_a_file_when_remote_hash_is_wrong():
-    session = FakeUpdaterSession(legacy_mode=False)
-    for name in manager.MANAGED_FILES:
-        session.files[name] = {
-            "exists": True, "readable": True, "syntax_ok": True,
-            "sha256": "0" * 64, "version": "0.0.1",
-        }
+def test_sync_site_repairs_a_missing_or_modified_file_in_compact_installation():
+    session = FakeUpdaterSession("v1.2", missing_file="cloud-agent/handler.php")
     synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
     result = synchronizer.sync_site({
         "id": "shop", "name": "Магазин", "domain": "site.example",
         "updater_key": _key("site.example"),
     })
     assert result["status"] == "updated"
-    assert result["changed_files"]
-    assert session.calls == ["status", "install", "status"]
+    assert result["changed_files"] == ["cloud-agent/handler.php"]
+    assert session.calls == [
+        f"status:{manager.NEW_UPDATER_ENDPOINT}",
+        f"install:{manager.NEW_UPDATER_ENDPOINT}",
+        f"status:{manager.NEW_UPDATER_ENDPOINT}",
+        f"prune_legacy_bridges:{manager.NEW_UPDATER_ENDPOINT}",
+    ]
+
+
+def test_sync_site_keeps_an_already_correct_compact_installation_unchanged():
+    session = FakeUpdaterSession("v1.2")
+    synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
+    result = synchronizer.sync_site({
+        "id": "shop", "name": "Магазин", "domain": "site.example",
+        "updater_key": _key("site.example"),
+    })
+    assert result["status"] == "ok"
+    assert len(result["files"]) == 3
+    assert session.calls == [
+        f"status:{manager.NEW_UPDATER_ENDPOINT}",
+        f"prune_legacy_bridges:{manager.NEW_UPDATER_ENDPOINT}",
+    ]
 
 
 def test_sync_site_rolls_back_namespaced_install_when_handler_health_check_fails(monkeypatch):
-    session = FakeUpdaterSession(legacy_mode=True)
+    session = FakeUpdaterSession("v1.1")
     synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
 
     class FailedHandlerResponse:
@@ -180,11 +252,15 @@ def test_sync_site_rolls_back_namespaced_install_when_handler_health_check_fails
 
     assert result["status"] == "error"
     assert result["rollback_attempted"] is True
-    assert session.calls == ["status", "install", "status", "install", "status", "rollback"]
-    # The final rollback retains the working phase-one root handler and updater.
-    assert session.files["handler.php"]["exists"] is True
-    assert session.files["dch-updater.php"]["exists"] is True
-    assert session.files["cloud-agent/handler.php"]["exists"] is False
+    assert session.calls == [
+        f"status:{manager.NEW_UPDATER_ENDPOINT}",
+        f"install:{manager.NEW_UPDATER_ENDPOINT}",
+        f"status:{manager.NEW_UPDATER_ENDPOINT}",
+        f"rollback:{manager.NEW_UPDATER_ENDPOINT}",
+    ]
+    # The failed health check happens before root compatibility shims are pruned.
+    assert session.root_bridges is True
+    assert session.mode == "v1.1"
 
 
 def test_bundle_integrity_rejects_a_modified_php_file(tmp_path: Path):

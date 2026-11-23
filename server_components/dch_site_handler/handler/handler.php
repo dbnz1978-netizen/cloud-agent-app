@@ -116,7 +116,7 @@ require_once __DIR__ . '/handler_security.php';
 $__firstBrowserVisit = dch_is_first_browser_handler_visit();
 if ($__firstBrowserVisit && !dch_is_secure_key_setup_transport()) {
     dch_render_key_setup_page(403, 'Для первичной настройки требуется HTTPS',
-        'Откройте https://<ваш-домен>/handler.php. Через обычный HTTP ключ не создаётся.');
+        'Откройте https://<ваш-домен>/cloud-agent/handler.php. Через обычный HTTP ключ не создаётся.');
     exit;
 }
 

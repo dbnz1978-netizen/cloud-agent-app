@@ -1,29 +1,43 @@
 {
-  "schema": "dch-site-handler-package/v2",
+  "schema": "dch-site-handler-package/v3",
   "component": "Cloud Agent Site Handler",
   "handler_version": "2.3.0",
-  "updater_version": "1.1.0",
+  "updater_version": "1.2.0",
   "api_version": 2,
   "files": {
-    "cloud-agent/handler.php": {
-      "path": "handler/handler.php",
-      "sha256": "fe80a6b22494bac4a49b848c29faaff0c701fd871e30fd6d83a803e4c01d5add"
-    },
     "cloud-agent/handler_security.php": {
       "path": "handler/handler_security.php",
-      "sha256": "c8d26209bf43a286895b7d289fbf80c777345d4a6d16d3fbd5557795c04154d0"
+      "sha256": "ae8a12d1bc98debd368a0eac7c8d068d3d227c42844a9e7d62c8460e6746a53d"
+    },
+    "cloud-agent/handler.php": {
+      "path": "handler/handler.php",
+      "sha256": "a1070f0ce8eba111751c95114be21e5c7cc14f98b2dfa699d2cc18755e474e4a"
     },
     "cloud-agent/updater.php": {
-      "path": "updater/dch-updater.php",
-      "sha256": "02987f544ef345d1855e81294e4e54e3cbbd023b3d4977cf6c692b70720d5824"
+      "path": "updater/updater.php",
+      "sha256": "27514b915fe642f3046b13b9bc3019f6a545b3baa58fd7de8cc7fa94f7b787e4"
+    }
+  },
+  "migration_files": {
+    "cloud-agent/handler_security.php": {
+      "path": "handler/handler_security.php",
+      "sha256": "ae8a12d1bc98debd368a0eac7c8d068d3d227c42844a9e7d62c8460e6746a53d"
     },
-    "handler.php": {
-      "path": "compat/handler.php",
-      "sha256": "32f232dbb414e6079c5d252a4ee9259cf2091e684e2d446bfbbd6e04de9fcd7a"
+    "cloud-agent/handler.php": {
+      "path": "handler/handler.php",
+      "sha256": "a1070f0ce8eba111751c95114be21e5c7cc14f98b2dfa699d2cc18755e474e4a"
+    },
+    "cloud-agent/updater.php": {
+      "path": "updater/updater.php",
+      "sha256": "27514b915fe642f3046b13b9bc3019f6a545b3baa58fd7de8cc7fa94f7b787e4"
     },
     "handler_security.php": {
       "path": "compat/handler_security.php",
       "sha256": "f52361d199eb7480f13279537abd52d5e3b31ec2468cdbfe9b5608f20e15ea52"
+    },
+    "handler.php": {
+      "path": "compat/handler.php",
+      "sha256": "32f232dbb414e6079c5d252a4ee9259cf2091e684e2d446bfbbd6e04de9fcd7a"
     },
     "dch-updater.php": {
       "path": "compat/dch-updater.php",
