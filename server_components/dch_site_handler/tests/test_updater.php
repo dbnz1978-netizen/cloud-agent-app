@@ -79,19 +79,26 @@ try {
 }
 
 $packageRoot = dirname(__DIR__);
+$manifest = json_decode((string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'manifest.json'), true);
+dchu_test(is_array($manifest) && is_array($manifest['files'] ?? null), 'package manifest could not be read');
 $webRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-deploy-' . bin2hex(random_bytes(8));
 $privateRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-private-' . bin2hex(random_bytes(8));
 mkdir($webRoot, 0700, true);
 mkdir($privateRoot, 0700, true);
+$legacyContents = [
+    'handler_security.php' => "<?php\n// Previous security component\n",
+    'handler.php' => "<?php\n// Previous handler entrypoint\n",
+    'dch-updater.php' => "<?php\n// Previous updater entrypoint\n",
+];
 try {
-    $entries = [
-        'dch-updater.php' => 'updater/dch-updater.php',
-        'handler.php' => 'handler/handler.php',
-        'handler_security.php' => 'handler/handler_security.php',
-    ];
+    foreach ($legacyContents as $name => $source) {
+        file_put_contents($webRoot . DIRECTORY_SEPARATOR . $name, $source);
+    }
+
     $files = [];
-    foreach ($entries as $name => $relative) {
-        $source = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . $relative);
+    foreach ($manifest['files'] as $name => $entry) {
+        $relative = (string) ($entry['path'] ?? '');
+        $source = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative));
         dchu_test($source !== '', 'package file is empty: ' . $name);
         dchu_test(dchu_php_syntax_ok($source), 'package file has invalid PHP syntax: ' . $name);
         $files[$name] = [
@@ -101,16 +108,17 @@ try {
     }
     $handlerSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'handler/handler.php');
     $updaterSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'updater/dch-updater.php');
-    dchu_test(dchu_file_version('handler.php', $handlerSource) === '2.2.0', 'handler version was not detected');
-    dchu_test(dchu_file_version('dch-updater.php', $updaterSource) === '1.0.0', 'updater version was not detected');
+    dchu_test(dchu_file_version('cloud-agent/handler.php', $handlerSource) === '2.3.0', 'handler version was not detected');
+    dchu_test(dchu_file_version('cloud-agent/updater.php', $updaterSource) === '1.1.0', 'updater version was not detected');
 
     $installed = dchu_stage_package([
-        'handler_version' => '2.2.0',
-        'updater_version' => '1.0.0',
+        'handler_version' => '2.3.0',
+        'updater_version' => '1.1.0',
         'files' => $files,
     ], $webRoot, $privateRoot);
+
     foreach (DCH_UPDATER_MANAGED_FILES as $name) {
-        dchu_test(is_file($webRoot . DIRECTORY_SEPARATOR . $name), 'deployment did not create ' . $name);
+        dchu_test(is_file(dchu_managed_path($webRoot, $name)), 'deployment did not create ' . $name);
     }
     $status = dchu_status($webRoot);
     foreach (DCH_UPDATER_MANAGED_FILES as $name) {
@@ -118,12 +126,25 @@ try {
         dchu_test($status['files'][$name]['syntax_ok'] === true, 'status found invalid syntax in ' . $name);
         dchu_test(hash_equals($files[$name]['sha256'], $status['files'][$name]['sha256']), 'status returned wrong hash for ' . $name);
     }
+    dchu_test(str_contains((string) file_get_contents($webRoot . DIRECTORY_SEPARATOR . 'handler.php'),
+        "require_once __DIR__ . '/cloud-agent/handler.php';"), 'legacy handler URL is not a compatibility entrypoint');
+    dchu_test(str_contains((string) file_get_contents($webRoot . DIRECTORY_SEPARATOR . 'dch-updater.php'),
+        "require_once __DIR__ . '/cloud-agent/updater.php';"), 'legacy updater URL is not a compatibility entrypoint');
+
     dchu_restore_backup($webRoot, $privateRoot, $installed['backup_id']);
-    foreach (DCH_UPDATER_MANAGED_FILES as $name) {
-        dchu_test(!file_exists($webRoot . DIRECTORY_SEPARATOR . $name), 'rollback did not remove newly installed file ' . $name);
+    foreach ($legacyContents as $name => $source) {
+        dchu_test((string) file_get_contents($webRoot . DIRECTORY_SEPARATOR . $name) === $source,
+            'rollback did not restore the previous root file: ' . $name);
+    }
+    foreach (['cloud-agent/handler.php', 'cloud-agent/handler_security.php', 'cloud-agent/updater.php'] as $name) {
+        dchu_test(!file_exists(dchu_managed_path($webRoot, $name)),
+            'rollback did not remove newly installed namespaced file: ' . $name);
     }
 } finally {
     foreach (glob($webRoot . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    $nested = $webRoot . DIRECTORY_SEPARATOR . 'cloud-agent';
+    foreach (glob($nested . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    @rmdir($nested);
     @rmdir($webRoot);
     $backupDirs = glob($privateRoot . DIRECTORY_SEPARATOR . 'dch-updater-backups' . DIRECTORY_SEPARATOR . '*', GLOB_ONLYDIR) ?: [];
     foreach ($backupDirs as $dir) {
@@ -134,4 +155,4 @@ try {
     @rmdir($privateRoot);
 }
 
-echo "DCH updater tests passed.\n";
+echo "DCH updater namespaced migration tests passed.\n";

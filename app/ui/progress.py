@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import (
     QAbstractAnimation, QEvent, QEasingCurve, QObject, Property,
-    QPropertyAnimation, Qt, QRectF,
+    QPropertyAnimation, Qt, QRectF, QSize,
 )
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette
 from app.ui.theme import THEMES
@@ -185,9 +185,20 @@ class FadingLabel(QLabel):
     def __init__(self, text: str = "", parent=None):
         super().__init__(text, parent)
         self.setWordWrap(False)
+        self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         if text:
             self.setToolTip(text)
+
+    def minimumSizeHint(self) -> QSize:
+        # The full status remains available in the tooltip. Do not let its
+        # unwrapped text impose a minimum width on the containing page.
+        base = super().minimumSizeHint()
+        return QSize(0, max(1, base.height()))
+
+    def sizeHint(self) -> QSize:
+        base = super().sizeHint()
+        return QSize(0, max(1, base.height()))
 
     def setText(self, text: str) -> None:
         value = str(text or "")
@@ -244,6 +255,7 @@ class ProgressIndicator(QWidget):
         self.setObjectName("ProgressIndicator")
         self._active = False
         self._show_value = False
+        self.setMinimumWidth(0)
 
         from PySide6.QtWidgets import QHBoxLayout
 
@@ -254,6 +266,7 @@ class ProgressIndicator(QWidget):
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setFixedHeight(7)
+        self.progress_bar.setMinimumWidth(0)
         self.progress_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout.addWidget(self.progress_bar, 1)
 

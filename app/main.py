@@ -1289,12 +1289,14 @@ class MainWindow(QMainWindow):
 
     def _build_overview_page(self) -> None:
         page = QWidget()
+        page.setMinimumWidth(0)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
 
         hero = QFrame()
         hero.setObjectName("HeroCard")
+        hero.setMinimumWidth(0)
         hero_layout = QHBoxLayout(hero)
         hero_layout.setContentsMargins(22, 19, 22, 19)
         hero_layout.setSpacing(16)
@@ -1306,11 +1308,13 @@ class MainWindow(QMainWindow):
         self.status_label = FadingLabel("Подготовка к запуску…")
         self.status_label.setObjectName("StatusValue")
         self.status_label.setWordWrap(False)
+        self.status_label.setMinimumWidth(0)
         status_column.addWidget(self.status_label)
         self.agent_progress = ProgressIndicator()
         self.agent_progress.setRange(0, 0)
         self.agent_progress.setTextVisible(False)
         self.agent_progress.setFixedHeight(7)
+        self.agent_progress.setMinimumWidth(0)
         self.agent_progress.hide()
         status_column.addWidget(self.agent_progress)
         hero_layout.addLayout(status_column, 1)

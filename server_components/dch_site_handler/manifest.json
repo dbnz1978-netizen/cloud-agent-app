@@ -1,20 +1,46 @@
 {
-  "schema": "dch-site-handler-package/v1",
-  "component": "DCH Site Handler",
-  "handler_version": "2.2.0",
-  "updater_version": "1.0.0",
+  "schema": "dch-site-handler-package/v2",
+  "component": "Cloud Agent Site Handler",
+  "handler_version": "2.3.0",
+  "updater_version": "1.1.0",
   "api_version": 2,
   "files": {
-    "dch-updater.php": {
+    "cloud-agent/handler.php": {
+      "path": "handler/handler.php",
+      "sha256": "fe80a6b22494bac4a49b848c29faaff0c701fd871e30fd6d83a803e4c01d5add"
+    },
+    "cloud-agent/handler_security.php": {
+      "path": "handler/handler_security.php",
+      "sha256": "c8d26209bf43a286895b7d289fbf80c777345d4a6d16d3fbd5557795c04154d0"
+    },
+    "cloud-agent/updater.php": {
       "path": "updater/dch-updater.php",
-      "sha256": "1d0b1b3bceff338228f26c217538194bcb193d18b8a25f327190054b8386d61b"
+      "sha256": "02987f544ef345d1855e81294e4e54e3cbbd023b3d4977cf6c692b70720d5824"
     },
     "handler.php": {
-      "path": "handler/handler.php",
-      "sha256": "8d281b82e9b0d54fd9998847e2754afaf430541a7d55a18165622f0586b4fa20"
+      "path": "compat/handler.php",
+      "sha256": "32f232dbb414e6079c5d252a4ee9259cf2091e684e2d446bfbbd6e04de9fcd7a"
     },
     "handler_security.php": {
-      "path": "handler/handler_security.php",
+      "path": "compat/handler_security.php",
+      "sha256": "f52361d199eb7480f13279537abd52d5e3b31ec2468cdbfe9b5608f20e15ea52"
+    },
+    "dch-updater.php": {
+      "path": "compat/dch-updater.php",
+      "sha256": "0bda8be8639516608b87289ebe772bde0bc81a520c5df7de0b78db21df3e1c02"
+    }
+  },
+  "legacy_files": {
+    "dch-updater.php": {
+      "path": "legacy/dch-updater.php",
+      "sha256": "02987f544ef345d1855e81294e4e54e3cbbd023b3d4977cf6c692b70720d5824"
+    },
+    "handler.php": {
+      "path": "legacy/handler.php",
+      "sha256": "a53960ef390a40401663c1368eb598ab9397571897cd0049e67db0177db3622d"
+    },
+    "handler_security.php": {
+      "path": "legacy/handler_security.php",
       "sha256": "c8d26209bf43a286895b7d289fbf80c777345d4a6d16d3fbd5557795c04154d0"
     }
   }
