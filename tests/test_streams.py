@@ -10,7 +10,7 @@ from app.cloud_agent.agent import _RepositoryWriteGuard, CloudAgent
 from app.cloud_agent.streams import normalize_stream_records, resolve_runtime_streams, route_stream
 from app.core.config import ConfigStore
 from app.core.secret_store import (
-    protect_secret, configure_default_vault, create_vault, unlock_vault, lock_vault,
+    protect_secret, unprotect_secret, configure_default_vault, create_vault, unlock_vault, lock_vault,
 )
 
 
@@ -116,6 +116,50 @@ def test_handler_key_is_local_and_bound_to_site_domain():
     assert stream["handler_config"]["api_key"] == key
     assert stream["handler_config"]["domain"] == domain
     assert stream["project_domain"] == domain
+
+
+
+def test_unified_site_key_takes_precedence_over_legacy_handler_and_updater_keys():
+    domain = "site.example"
+    encoded = base64.b64encode(domain.encode()).decode().rstrip("=")
+    unified = f'{"u" * 64}.{encoded}.{"v" * 64}'
+    old_updater = f'{"a" * 64}.{encoded}.{"b" * 64}'
+    old_handler = f'{"c" * 64}.{encoded}.{"d" * 64}'
+    config = _cloud_config([{
+        "id": "site_one",
+        "name": "Сайт 1",
+        "site_url": "https://site.example",
+        "site_key_enc": protect_secret(unified),
+        "updater_key_enc": protect_secret(old_updater),
+        "handler_key_enc": protect_secret(old_handler),
+    }])
+
+    stream = next(
+        item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
+        if item["id"] == "site_one"
+    )
+    assert stream["handler_config"]["api_key"] == unified
+    assert stream["handler_config"]["domain"] == domain
+
+
+def test_legacy_updater_key_is_preferred_over_handler_key_during_stream_migration():
+    domain = "site.example"
+    encoded = base64.b64encode(domain.encode()).decode().rstrip("=")
+    updater_key = f'{"a" * 64}.{encoded}.{"b" * 64}'
+    handler_key = f'{"c" * 64}.{encoded}.{"d" * 64}'
+    config = _cloud_config([{
+        "id": "site_one",
+        "name": "Сайт 1",
+        "site_url": "https://site.example",
+        "updater_key_enc": protect_secret(updater_key),
+        "handler_key_enc": protect_secret(handler_key),
+    }])
+
+    stream = next(
+        item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
+        if item["id"] == "site_one"
+    )
+    assert stream["handler_config"]["api_key"] == updater_key
 
 
 def test_mismatched_handler_key_is_not_passed_to_sandbox():
@@ -385,7 +429,7 @@ def test_additional_site_without_any_handler_key_is_explicitly_blocked():
     assert "не настроен" in stream["handler_config_error"]
 
 
-def test_stream_normalization_preserves_independent_updater_key():
+def test_stream_normalization_migrates_legacy_updater_key_to_single_site_key():
     encoded = base64.b64encode(b"updater.example").decode("ascii")
     updater_key = f"{'d' * 64}.{encoded}.{'e' * 64}"
     config = _cloud_config([{
@@ -398,5 +442,7 @@ def test_stream_normalization_preserves_independent_updater_key():
         item for item in normalize_stream_records(config)
         if item["id"] == "site_updater"
     )
-    assert record["updater_key_enc"]
-    assert record["updater_key_enc"] != updater_key
+    assert record["site_key_enc"]
+    assert unprotect_secret(record["site_key_enc"]) == updater_key
+    assert "updater_key_enc" not in record
+    assert "handler_key_enc" not in record

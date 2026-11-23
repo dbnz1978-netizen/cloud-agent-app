@@ -30,7 +30,7 @@ class FakeResponse:
 
 
 class FakeUpdaterSession:
-    """Models the old root updater, the v1.14 six-file updater and the compact v1.2 updater."""
+    """Models legacy root, six-file, compact v1.2 and unified-key v1.3 updaters."""
 
     def __init__(self, mode: str = "v1.0", missing_file: str | None = None):
         self.mode = mode
@@ -72,6 +72,9 @@ class FakeUpdaterSession:
             name: self._entry(self.bundle["manifest"]["files"][name]["sha256"])
             for name in manager.MANAGED_FILES
         }
+        if mode == "v1.2":
+            # The prior compact release has a different updater checksum.
+            files["cloud-agent/updater.php"] = self._entry("0" * 64, "1.2.0")
         if self.missing_file:
             files[self.missing_file] = self._entry("0" * 64, "0.0.1")
         return files
@@ -87,7 +90,7 @@ class FakeUpdaterSession:
 
         operation = json["op"]
         if operation == "status":
-            version = {"v1.0": "1.0.0", "v1.1": "1.1.0", "v1.2": "1.2.0"}[self.mode]
+            version = {"v1.0": "1.0.0", "v1.1": "1.1.0", "v1.2": "1.2.0", "v1.3": "1.3.0"}[self.mode]
             return FakeResponse({"ok": True, "updater_version": version, "files": self.files})
 
         if operation == "install":
@@ -102,14 +105,14 @@ class FakeUpdaterSession:
                 self.files = self._status_files("v1.1")
             elif self.mode == "v1.1":
                 assert set(payload) == set(manager.MIGRATION_FILES)
-                self.mode = "v1.2"
-                self.files = self._status_files("v1.2")
+                self.mode = "v1.3"
+                self.files = self._status_files("v1.3")
             else:
                 assert set(payload) == set(manager.MANAGED_FILES)
-                self.mode = "v1.2"
+                self.mode = "v1.3"
                 # The deliberately corrupted/missing entry is repaired by this install.
                 self.missing_file = None
-                self.files = self._status_files("v1.2")
+                self.files = self._status_files("v1.3")
             for name, entry in payload.items():
                 raw = base64.b64decode(entry["content_base64"], validate=True)
                 assert hashlib.sha256(raw).hexdigest() == entry["sha256"]
@@ -131,10 +134,22 @@ class FakeUpdaterSession:
         self.closed = True
 
 
+
+@pytest.fixture(autouse=True)
+def successful_handler_capability_check(monkeypatch):
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"ok": True, "capabilities": {"handler": {"version": "2.4.0"}}}
+
+    monkeypatch.setattr(manager.requests, "post", lambda *args, **kwargs: Response())
+
 def test_bundled_package_manifest_has_three_final_files_and_migration_resources():
     bundle = manager._load_bundle()
-    assert bundle["handler_version"] == "2.3.0"
-    assert bundle["updater_version"] == "1.2.0"
+    assert bundle["handler_version"] == "2.4.0"
+    assert bundle["updater_version"] == "1.3.0"
     assert set(bundle["files"]) == set(manager.MANAGED_FILES)
     assert len(bundle["files"]) == 3
     assert set(bundle["migration_files"]) == set(manager.MIGRATION_FILES)
@@ -151,13 +166,13 @@ def test_sync_site_migrates_v10_then_reduces_installation_to_three_files():
 
     result = synchronizer.sync_site({
         "id": "main", "name": "Основной сайт", "domain": "site.example",
-        "updater_key": _key("site.example"),
+        "hosting_key": _key("site.example"),
     })
 
     assert result["status"] == "updated"
-    assert result["handler_version"] == "2.3.0"
-    assert result["updater_version"] == "1.2.0"
-    assert result["api_check"]["status"] == "skipped"
+    assert result["handler_version"] == "2.4.0"
+    assert result["updater_version"] == "1.3.0"
+    assert result["api_check"]["status"] == "ok"
     assert set(session.files) == set(manager.MANAGED_FILES)
     assert session.root_bridges is False
     assert set(result["removed_bridges"]) == {"handler.php", "handler_security.php", "dch-updater.php"}
@@ -178,7 +193,7 @@ def test_sync_site_migrates_v114_six_file_installation_to_three_files():
     synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
     result = synchronizer.sync_site({
         "id": "main", "name": "Основной сайт", "domain": "site.example",
-        "updater_key": _key("site.example"),
+        "hosting_key": _key("site.example"),
     })
     assert result["status"] == "updated"
     assert set(session.files) == set(manager.MANAGED_FILES)
@@ -191,22 +206,22 @@ def test_sync_site_migrates_v114_six_file_installation_to_three_files():
     ]
 
 
-def test_sync_site_does_not_contact_hosting_before_updater_key_is_configured():
+def test_sync_site_does_not_contact_hosting_before_hosting_key_is_configured():
     session = FakeUpdaterSession()
     synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
     result = synchronizer.sync_site({
-        "id": "shop", "name": "Магазин", "domain": "site.example", "updater_key": "",
+        "id": "shop", "name": "Магазин", "domain": "site.example", "hosting_key": "",
     })
     assert result["status"] == "setup_required"
     assert session.calls == []
 
 
 def test_sync_site_repairs_a_missing_or_modified_file_in_compact_installation():
-    session = FakeUpdaterSession("v1.2", missing_file="cloud-agent/handler.php")
+    session = FakeUpdaterSession("v1.3", missing_file="cloud-agent/handler.php")
     synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
     result = synchronizer.sync_site({
         "id": "shop", "name": "Магазин", "domain": "site.example",
-        "updater_key": _key("site.example"),
+        "hosting_key": _key("site.example"),
     })
     assert result["status"] == "updated"
     assert result["changed_files"] == ["cloud-agent/handler.php"]
@@ -219,11 +234,11 @@ def test_sync_site_repairs_a_missing_or_modified_file_in_compact_installation():
 
 
 def test_sync_site_keeps_an_already_correct_compact_installation_unchanged():
-    session = FakeUpdaterSession("v1.2")
+    session = FakeUpdaterSession("v1.3")
     synchronizer = manager.ServerComponentsSynchronizer(session_factory=lambda: session)
     result = synchronizer.sync_site({
         "id": "shop", "name": "Магазин", "domain": "site.example",
-        "updater_key": _key("site.example"),
+        "hosting_key": _key("site.example"),
     })
     assert result["status"] == "ok"
     assert len(result["files"]) == 3
@@ -247,7 +262,7 @@ def test_sync_site_rolls_back_namespaced_install_when_handler_health_check_fails
     monkeypatch.setattr(manager.requests, "post", lambda *args, **kwargs: FailedHandlerResponse())
     result = synchronizer.sync_site({
         "id": "main", "name": "Основной сайт", "domain": "site.example",
-        "updater_key": _key("site.example"), "handler_key": _key("site.example"),
+        "hosting_key": _key("site.example"), "handler_key": _key("site.example"),
     })
 
     assert result["status"] == "error"

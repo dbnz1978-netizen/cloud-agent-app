@@ -1,35 +1,35 @@
 {
   "schema": "dch-site-handler-package/v3",
   "component": "Cloud Agent Site Handler",
-  "handler_version": "2.3.0",
-  "updater_version": "1.2.0",
+  "handler_version": "2.4.0",
+  "updater_version": "1.3.0",
   "api_version": 2,
   "files": {
     "cloud-agent/handler_security.php": {
       "path": "handler/handler_security.php",
-      "sha256": "ae8a12d1bc98debd368a0eac7c8d068d3d227c42844a9e7d62c8460e6746a53d"
+      "sha256": "62fe553659638ea4dc907b53aaedb8bca2436bfaa224611269c5122631fd7da1"
     },
     "cloud-agent/handler.php": {
       "path": "handler/handler.php",
-      "sha256": "a1070f0ce8eba111751c95114be21e5c7cc14f98b2dfa699d2cc18755e474e4a"
+      "sha256": "fd0afc6ad2954defda7a3b5db65acdaf5743c19a58ae2315184aae2c175db7e2"
     },
     "cloud-agent/updater.php": {
       "path": "updater/updater.php",
-      "sha256": "27514b915fe642f3046b13b9bc3019f6a545b3baa58fd7de8cc7fa94f7b787e4"
+      "sha256": "300e3634d25467b0e7619ca703150bc3806dc2e790b49002e5a97f9572037ff3"
     }
   },
   "migration_files": {
     "cloud-agent/handler_security.php": {
       "path": "handler/handler_security.php",
-      "sha256": "ae8a12d1bc98debd368a0eac7c8d068d3d227c42844a9e7d62c8460e6746a53d"
+      "sha256": "62fe553659638ea4dc907b53aaedb8bca2436bfaa224611269c5122631fd7da1"
     },
     "cloud-agent/handler.php": {
       "path": "handler/handler.php",
-      "sha256": "a1070f0ce8eba111751c95114be21e5c7cc14f98b2dfa699d2cc18755e474e4a"
+      "sha256": "fd0afc6ad2954defda7a3b5db65acdaf5743c19a58ae2315184aae2c175db7e2"
     },
     "cloud-agent/updater.php": {
       "path": "updater/updater.php",
-      "sha256": "27514b915fe642f3046b13b9bc3019f6a545b3baa58fd7de8cc7fa94f7b787e4"
+      "sha256": "300e3634d25467b0e7619ca703150bc3806dc2e790b49002e5a97f9572037ff3"
     },
     "handler_security.php": {
       "path": "compat/handler_security.php",

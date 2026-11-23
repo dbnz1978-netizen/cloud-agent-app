@@ -143,6 +143,6 @@ def test_legacy_config_and_hosting_key_migrate_without_plaintext(tmp_path: Path,
 
     saved_host = json.loads(hosting_path.read_text(encoding="utf-8"))
     assert "api_key" not in saved_host
-    assert unprotect_secret(saved_host["api_key_ref"]) == host_key
+    assert unprotect_secret(saved_host["site_key_ref"]) == host_key
     assert host_key not in hosting_path.read_text(encoding="utf-8")
     assert token not in (tmp_path / "config.json").read_text(encoding="utf-8")

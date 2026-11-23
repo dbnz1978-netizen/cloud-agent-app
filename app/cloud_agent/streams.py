@@ -81,8 +81,14 @@ def normalize_stream_records(cloud_cfg: dict) -> list[dict]:
             "id": stream_id, "name": name, "site_url": site_url, "site_hostname": hostname,
             "repository": repository, "branch": branch,
             "token_enc": str(item.get("token_enc") or "").strip(),
-            "handler_key_enc": str(item.get("handler_key_enc") or "").strip(),
-            "updater_key_enc": str(item.get("updater_key_enc") or "").strip(),
+            # Migrate old records to one key. Prefer updater_key_enc because
+            # it is the credential created by the current bootstrap updater.
+            "site_key_enc": str(
+                item.get("site_key_enc")
+                or item.get("updater_key_enc")
+                or item.get("handler_key_enc")
+                or ""
+            ).strip(),
             "enabled": bool(item.get("enabled", True)),
         })
     return result
@@ -119,31 +125,30 @@ def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
         key = ""
         domain = ""
         try:
-            if record["handler_key_enc"]:
-                key = unprotect_secret(record["handler_key_enc"]).strip()
+            if record["site_key_enc"]:
+                key = unprotect_secret(record["site_key_enc"]).strip()
                 if not key:
-                    raise ValueError("Индивидуальный ключ PHP-обработчика пуст.")
+                    raise ValueError("Единый ключ хостинга пуст.")
                 domain = extract_domain(key)
                 if record["site_hostname"] and domain != record["site_hostname"]:
-                    raise ValueError("Домен ключа не совпадает с адресом сайта.")
+                    raise ValueError("Домен ключа хостинга не совпадает с адресом сайта.")
             elif (
                 main_key and main_domain and record["site_hostname"]
                 and record["site_hostname"] == str(main_domain).lower()
             ):
-                # Reuse the main handler key only when the configured site hostname
-                # is an exact match. Never send another site's key to a different host.
+                # Reuse the one main hosting key only for the exact same domain.
                 key = main_key
                 domain = str(main_domain).lower()
             else:
                 handler_error = (
-                    "Для этого потока не настроен отдельный ключ PHP-обработчика. "
+                    "Для этого потока не настроен ключ хостинга. "
                     "Ключ основного сайта не используется для другого домена."
                 )
         except Exception:
             key = ""
             domain = ""
             handler_error = (
-                "Индивидуальный ключ PHP-обработчика не удалось проверить. "
+                "Единый ключ хостинга этого потока не удалось проверить. "
                 "Серверные операции для этого потока отключены."
             )
         project_domain = domain or record["site_hostname"]

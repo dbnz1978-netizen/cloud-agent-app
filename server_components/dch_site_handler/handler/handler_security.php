@@ -525,7 +525,9 @@ function dch_private_key_directory(string $baseDir): string
     // directory left by a failed probe is NOT sticky: try the external store
     // again on the next request in case the hosting permissions were fixed.
     $internalEstablished = is_dir($internalPath) && !is_link($internalPath)
-        && (is_file($internalPath . DIRECTORY_SEPARATOR . 'handler_api.key')
+        && (is_file($internalPath . DIRECTORY_SEPARATOR . 'dch_hosting_api.key')
+            || is_file($internalPath . DIRECTORY_SEPARATOR . 'dch_updater_api.key')
+            || is_file($internalPath . DIRECTORY_SEPARATOR . 'handler_api.key')
             || is_file($internalPath . DIRECTORY_SEPARATOR . '.handler-key-bootstrap.used')
             || is_file($internalPath . DIRECTORY_SEPARATOR . '.handler-private-http-verified'));
     if ($internalEstablished) {
@@ -600,6 +602,26 @@ function dch_write_private_key(string $baseDir, string $apiKey): string
 function dch_load_or_migrate_api_key(string $baseDir, string $legacyKeyFile, bool $allowFirstRunProvision = false, string $requestDomain = ''): array
 {
     $dir = dch_private_key_directory($baseDir);
+    $hostingPath = $dir . DIRECTORY_SEPARATOR . 'dch_hosting_api.key';
+    if (is_link($hostingPath)) {
+        throw new RuntimeException('Файл единого ключа хостинга является символической ссылкой.');
+    }
+    if (is_file($hostingPath)) {
+        $hostingKey = trim((string) @file_get_contents($hostingPath));
+        $hostingDomain = dch_validate_api_key($hostingKey);
+        if (!@chmod($hostingPath, 0600)) {
+            throw new RuntimeException('Не удалось установить права 0600 для единого ключа хостинга.');
+        }
+        return [
+            'key' => $hostingKey,
+            'domain' => $hostingDomain,
+            'private_dir' => $dir,
+            'regenerated' => false,
+            'was_corrupted' => false,
+            'migrated' => false,
+            'key_source' => 'unified_hosting_key',
+        ];
+    }
     $privatePath = $dir . DIRECTORY_SEPARATOR . 'handler_api.key';
     $legacyExists = file_exists($legacyKeyFile) || is_link($legacyKeyFile);
 
