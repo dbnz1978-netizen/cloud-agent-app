@@ -30,7 +30,7 @@ def request(method: str, url: str, **kwargs):
     return response
 
 
-def build_manifest(release: dict, checksum_text: str) -> dict:
+def build_manifest(release: dict, checksum_text: str, release_notes: str) -> dict:
     tag = str(release.get("tag_name") or "")
     match = VERSION_RE.fullmatch(tag)
     if not match or release.get("draft") or release.get("prerelease"):
@@ -94,8 +94,8 @@ def build_manifest(release: dict, checksum_text: str) -> dict:
         "minimum_updater_version": "1.0.0",
         "minimum_version": minimum_version,
         "published_at": str(release.get("published_at") or ""),
-        "release_notes": str(release.get("body") or "")[:20000],
-        "release_url": str(release.get("html_url") or ""),
+        "release_notes": str(release_notes or "").strip()[:20000],
+        "release_url": "",
         "packages": packages,
     }
 
@@ -121,6 +121,13 @@ def main() -> int:
     if str(release.get("tag_name") or "") != tag:
         raise SystemExit("GitHub returned a different release tag.")
 
+    notes_path = Path("release_notes") / f"{tag}.md"
+    if not notes_path.is_file():
+        raise SystemExit(f"Curated release notes are missing: {notes_path}")
+    release_notes = notes_path.read_text(encoding="utf-8").strip()
+    if not release_notes:
+        raise SystemExit(f"Curated release notes are empty: {notes_path}")
+
     assets = {
         str(item.get("name")): item
         for item in release.get("assets", [])
@@ -137,7 +144,7 @@ def main() -> int:
     )
     checksum_text = checksum_response.content.decode("utf-8-sig")
     try:
-        document = build_manifest(release, checksum_text)
+        document = build_manifest(release, checksum_text, release_notes)
     except (TypeError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
 
