@@ -405,13 +405,16 @@ class InstructionsPublishThread(QThread):
 class WorkspaceSyncThread(QThread):
     synced = Signal(object)
     failed = Signal(str)
-    def __init__(self, cloud_config: dict, primary_token: str, parent=None):
+    def __init__(self, cloud_config: dict, parent=None):
         super().__init__(parent)
         self.cloud_config = dict(cloud_config or {})
-        self.primary_token = str(primary_token or '')
     def run(self) -> None:
         try:
-            result = sync_workspace_to_streams(self.cloud_config, self.primary_token, APP_ROOT / 'bootstrap' / 'package', APP_ROOT / 'bootstrap' / 'sync_backups')
+            result = sync_workspace_to_streams(
+                self.cloud_config,
+                APP_ROOT / 'bootstrap' / 'package',
+                APP_ROOT / 'bootstrap' / 'sync_backups',
+            )
             self.synced.emit(result)
         except Exception as exc:
             self.failed.emit(f'{type(exc).__name__}: {exc}')
@@ -884,6 +887,7 @@ class MainWindow(QMainWindow):
     def _on_streams_changed(self) -> None:
         if hasattr(self, "streams_page"):
             self.streams_page.set_instruction_publication_pending()
+        self._refresh_connection_summary()
         self._request_agent_restart()
         self.status_label.setText("Настройки потоков сохранены. Перезапускаю обработчик очередей…")
         self._publish_cached_instructions()
@@ -1398,7 +1402,7 @@ class MainWindow(QMainWindow):
         cloud_cfg = self.config.snapshot().get('cloud_agent', {})
         self._workspace_sync_busy = True
         self._refresh_global_operation()
-        worker = WorkspaceSyncThread(cloud_cfg, "", self)
+        worker = WorkspaceSyncThread(cloud_cfg, self)
         worker.synced.connect(self._on_workspace_sync_succeeded)
         worker.failed.connect(self._on_workspace_sync_failed)
         worker.finished.connect(self._on_workspace_sync_finished)
@@ -2453,6 +2457,10 @@ def main() -> int:
             config.save({
                 "cloud_agent": {
                     "streams": migrated_streams,
+                    "repository": "",
+                    "branch": "main",
+                    "token_enc": "",
+                    "main_site_url": "",
                     "poll_seconds": 5,
                 },
                 "sandbox": {"risk_acknowledged": True},
