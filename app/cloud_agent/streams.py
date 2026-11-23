@@ -234,7 +234,7 @@ def resolve_runtime_streams(
     return [stream for stream in result if stream.get("enabled", True)]
 
 
-def route_stream(streams_in_source: list[dict], requested_stream_id: object) -> dict:
+def route_stream(streams_in_source: list[dict], requested_stream_id: object, *, legacy_fallback: bool = False) -> dict:
     requested = str(requested_stream_id or "").strip()
     if requested:
         # Jobs written before the primary-stream migration keep working.
@@ -244,6 +244,10 @@ def route_stream(streams_in_source: list[dict], requested_stream_id: object) -> 
             if stream["id"] == requested:
                 return stream
         raise ValueError(f"Поток {requested} не подключён к этому репозиторию и ветке.")
+    if legacy_fallback:
+        for stream in streams_in_source:
+            if stream["id"] == LEGACY_MAIN_STREAM_ID:
+                return stream
     if len(streams_in_source) == 1:
         return streams_in_source[0]
     raise ValueError("Для этого репозитория необходимо указать stream_id в JSON задания.")
