@@ -70,14 +70,14 @@ def make_sync(tmp_path, gh, files):
     return RepositorySynchronizer(gh, package, backup), package, backup
 
 
-def test_bootstrap_adds_missing_adopts_identical_and_local_package_wins_collision(tmp_path):
+def test_first_attachment_preserves_existing_user_files_and_adds_missing_package_files(tmp_path):
     local = {
         "README.md": b"local readme\n",
         "templates/START_HERE.md": b"instructions\n",
         "examples/job.json": b"{}\n",
     }
     remote = {
-        "README.md": b"old GitHub readme\n",
+        "README.md": b"site project readme and work notes\n",
         "templates/START_HERE.md": b"instructions\n",
     }
     gh = FakeGitHub(remote)
@@ -85,22 +85,44 @@ def test_bootstrap_adds_missing_adopts_identical_and_local_package_wins_collisio
 
     plan = sync.preview()
     assert plan.additions == ["examples/job.json"]
-    assert plan.updates == ["README.md"]
+    assert plan.updates == []
     assert plan.conflicts == []
-    assert plan.backup_remote_paths == ["README.md"]
+    assert plan.backup_remote_paths == []
     result = sync.apply(plan)
 
-    assert gh.files["README.md"] == b"local readme\n"
+    assert gh.files["README.md"] == b"site project readme and work notes\n"
     assert gh.files["examples/job.json"] == b"{}\n"
     manifest = json.loads(gh.files[MANIFEST_PATH])
     assert manifest["managed_files"] == {
-        "README.md": digest(b"local readme\n"),
         "templates/START_HERE.md": digest(b"instructions\n"),
         "examples/job.json": digest(b"{}\n"),
     }
+    assert "README.md" in manifest["ignored_files"]
+    assert result["preserved_remote"] == ["README.md"]
     assert result["unresolved_conflicts"] == []
-    assert result["backed_up_remote"] == ["README.md"]
-    assert list(backup.rglob("README.md"))[0].read_bytes() == b"old GitHub readme\n"
+    assert result["backed_up_remote"] == []
+    assert list(backup.rglob("README.md")) == []
+
+
+def test_future_template_updates_never_overwrite_ignored_user_file(tmp_path):
+    remote_text = b"website project README\n"
+    sync, package, _backup = make_sync(
+        tmp_path,
+        FakeGitHub({"README.md": remote_text}),
+        {"README.md": b"bootstrap README\n", "docs/AGENT.md": b"v1\n"},
+    )
+    sync.apply(sync.preview())
+
+    (package / "README.md").write_bytes(b"updated local template\n")
+    (package / "docs" / "AGENT.md").write_bytes(b"v2\n")
+    plan = sync.preview()
+    assert "README.md" not in plan.updates
+    assert "docs/AGENT.md" in plan.updates
+    result = sync.apply(plan)
+
+    assert sync.github.files["README.md"] == remote_text
+    assert sync.github.files["docs/AGENT.md"] == b"v2\n"
+    assert "README.md" in result["preserved_remote"]
 
 
 def test_local_change_is_published_when_remote_is_at_baseline(tmp_path):
