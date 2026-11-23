@@ -25,7 +25,7 @@ from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.instruction_publisher import publish_instructions_to_streams, select_best_instruction_bundle
 from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository, sync_workspace_to_streams
 from app.cloud_agent.runtime_manager import ensure_runtime
-from app.core.config import ConfigStore, normalize_poll_seconds
+from app.core.config import ConfigStore
 from app.core.paths import APP_ROOT, CONTROL_PATH, LOG_PATH, SANDBOX_ROOT, VAULT_PATH
 from app.core.statistics import AgentStatistics
 from app.core.process_lifecycle import ChildProcessSupervisor, create_process_supervisor
@@ -798,19 +798,19 @@ class MainWindow(QMainWindow):
         cards = QHBoxLayout()
         cards.setSpacing(14)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
+        stream_records = [item for item in (cloud_cfg.get("streams") or []) if isinstance(item, dict)]
         self.github_card = self._card(
-            "Потоки", "Настройка в разделе «Потоки»",
-            f"{cloud_cfg.get('repository') or 'Рабочее хранилище не задано'}",
+            "Рабочие потоки", f"Подключено: {sum(1 for item in stream_records if item.get('enabled', True))}",
+            "Управление в разделе «Потоки»",
             icon_name="status-active.svg",
         )
         self.sandbox_card = self._card(
             "Локальное выполнение", "Готово", "Задания и работа с файлами",
             icon_name="status-ready.svg",
         )
-        poll_seconds = normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15))
         self.queue_card = self._card(
             "Очередь заданий", "Ожидание",
-            f"Получение заданий каждые {poll_seconds} секунд",
+            "Опрос рабочих репозиториев каждые 5 секунд",
             icon_name="status-waiting.svg",
         )
         for card in (self.github_card, self.sandbox_card, self.queue_card):
@@ -866,11 +866,8 @@ class MainWindow(QMainWindow):
     def _build_streams_page(self) -> None:
         self.streams_page = StreamsPage(self.config, self)
         self.streams_page.streamsChanged.connect(self._on_streams_changed)
-        self.streams_page.syncRequested.connect(self._start_workspace_sync)
         self.streams_page.busyChanged.connect(self._on_streams_busy_changed)
         self.streams_page.retryInstructionsRequested.connect(self._retry_instruction_publication)
-        self.streams_page.workerSettingsChanged.connect(self._on_stream_worker_settings_changed)
-        self.streams_page.downloadUpdaterRequested.connect(self._download_site_updater)
         self.pages.addWidget(_scrollable_page(self.streams_page, self.pages))
 
     def _on_streams_busy_changed(self, busy: bool) -> None:
@@ -890,10 +887,6 @@ class MainWindow(QMainWindow):
         if hasattr(self, "streams_page"):
             self.streams_page.set_instruction_publication_pending()
         self._publish_cached_instructions()
-
-    def _on_stream_worker_settings_changed(self) -> None:
-        self._request_agent_restart()
-        self.status_label.setText("Общие параметры работы потоков сохранены.")
 
     def _build_voice_page(self) -> None:
         page = QWidget()
@@ -1396,12 +1389,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1800, self._start_workspace_sync)
             return
         cloud_cfg = self.config.snapshot().get('cloud_agent', {})
-        try:
-            token_enc = str(cloud_cfg.get('token_enc') or '')
-            primary_token = unprotect_secret(token_enc).strip() if token_enc else ''
-        except Exception as exc:
-            logging.warning('Could not read primary token for workspace sync: %s', exc)
-            primary_token = ''
+        primary_token = ""
         self._workspace_sync_busy = True
         self._refresh_global_operation()
         worker = WorkspaceSyncThread(cloud_cfg, primary_token, self)
@@ -1432,12 +1420,15 @@ class MainWindow(QMainWindow):
 
     def _refresh_connection_summary(self) -> None:
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        repository = str(cloud_cfg.get("repository") or APP_REPOSITORY)
-        branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH)
+        records = [item for item in (cloud_cfg.get("streams") or []) if isinstance(item, dict)]
+        enabled = [item for item in records if item.get("enabled", True)]
+        summary = f"Подключено рабочих потоков: {len(enabled)}"
         if hasattr(self, "repo_label"):
-            self.repo_label.setText(f"{repository} / {branch}")
+            self.repo_label.setText(summary)
         if hasattr(self, "github_card"):
-            self.github_card.detail_label.setText(f"{repository} / {branch}")
+            self.github_card.detail_label.setText(summary)
+        if hasattr(self, "queue_card"):
+            self.queue_card.detail_label.setText("Опрос рабочих репозиториев каждые 5 секунд")
 
     def _navigate(self, index: int) -> None:
         if index < 0 or index >= self.pages.count():
@@ -1478,11 +1469,16 @@ class MainWindow(QMainWindow):
         if self.agent_thread and self.agent_thread.isRunning():
             return
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        token_enc = str(cloud_cfg.get("token_enc") or "").strip()
-        repository = str(cloud_cfg.get("repository") or "").strip()
-        if not token_enc or not repository:
+        streams = [
+            item for item in (cloud_cfg.get("streams") or [])
+            if isinstance(item, dict)
+            and item.get("enabled", True)
+            and str(item.get("repository") or "").strip()
+            and str(item.get("token_enc") or "").strip()
+        ]
+        if not streams:
             self.status_label.setText(
-                "Добавь GitHub Token и рабочее хранилище в разделе «Потоки», чтобы запустить получение заданий."
+                "Добавь хотя бы один рабочий поток с приватным GitHub-репозиторием и индивидуальным Token в разделе «Потоки»."
             )
             self.sidebar_status.setText("Ожидает настройки")
             self.pause_button.setEnabled(False)

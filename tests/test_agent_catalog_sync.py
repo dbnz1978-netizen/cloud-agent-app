@@ -62,6 +62,10 @@ def test_catalog_sync_creates_public_file_and_never_writes_secret_reference(tmp_
     agent.config = FakeConfig({"agents": [_profile()]})
     agent.github = FakeGitHub()
     agent.repository = "owner/queue"
+    agent.streams = [{
+        "id": "site_shop", "name": "Магазин",
+        "repository": "owner/queue", "branch": "main", "client": agent.github,
+    }]
     agent.branch = "main"
     agent._last_agent_catalog_revision = ""
     statuses = []
@@ -91,6 +95,10 @@ def test_catalog_sync_skips_write_when_revision_is_unchanged(tmp_path: Path, mon
     payload, revision = serialize_agent_catalog(catalog)
     agent.github = FakeGitHub(existing=payload)
     agent.repository = "owner/queue"
+    agent.streams = [{
+        "id": "site_shop", "name": "Магазин",
+        "repository": "owner/queue", "branch": "main", "client": agent.github,
+    }]
     agent.branch = "main"
     agent._last_agent_catalog_revision = ""
     agent._status = lambda _message: None
@@ -98,6 +106,32 @@ def test_catalog_sync_skips_write_when_revision_is_unchanged(tmp_path: Path, mon
     assert agent.github.writes == {}
     assert agent._last_agent_catalog_revisions["owner/queue@main"] == revision
 
+
+
+
+def test_catalog_sync_never_overwrites_an_existing_different_user_file(tmp_path: Path, monkeypatch):
+    import app.core.agent_workspace as workspace_module
+    import app.cloud_agent.agent_catalog as catalog_module
+
+    monkeypatch.setattr(workspace_module, "AGENTS_ROOT", tmp_path / "agents")
+    monkeypatch.setattr(catalog_module, "AGENTS_ROOT", tmp_path / "agents")
+    agent = object.__new__(CloudAgent)
+    agent.config = FakeConfig({"agents": []})
+    original = json.dumps({"custom": "site data"})
+    agent.github = FakeGitHub(existing=original)
+    agent.repository = "owner/queue"
+    agent.branch = "main"
+    agent.streams = [{
+        "id": "site_shop", "name": "Магазин",
+        "repository": "owner/queue", "branch": "main", "client": agent.github,
+    }]
+    agent._last_agent_catalog_revisions = {}
+    statuses = []
+    agent._status = statuses.append
+
+    assert agent._sync_agent_catalog() is False
+    assert agent.github.writes == {}
+    assert any("оставлен без изменений" in item for item in statuses)
 
 def test_secret_redaction_recurses_through_report_fields():
     value = {

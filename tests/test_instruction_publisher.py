@@ -74,32 +74,74 @@ def _make_bundle(root: Path, version: str = "1.2.2") -> Path:
     return root
 
 
-def test_instruction_publisher_targets_selected_repo_and_keeps_queue_files(tmp_path):
+def test_instruction_publisher_preserves_existing_unmanaged_instruction_files(tmp_path):
+    import pytest
+    from app.cloud_agent.github_client import GitHubError
     from app.updater.instructions import INSTRUCTIONS_DIRECTORY
 
     old_path = f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md"
-    old = b"old instruction text"
+    old = b"site project's existing instruction file"
     queue_file = "inbox/keep-this-job.json"
     gh = FakeGitHub({old_path: old, queue_file: b'{"job_id":"keep"}'})
     backup_root = tmp_path / "backups"
 
-    result = publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle"), backup_root)
+    with pytest.raises(GitHubError, match="уже существует или изменён пользователем"):
+        publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle"), backup_root)
 
-    assert result["status"] == "published"
-    assert result["verified"] is True
-    assert result["verified_files"] == 9
-    assert result["instruction_version"] == "1.2.2"
-    assert result["repository"] == "other-owner/private-queue"
-    assert result["branch"] == "work"
-    assert len(result["written"]) == 9
-    assert result["backed_up"] == [old_path]
-    target_manifest = json.loads(gh.files[f"{INSTRUCTIONS_DIRECTORY}/manifest.json"])
-    assert target_manifest["source_repository"] == "other-owner/private-queue"
-    assert target_manifest["source_branch"] == "work"
+    assert gh.files[old_path] == old
     assert gh.files[queue_file] == b'{"job_id":"keep"}'
-    saved = list(backup_root.rglob("START_HERE.md"))
-    assert len(saved) == 1 and saved[0].read_bytes() == old
+    assert gh.commits == []
+    assert not backup_root.exists()
 
+
+
+
+
+
+def test_instruction_publisher_does_not_adopt_identical_existing_document_without_manifest(tmp_path):
+    import pytest
+    from app.cloud_agent.github_client import GitHubError
+    from app.updater.instructions import INSTRUCTIONS_DIRECTORY
+
+    bundle = _make_bundle(tmp_path / "bundle")
+    document = bundle / "START_HERE.md"
+    relative = f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md"
+    old_data = document.read_bytes()
+    gh = FakeGitHub({relative: old_data, "index.php": b"<?php echo 'site';"})
+
+    with pytest.raises(GitHubError, match="уже существует или изменён пользователем"):
+        publish_instruction_bundle(gh, bundle, tmp_path / "backups")
+
+    assert gh.files[relative] == old_data
+    assert gh.files["index.php"] == b"<?php echo 'site';"
+    assert gh.commits == []
+
+def test_instruction_publisher_updates_only_files_proven_by_previous_manifest(tmp_path):
+    from app.updater.instructions import INSTRUCTIONS_DIRECTORY
+
+    gh = FakeGitHub()
+    backup_root = tmp_path / "backups"
+    first = publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle-v1"), backup_root)
+    assert first["verified"] is True
+    old_data = gh.files[f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md"]
+
+    second_bundle = _make_bundle(tmp_path / "bundle-v2", version="1.2.3")
+    revised_document = b"# START_HERE.md\nUpdated verified instruction content.\n"
+    (second_bundle / "START_HERE.md").write_bytes(revised_document)
+    manifest_path = second_bundle / "manifest.json"
+    second_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for item in second_manifest["documents"]:
+        if item["path"] == "START_HERE.md":
+            item["size_bytes"] = len(revised_document)
+            item["sha256"] = hashlib.sha256(revised_document).hexdigest()
+    manifest_path.write_text(json.dumps(second_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    second = publish_instruction_bundle(gh, second_bundle, backup_root)
+    assert second["verified"] is True
+    assert second["instruction_version"] == "1.2.3"
+    assert f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md" in second["backed_up"]
+    assert gh.files[f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md"] != old_data
+    saved = list(backup_root.rglob("START_HERE.md"))
+    assert len(saved) == 1 and saved[0].read_bytes() == old_data
 
 def test_instruction_publisher_does_not_create_commit_when_bundle_is_current(tmp_path):
     from app.updater.instructions import INSTRUCTIONS_DIRECTORY

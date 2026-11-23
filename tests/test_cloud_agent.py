@@ -239,7 +239,8 @@ def test_config_is_atomic_and_secrets_round_trip(tmp_path: Path, unlocked_test_v
     store = ConfigStore(tmp_path / "config.json")
     store.save({"cloud_agent": {"poll_seconds": 20}})
     loaded = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-    assert loaded["cloud_agent"]["poll_seconds"] == 20
+    assert loaded["cloud_agent"]["poll_seconds"] == 5
+    assert loaded["sandbox"]["risk_acknowledged"] is True
     protected = protect_secret("test-secret-value")
     assert unprotect_secret(protected) == "test-secret-value"
 
@@ -417,19 +418,19 @@ def test_json_task_runner_embeds_json_as_data_not_python_source():
     assert "eval(" not in code
 
 
-def test_poll_interval_is_clamped_to_supported_range(tmp_path, monkeypatch, unlocked_test_vault):
+def test_poll_interval_is_fixed_at_five_seconds(tmp_path, monkeypatch, unlocked_test_vault):
     from app.core.secret_store import protect_secret
 
     monkeypatch.setattr("app.cloud_agent.agent.JOBS_ROOT", tmp_path / "jobs")
-    for configured, expected in ((1, 5), (5, 5), (15, 15), (3600, 3600), (9000, 3600)):
+    for configured in (1, 5, 15, 60, 3600, 9000):
         store = ConfigStore(tmp_path / f"config-{configured}.json")
         store.save({"cloud_agent": {
             "token_enc": protect_secret("ghp_" + "x" * 30),
             "repository": "owner/repo", "branch": "main", "poll_seconds": configured,
         }})
         agent = CloudAgent(store)
-        assert agent.poll_seconds == expected
-        agent.github.close()
+        assert agent.poll_seconds == 5
+        assert agent.github is None
 
 
 def test_statistics_track_accepted_sent_and_errors_and_persist(tmp_path):
@@ -450,8 +451,8 @@ def test_statistics_track_accepted_sent_and_errors_and_persist(tmp_path):
 def test_poll_interval_normalizer_handles_malformed_config_values():
     from app.core.config import normalize_poll_seconds
 
-    assert normalize_poll_seconds("bad") == 15
-    assert normalize_poll_seconds(None) == 15
+    assert normalize_poll_seconds("bad") == 5
+    assert normalize_poll_seconds(None) == 5
     assert normalize_poll_seconds(2) == 5
     assert normalize_poll_seconds(15) == 15
     assert normalize_poll_seconds(3600) == 3600

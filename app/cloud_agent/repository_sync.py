@@ -125,13 +125,12 @@ def sync_workspace_to_streams(cloud_config: dict, primary_token: str, package_ro
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
     streams = resolve_runtime_streams(cloud_config, primary_token)
-    # The primary stream is a live task queue, even when its repository name
-    # differs from the built-in default. Never treat it as a template target.
-    runtime_repositories = {str(item.get('repository') or '').casefold() for item in streams if str(item.get('id') or '') == 'main'}
+    # Every configured stream is an ordinary workspace. Only the dedicated
+    # Cloud Agent runtime queue repository is excluded from package deployment.
     for stream in streams:
         repository = str(stream.get('repository') or '').strip()
         branch = str(stream.get('branch') or '').strip()
-        if not repository or str(stream.get('id') or '') == 'main' or repository.casefold() in runtime_repositories or is_protected_runtime_repository(repository): continue
+        if not repository or is_protected_runtime_repository(repository): continue
         key = f'{repository.casefold()}@{branch.casefold()}'
         if key in seen: continue
         seen.add(key)
@@ -363,26 +362,18 @@ class RepositorySynchronizer:
             remote_hash_value = remote_hash(path)
             ignored_pair = plan.ignored_files.get(path)
             if ignored_pair is not None:
-                if local_hash == remote_hash_value and remote_hash_value is not None:
-                    plan.ignored_files.pop(path, None)
-                    plan.managed_files[path] = local_hash
+                if (
+                    ignored_pair.get("local_sha256") == local_hash
+                    and ignored_pair.get("remote_sha256") == remote_hash_value
+                ):
+                    # Keep the path unowned even when the bytes are identical.
+                    # Matching content is not proof that Cloud Agent owns it.
                     plan.unchanged.append(path)
                     continue
-                if ignored_pair.get("local_sha256") == local_hash and ignored_pair.get("remote_sha256") == remote_hash_value:
-                    plan.unchanged.append(path)
-                    continue
-                # The user previously chose to keep the remote version. A later
-                # local edit is an explicit new publication intent: local wins,
-                # while the previously kept remote bytes are backed up first.
-                if ignored_pair.get("local_sha256") != local_hash:
-                    plan.ignored_files.pop(path, None)
-                    plan.writes[path] = local_data
-                    plan.managed_files[path] = local_hash
-                    if plan.remote_data.get(path) is not None and plan.remote_data[path] != local_data:
-                        plan.backup_remote_paths.append(path)
-                    continue
+                # A previously preserved remote file is never replaced implicitly.
+                # Any later change on either side requires an explicit resolution.
                 plan.conflicts.append({
-                    "path": path, "reason": "ignored_pair_changed",
+                    "path": path, "reason": "preserved_remote_file_changed",
                     "local_sha256": local_hash, "remote_sha256": remote_hash_value,
                     "base_sha256": None,
                 })
@@ -392,16 +383,22 @@ class RepositorySynchronizer:
                     plan.writes[path] = local_data
                     plan.managed_files[path] = local_hash
                 elif remote_hash_value == local_hash:
-                    plan.managed_files[path] = local_hash
-                    plan.adopted.append(path)
+                    # Identical bytes do not prove ownership. Keep existing
+                    # repository files unmanaged so a future template update
+                    # cannot silently replace user data at the same path.
+                    plan.ignored_files[path] = {
+                        "local_sha256": local_hash,
+                        "remote_sha256": remote_hash_value,
+                    }
+                    plan.unchanged.append(path)
                 else:
-                    # bootstrap/package is the source of truth for managed paths.
-                    # On first adoption, preserve the pre-existing GitHub file
-                    # locally, then publish the local package version.
-                    plan.writes[path] = local_data
-                    plan.managed_files[path] = local_hash
-                    if plan.remote_data.get(path) is not None:
-                        plan.backup_remote_paths.append(path)
+                    # First adoption must not replace pre-existing project data.
+                    # The user can later resolve this collision explicitly.
+                    plan.conflicts.append({
+                        "path": path, "reason": "pre_existing_remote_file",
+                        "local_sha256": local_hash, "remote_sha256": remote_hash_value,
+                        "base_sha256": None,
+                    })
                 continue
 
             if remote_hash_value is None:
@@ -454,7 +451,7 @@ class RepositorySynchronizer:
                 plan.unchanged.append(path)
             else:
                 plan.conflicts.append({
-                    "path": path, "reason": "ignored_pair_changed",
+                    "path": path, "reason": "preserved_remote_file_changed",
                     "local_sha256": None, "remote_sha256": remote_hash_value,
                     "base_sha256": None,
                 })

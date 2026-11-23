@@ -27,7 +27,7 @@ class FakeSynchronizer:
         return {'commit': 'commit-sha', 'written': ['README.md'], 'backed_up_remote': [], 'unresolved_conflicts': [], 'pending_deletions': []}
 
 
-def test_workspace_sync_visits_unique_non_runtime_repositories(monkeypatch, tmp_path):
+def test_workspace_sync_visits_every_unique_stream_repository(monkeypatch, tmp_path):
     streams = [
         {'id': 'main', 'repository': 'owner/custom-primary-queue', 'branch': 'main', 'token': 'x' * 40},
         {'id': 'same_as_primary', 'repository': 'owner/custom-primary-queue', 'branch': 'main', 'token': 'q' * 40},
@@ -39,10 +39,11 @@ def test_workspace_sync_visits_unique_non_runtime_repositories(monkeypatch, tmp_
     monkeypatch.setattr(repository_sync, 'RepositorySynchronizer', FakeSynchronizer)
     monkeypatch.setattr('app.cloud_agent.repository_locks.repository_write_lock', lambda *args: nullcontext())
     result = repository_sync.sync_workspace_to_streams({}, '', tmp_path, tmp_path / 'backups')
-    assert result['total'] == 1
-    assert result['published'] == 1
-    assert result['results'][0]['repository'] == 'owner/site-a'
-    assert result['results'][0]['branch'] == 'trunk'
+    assert result['total'] == 2
+    assert result['published'] == 2
+    by_repo = {item['repository']: item for item in result['results']}
+    assert by_repo['owner/custom-primary-queue']['branch'] == 'main'
+    assert by_repo['owner/site-a']['branch'] == 'trunk'
 
 
 def test_workspace_sync_reports_token_and_permission_errors(monkeypatch, tmp_path):
