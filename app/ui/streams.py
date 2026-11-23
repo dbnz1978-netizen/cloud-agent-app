@@ -672,28 +672,11 @@ class StreamsPage(QWidget):
         selected = max(0, self.list_widget.currentRow())
         self.list_widget.clear()
         records = self._records()
-        cloud = self.config.snapshot().get("cloud_agent", {})
-        main_repo = str(cloud.get("repository") or "репозиторий не указан")
-        main_branch = str(cloud.get("branch") or "main")
-        main_token_ready = bool(str(cloud.get("token_enc") or ""))
-        all_records = [{
-            "id": "main", "name": "Основной поток",
-            "site_url": str(cloud.get("main_site_url") or ""),
-            "repository": main_repo if main_repo != "репозиторий не указан" else "",
-            "branch": main_branch, "token_enc": "",
-            "main_token_ready": main_token_ready,
-            "enabled": True,
-        }, *records]
-        for record in all_records:
-            stream_id = str(record.get("id") or "main")
-            repo = str(record.get("repository") or main_repo)
-            branch = str(record.get("branch") or (main_branch if repo == main_repo else "по умолчанию"))
-            if stream_id == "main":
-                token_label = "GitHub Token настроен" if main_token_ready else "GitHub Token не задан"
-            else:
-                token_label = "индивидуальный Token" if record.get("token_enc") else (
-                    "общий GitHub Token" if main_token_ready else "Token не задан"
-                )
+        for record in records:
+            stream_id = str(record.get("id") or "")
+            repo = str(record.get("repository") or "репозиторий не указан")
+            branch = str(record.get("branch") or "ветка по умолчанию")
+            token_label = "индивидуальный Token" if record.get("token_enc") else "Token не задан"
             state = "включён" if record.get("enabled", True) else "отключён"
             size = self._storage_results.get(stream_id)
             if size and not size.get("error") and size.get("branch"):
@@ -716,12 +699,12 @@ class StreamsPage(QWidget):
             }.get(str(readiness.get("status") or ""), "инструкции: не проверены")
             line = (
                 f"{record.get('name') or stream_id}  ·  ID: {stream_id}  ·  "
-                f"{repo or 'репозиторий не указан'} / {branch}  ·  {token_label}  ·  "
+                f"{repo} / {branch}  ·  {token_label}  ·  "
                 f"{record.get('site_url') or 'сайт не подключён'}  ·  {state}  ·  {instruction_label}"
             )
             if size:
                 if size.get("error"):
-                    line += f"  ·  размер: недоступен"
+                    line += "  ·  размер: недоступен"
                 else:
                     line += (
                         f"  ·  хранилище ≈ {self._format_size(size.get('repo_size_kb', 0) * 1024)}"
@@ -742,19 +725,17 @@ class StreamsPage(QWidget):
             if tooltip_parts:
                 item.setToolTip("\n\n".join(tooltip_parts))
             self.list_widget.addItem(item)
-        self.list_widget.setCurrentRow(min(selected, self.list_widget.count() - 1))
+        if self.list_widget.count():
+            self.list_widget.setCurrentRow(min(selected, self.list_widget.count() - 1))
         self.status.setText(
-            f"Потоков: {len(records) + 1}. Сайт и ключ хостинга настраиваются отдельно и не обязательны для работы очереди."
+            f"Рабочих потоков: {len(records)}. Каждый поток подключён к собственному GitHub-репозиторию."
         )
         self._update_actions(self.list_widget.currentRow())
 
     def _selected_stream_id(self) -> str:
         row = self.list_widget.currentRow()
-        if row <= 0:
-            return "main"
         records = self._records()
-        index = row - 1
-        return str(records[index].get("id") or "") if index < len(records) else ""
+        return str(records[row].get("id") or "") if 0 <= row < len(records) else ""
 
     def _selected_instruction_readiness(self) -> dict:
         stream_id = self._selected_stream_id()
@@ -774,18 +755,16 @@ class StreamsPage(QWidget):
         self.retry_instructions_button.setEnabled(show_retry)
 
     def set_instruction_publication_pending(self) -> None:
-        records = [{"id": "main", "enabled": True}, *self._records()]
-        for record in records:
-            stream_id = str(record.get("id") or "main")
-            if record.get("enabled", True):
-                self._instruction_readiness[stream_id] = {
-                    "status": "pending",
-                    "message": "Публикация и проверка 9 файлов инструкций выполняется.",
-                }
-            else:
-                self._instruction_readiness[stream_id] = {
-                    "status": "disabled", "message": "Поток отключён.",
-                }
+        for record in self._records():
+            stream_id = str(record.get("id") or "")
+            enabled = bool(record.get("enabled", True))
+            self._instruction_readiness[stream_id] = {
+                "status": "pending" if enabled else "disabled",
+                "message": (
+                    "Публикация и проверка файлов инструкций выполняется."
+                    if enabled else "Поток отключён."
+                ),
+            }
         self.refresh()
 
     def set_instruction_publication_result(self, result: dict) -> None:
@@ -793,9 +772,8 @@ class StreamsPage(QWidget):
             str(item.get("stream_id") or ""): item
             for item in (result or {}).get("results", [])
         }
-        records = [{"id": "main", "enabled": True}, *self._records()]
-        for record in records:
-            stream_id = str(record.get("id") or "main")
+        for record in self._records():
+            stream_id = str(record.get("id") or "")
             if not record.get("enabled", True):
                 self._instruction_readiness[stream_id] = {
                     "status": "disabled", "message": "Поток отключён.",
@@ -803,31 +781,26 @@ class StreamsPage(QWidget):
                 continue
             row = rows.get(stream_id)
             if row and row.get("verified") is True and int(row.get("verified_files") or 0) == 9:
-                count = int(row.get("verified_files") or 0)
                 version = str(row.get("instruction_version") or result.get("instruction_version") or "неизвестна")
                 self._instruction_readiness[stream_id] = {
                     "status": "verified",
-                    "message": f"Готово: v{version}, проверено файлов: {count}.",
+                    "message": f"Готово: v{version}, проверено файлов: 9.",
                 }
             else:
-                reason = str((row or {}).get("error") or "Cloud Agent не вернул подтверждение публикации для этого потока.")
+                reason = str((row or {}).get("error") or "Cloud Agent не подтвердил публикацию инструкций для этого потока.")
                 self._instruction_readiness[stream_id] = {
                     "status": "error", "message": reason,
                 }
         self.refresh()
 
     def set_instruction_publication_failed(self, message: str) -> None:
-        records = [{"id": "main", "enabled": True}, *self._records()]
-        for record in records:
-            stream_id = str(record.get("id") or "main")
-            if record.get("enabled", True):
-                self._instruction_readiness[stream_id] = {
-                    "status": "error", "message": str(message),
-                }
-            else:
-                self._instruction_readiness[stream_id] = {
-                    "status": "disabled", "message": "Поток отключён.",
-                }
+        for record in self._records():
+            stream_id = str(record.get("id") or "")
+            enabled = bool(record.get("enabled", True))
+            self._instruction_readiness[stream_id] = {
+                "status": "error" if enabled else "disabled",
+                "message": str(message) if enabled else "Поток отключён.",
+            }
         self.refresh()
 
     def _retry_instruction_publication(self) -> None:
@@ -835,17 +808,17 @@ class StreamsPage(QWidget):
         self.retryInstructionsRequested.emit()
 
     def _update_actions(self, row: int) -> None:
-        self.edit_button.setEnabled(row >= 0 and not self._maintenance_busy)
-        self.remove_button.setEnabled(row > 0 and not self._maintenance_busy)
-        self.cleanup_button.setEnabled(row >= 0 and not self._maintenance_busy)
+        selected = row >= 0
+        self.edit_button.setEnabled(selected and not self._maintenance_busy)
+        self.remove_button.setEnabled(selected and not self._maintenance_busy)
+        self.cleanup_button.setEnabled(selected and not self._maintenance_busy)
         readiness = self._selected_instruction_readiness()
         self.copy_button.setEnabled(
-            not self._maintenance_busy and readiness.get("status") == "verified"
+            selected and not self._maintenance_busy and readiness.get("status") == "verified"
         )
         self._update_instruction_status_display()
 
 
-    @staticmethod
     def _format_size(value: int | float) -> str:
         amount = max(0, float(value or 0))
         for unit in ("Б", "КиБ", "МиБ", "ГиБ"):
