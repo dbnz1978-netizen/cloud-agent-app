@@ -106,6 +106,25 @@ def select_best_instruction_bundle(cache_root: Path, bundled_dir: Path) -> Path:
     return latest[0][1]
 
 
+def _verify_remote_instruction_bundle(client: GitHubClient, files: dict[str, bytes]) -> int:
+    """Verify every published instruction blob against the target branch after the commit."""
+    _head_sha, remote_tree = client.get_recursive_tree()
+    missing = sorted(path for path in files if path not in remote_tree)
+    if missing:
+        raise GitHubError(
+            "GitHub не подтвердил наличие обязательных файлов инструкций после публикации: "
+            + ", ".join(missing)
+        )
+
+    for path, expected in files.items():
+        actual = client.read_bytes(path, max_bytes=2 * 1024 * 1024)
+        if actual != expected:
+            raise GitHubError(
+                f"Содержимое {path} в рабочем репозитории не совпадает с проверенным комплектом."
+            )
+    return len(files)
+
+
 def publish_instruction_bundle(
     client: GitHubClient,
     instruction_dir: Path,
@@ -158,11 +177,18 @@ def publish_instruction_bundle(
             expected_head_sha=head_sha,
         )
 
+    # Do not report readiness based only on a successful commit response. Read
+    # the target branch again and compare every required byte with the verified
+    # local bundle so ChatGPT cannot be given a repository that still returns 404.
+    verified_files = _verify_remote_instruction_bundle(client, files)
+
     return {
         "repository": client.repository,
         "branch": client.branch,
         "instruction_version": version,
         "status": "published" if changed else "current",
+        "verified": True,
+        "verified_files": verified_files,
         "written": sorted(changed),
         "backed_up": sorted(backup_files),
         "commit": commit.get("commit") if commit else None,
@@ -184,9 +210,11 @@ def publish_instructions_to_streams(
         except Exception:
             primary_token = ""
 
+    # Validate the source bundle before opening any destination repository.
+    source_version, _source_manifest, _source_files = _load_instruction_bundle(instruction_dir)
     streams = resolve_runtime_streams(cloud, primary_token)
     results: list[dict] = []
-    seen: set[tuple[str, str]] = set()
+    seen: dict[tuple[str, str], dict] = {}
 
     for stream in streams:
         repository = str(stream.get("repository") or "").strip()
@@ -197,13 +225,15 @@ def publish_instructions_to_streams(
         if stream.get("credential_error"):
             results.append({
                 "stream_id": stream_id, "repository": repository,
-                "status": "error", "error": str(stream["credential_error"]),
+                "branch": requested_branch, "status": "error",
+                "verified": False, "error": str(stream["credential_error"]),
             })
             continue
         if not repository or not token:
             results.append({
                 "stream_id": stream_id, "repository": repository,
-                "status": "skipped", "error": "Для рабочего потока не настроен GitHub Token.",
+                "branch": requested_branch, "status": "error", "verified": False,
+                "error": "Для рабочего потока не настроен GitHub Token.",
             })
             continue
 
@@ -217,14 +247,25 @@ def publish_instructions_to_streams(
             client.branch = branch
             key = (repository.casefold(), branch)
             if key in seen:
-                results.append({
-                    "stream_id": stream_id, "repository": repository, "branch": branch,
-                    "status": "skipped", "error": "Этот репозиторий и ветка уже обработаны другим потоком.",
-                })
+                previous = seen[key]
+                if previous.get("verified"):
+                    results.append({
+                        "stream_id": stream_id, "repository": repository, "branch": branch,
+                        "instruction_version": source_version, "status": "current",
+                        "verified": True, "verified_files": previous.get("verified_files", 0),
+                        "written": [], "backed_up": [], "commit": previous.get("commit"),
+                        "shared_with_stream_id": previous.get("stream_id"),
+                    })
+                else:
+                    results.append({
+                        "stream_id": stream_id, "repository": repository, "branch": branch,
+                        "status": "error", "verified": False,
+                        "error": "Инструкции для общей пары репозиторий/ветка не были подтверждены первым потоком.",
+                    })
                 continue
-            seen.add(key)
             result = publish_instruction_bundle(client, instruction_dir, backup_root)
             result["stream_id"] = stream_id
+            seen[key] = result
             results.append(result)
         except Exception as exc:
             results.append({
@@ -237,9 +278,9 @@ def publish_instructions_to_streams(
                 client.close()
 
     return {
-        "instruction_version": results[0].get("instruction_version") if results else "",
+        "instruction_version": source_version,
         "total": len(streams),
         "results": results,
-        "published": sum(item.get("status") in {"published", "current"} for item in results),
-        "failed": sum(item.get("status") == "error" for item in results),
+        "published": sum(bool(item.get("verified")) for item in results),
+        "failed": sum(not bool(item.get("verified")) for item in results),
     }

@@ -86,6 +86,8 @@ def test_instruction_publisher_targets_selected_repo_and_keeps_queue_files(tmp_p
     result = publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle"), backup_root)
 
     assert result["status"] == "published"
+    assert result["verified"] is True
+    assert result["verified_files"] == 9
     assert result["instruction_version"] == "1.2.2"
     assert result["repository"] == "other-owner/private-queue"
     assert result["branch"] == "work"
@@ -110,6 +112,8 @@ def test_instruction_publisher_does_not_create_commit_when_bundle_is_current(tmp
     result = publish_instruction_bundle(gh, bundle, tmp_path / "backups")
 
     assert result["status"] == "current"
+    assert result["verified"] is True
+    assert result["verified_files"] == 9
     assert result["written"] == []
     assert gh.commits == []
 
@@ -176,3 +180,23 @@ def test_select_best_instruction_bundle_rejects_same_version_divergence(tmp_path
 
     with pytest.raises(InstructionsSyncError, match="одинаковой версией"):
         select_best_instruction_bundle(cache_root, bundled)
+
+
+
+def test_instruction_publisher_refuses_readiness_when_remote_file_is_missing(tmp_path):
+    import pytest
+    from app.cloud_agent.github_client import GitHubError
+    from app.updater.instructions import INSTRUCTIONS_DIRECTORY
+
+    missing_path = f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md"
+
+    class MissingAfterCommitGitHub(FakeGitHub):
+        def get_recursive_tree(self):
+            head, tree = super().get_recursive_tree()
+            if head == "head-2":
+                tree.pop(missing_path, None)
+            return head, tree
+
+    gh = MissingAfterCommitGitHub()
+    with pytest.raises(GitHubError, match="не подтвердил наличие"):
+        publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle"), tmp_path / "backups")

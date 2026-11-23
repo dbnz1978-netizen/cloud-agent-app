@@ -1435,6 +1435,8 @@ class MainWindow(QMainWindow):
         self.streams_page.streamsChanged.connect(self._on_streams_changed)
         self.streams_page.syncRequested.connect(self._start_workspace_sync)
         self.streams_page.busyChanged.connect(self._on_streams_busy_changed)
+        self.streams_page.retryInstructionsRequested.connect(self._retry_instruction_publication)
+        self.streams_page.workerSettingsChanged.connect(self._on_stream_worker_settings_changed)
         self.pages.addWidget(_scrollable_page(self.streams_page, self.pages))
 
     def _on_streams_busy_changed(self, busy: bool) -> None:
@@ -1442,9 +1444,20 @@ class MainWindow(QMainWindow):
         self._refresh_global_operation()
 
     def _on_streams_changed(self) -> None:
+        if hasattr(self, "streams_page"):
+            self.streams_page.set_instruction_publication_pending()
         self._request_agent_restart()
         self.status_label.setText("Настройки потоков сохранены. Перезапускаю обработчик очередей…")
         self._publish_cached_instructions()
+
+    def _retry_instruction_publication(self) -> None:
+        if hasattr(self, "streams_page"):
+            self.streams_page.set_instruction_publication_pending()
+        self._publish_cached_instructions()
+
+    def _on_stream_worker_settings_changed(self) -> None:
+        self._request_agent_restart()
+        self.status_label.setText("Настройки числа исполнителей сохранены.")
 
     def _build_voice_page(self) -> None:
         page = QWidget()
@@ -1866,6 +1879,8 @@ class MainWindow(QMainWindow):
             )
         except Exception as exc:
             logging.warning("No verified ChatGPT instruction bundle is available for workspace publishing: %s", exc)
+            if hasattr(self, "streams_page"):
+                self.streams_page.set_instruction_publication_failed(str(exc))
             self._refresh_instruction_cache_status(str(exc))
             return
         cloud_config = self.config.snapshot().get("cloud_agent", {})
@@ -1884,6 +1899,13 @@ class MainWindow(QMainWindow):
     def _on_instructions_published(self, result: dict) -> None:
         version = str(result.get("instruction_version") or "неизвестна")
         rows = list(result.get("results") or [])
+        if hasattr(self, "streams_page"):
+            if self._instructions_publish_pending:
+                # A stream was changed while this worker was running. Its result
+                # belongs to the previous configuration and must not unlock copy.
+                self.streams_page.set_instruction_publication_pending()
+            else:
+                self.streams_page.set_instruction_publication_result(result)
         published = [item for item in rows if item.get("status") in {"published", "current"}]
         errors = [item for item in rows if item.get("status") == "error"]
         skipped = [item for item in rows if item.get("status") == "skipped"]
@@ -1914,6 +1936,11 @@ class MainWindow(QMainWindow):
 
     def _on_instructions_publish_failed(self, message: str) -> None:
         logging.warning("Workspace instruction publishing failed: %s", message)
+        if hasattr(self, "streams_page"):
+            if self._instructions_publish_pending:
+                self.streams_page.set_instruction_publication_pending()
+            else:
+                self.streams_page.set_instruction_publication_failed(message)
         self._refresh_instruction_cache_status(f"Не удалось опубликовать инструкции в рабочие репозитории: {message}")
 
     def _on_instructions_publish_finished(self) -> None:
