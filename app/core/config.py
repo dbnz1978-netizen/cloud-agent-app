@@ -54,7 +54,7 @@ DEFAULT_CONFIG = {
 
 MIN_POLL_SECONDS = 5
 MAX_POLL_SECONDS = 3600
-DEFAULT_POLL_SECONDS = 15
+DEFAULT_POLL_SECONDS = 5
 POLL_SLIDER_STEPS = 500
 
 
@@ -133,8 +133,12 @@ class ConfigStore:
         # The acknowledgement UI has been removed; it is an internal gate only.
         # Keep it enabled for existing installations as well as fresh profiles.
         data.setdefault("sandbox", {})["risk_acknowledged"] = True
-        # Queue polling is intentionally fixed so old saved values cannot override it.
-        data.setdefault("cloud_agent", {})["poll_seconds"] = 5
+        # Queue polling and concurrency are application-managed, not user settings.
+        cloud = data.setdefault("cloud_agent", {})
+        cloud["poll_seconds"] = 5
+        cloud.pop("poll_min_seconds", None)
+        cloud.pop("poll_max_seconds", None)
+        cloud.pop("max_concurrent_jobs", None)
         return data
 
     def save(self, patch: dict | None = None) -> dict:
