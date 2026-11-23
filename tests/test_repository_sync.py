@@ -94,11 +94,10 @@ def test_first_attachment_preserves_existing_user_files_and_adds_missing_package
     assert gh.files["examples/job.json"] == b"{}\n"
     manifest = json.loads(gh.files[MANIFEST_PATH])
     assert manifest["managed_files"] == {
-        "templates/START_HERE.md": digest(b"instructions\n"),
         "examples/job.json": digest(b"{}\n"),
     }
-    assert "README.md" in manifest["ignored_files"]
-    assert result["preserved_remote"] == ["README.md"]
+    assert set(manifest["ignored_files"]) == {"README.md", "templates/START_HERE.md"}
+    assert result["preserved_remote"] == ["README.md", "templates/START_HERE.md"]
     assert result["unresolved_conflicts"] == []
     assert result["backed_up_remote"] == []
     assert list(backup.rglob("README.md")) == []
