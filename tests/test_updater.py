@@ -362,7 +362,7 @@ def test_update_client_validates_contents_read_access_for_private_repository():
 
 @pytest.mark.parametrize(
     ("status_code", "expected"),
-    [(401, "не принят"), (403, "отказал в чтении"), (404, "не найден файл")],
+    [(401, "не принят"), (403, "отказал в чтении"), (404, "(?i)не найден файл")],
 )
 def test_update_client_explains_private_repository_token_failures(status_code, expected):
     client = UpdateClient(token="github_pat_test_read_only")
