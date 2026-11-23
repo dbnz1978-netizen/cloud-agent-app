@@ -81,11 +81,6 @@ def _write_local_hosting_config(path: Path, payload: dict) -> None:
             pass
 
 
-def read_saved_updater_key(config_path: Path) -> tuple[str, str] | None:
-    """Backward-compatible alias: there is now only one hosting key."""
-    return read_saved_key(config_path)
-
-
 def save_key(config_path: Path, key: str, domain: str) -> None:
     """Store the single per-site hosting key in the protected secret vault."""
     path = Path(config_path)
@@ -123,19 +118,3 @@ def clear_saved_key(config_path: Path) -> None:
         delete_secret_reference(reference)
 
 
-def save_updater_key(config_path: Path, key: str, domain: str) -> None:
-    """Backward-compatible alias to the unified hosting-key saver."""
-    save_key(config_path, key, domain)
-
-
-def clear_saved_updater_key(config_path: Path) -> None:
-    """Remove only obsolete updater-only metadata; preserve the unified key."""
-    path = Path(config_path)
-    payload = _load_local_hosting_config(path)
-    old_reference = str(payload.pop("updater_key_ref", "") or "")
-    payload.pop("updater_key", None)
-    payload.pop("updater_domain", None)
-    payload.pop("updater_url", None)
-    _write_local_hosting_config(path, payload)
-    if old_reference and old_reference != str(payload.get("site_key_ref") or ""):
-        delete_secret_reference(old_reference)
