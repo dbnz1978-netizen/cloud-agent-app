@@ -254,7 +254,7 @@ def test_existing_hosting_key_format_is_preserved(tmp_path: Path, unlocked_test_
     assert read_saved_key(config_path) == (key, domain)
     saved_document = json.loads(config_path.read_text(encoding="utf-8"))
     assert "api_key" not in saved_document
-    assert saved_document["api_key_ref"].startswith("vault:v1:")
+    assert saved_document["site_key_ref"].startswith("vault:v1:")
     assert key not in config_path.read_text(encoding="utf-8")
     assert key not in unlocked_test_vault.read_text(encoding="utf-8")
 
