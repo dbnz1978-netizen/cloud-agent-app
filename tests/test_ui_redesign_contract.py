@@ -216,9 +216,11 @@ def test_streams_expose_repository_sizes_and_protected_completed_cleanup():
     locks = (root / "app" / "cloud_agent" / "repository_locks.py").read_text(encoding="utf-8")
     maintenance = (root / "app" / "cloud_agent" / "repository_maintenance.py").read_text(encoding="utf-8")
     agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
-    assert "Обновить размеры хранилищ" not in streams
-    assert "Очистить завершённые данные" not in streams
-    assert "build_completed_cleanup_plan" in streams
+    assert "Обновить размеры хранилищ" in streams
+    assert "Очистить поток" in streams
+    assert "build_stream_cleanup_plan" in streams
+    assert "read_stream_job_owners" in streams
+    assert "active_job_ids" in streams
     assert "expected_head_sha=head" in streams
     assert "repository_write_lock" in streams
     assert 'f"inbox/{marker}"' in maintenance and 'f"running/{marker}"' in maintenance
@@ -927,3 +929,42 @@ def test_input_field_focus_outlines_keep_consistent_geometry_in_both_themes():
         assert "border: 1px solid" in base
         assert "margin: 1px" in focus
         assert "border: 1px solid" in focus
+
+
+def test_agent_editor_and_secret_table_use_theme_aware_spacious_layout():
+    root = Path(__file__).resolve().parents[1]
+    agents = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
+    theme_source = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+    assert 'self.setObjectName("AgentEditDialog")' in agents
+    assert 'body.setObjectName("AgentEditBody")' in agents
+    assert 'scroll.setObjectName("AgentEditScroll")' in agents
+    assert "self.secrets_table.setRowHeight(row, 54)" in agents
+    assert "self.secrets_table.setRowHeight(row, 42)" not in agents
+    assert 'cell.setObjectName("AgentSecretRemoveCell")' in agents
+    assert "Qt.AlignmentFlag.AlignCenter" in agents
+    assert "QDialog#AgentEditDialog" in theme_source
+    assert "QWidget#AgentEditBody" in theme_source
+    assert "QPushButton#AgentSecretRemoveButton:hover {{ background: transparent; color: {p['text']};" in theme_source
+
+
+def test_voice_notification_events_use_two_columns_without_changing_event_keys():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert 'events_layout = QGridLayout(events_group)' in main
+    assert 'events_layout.addWidget(control, index if index < 4 else index - 4, 0 if index < 4 else 1)' in main
+    for event_key in (
+        '"receive"', '"send"', '"receive_error"', '"send_error"',
+        '"processing_error"', '"connection_error"', '"connection_restored"',
+    ):
+        assert event_key in main
+
+
+def test_stream_list_wraps_text_and_recalculates_row_heights_on_resize():
+    root = Path(__file__).resolve().parents[1]
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    assert "Qt.ScrollBarPolicy.ScrollBarAlwaysOff" in streams
+    assert "Qt.TextElideMode.ElideNone" in streams
+    assert "def _stream_item_height(self, text: str)" in streams
+    assert "def _update_stream_item_heights(self)" in streams
+    assert "def resizeEvent(self, event)" in streams
+    assert 'line = "\\n".join(lines)' in streams
