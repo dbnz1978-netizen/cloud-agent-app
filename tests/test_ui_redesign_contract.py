@@ -818,3 +818,22 @@ def test_hosted_component_updater_has_separate_keys_and_manual_recovery_action()
         "QTimer.singleShot(5200",
     ):
         assert item in streams
+
+
+def test_overview_progress_indicator_and_status_text_are_horizontally_responsive():
+    progress_source = (Path(__file__).resolve().parents[1] / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
+    main_source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+
+    fading_label = progress_source.split("class FadingLabel", 1)[1].split("class ProgressIndicator", 1)[0]
+    progress_indicator = progress_source.split("class ProgressIndicator", 1)[1]
+    overview = main_source.split("def _build_overview_page", 1)[1].split("def _build_github_page", 1)[0]
+
+    assert "def minimumSizeHint(self) -> QSize" in fading_label
+    assert "def sizeHint(self) -> QSize" in fading_label
+    assert "return QSize(0," in fading_label
+    assert "self.setMinimumWidth(0)" in fading_label
+    assert "self.setMinimumWidth(0)" in progress_indicator
+    assert "self.progress_bar.setMinimumWidth(0)" in progress_indicator
+    assert "page.setMinimumWidth(0)" in overview
+    assert "hero.setMinimumWidth(0)" in overview
+    assert "self.agent_progress.setMinimumWidth(0)" in overview
