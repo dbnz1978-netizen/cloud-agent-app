@@ -20,7 +20,7 @@ from app.cloud_agent.github_client import GitHubClient
 from app.core.paths import APP_ROOT
 from app.sandbox.bootstrap import extract_domain
 from app.server_components.manager import ServerComponentsSynchronizer
-from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
+from app.cloud_agent.repository_maintenance import build_stream_cleanup_plan, read_stream_job_owners
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.core.secret_store import protect_secret, unprotect_secret
 from app.ui.help import help_icon
@@ -196,21 +196,41 @@ class StreamCleanupPreviewThread(QThread):
                 raise RuntimeError("Для очистки нужно разрешение на запись в выбранное хранилище.")
             if not self.target.get("branch"):
                 client.branch = str(identity.get("default_branch") or "main")
+
             head, entries = client.get_recursive_tree()
-            ownership = read_completed_job_stream_ids(client, entries)
+            candidates = list(self.target.get("stream_candidates") or [])
+            selected_repository = str(self.target.get("repository") or "").strip().casefold()
+            selected_branch = str(client.branch or "main").strip().casefold()
+            same_branch_streams = []
+            for candidate in candidates:
+                repository = str(candidate.get("repository") or "").strip().casefold()
+                candidate_branch = str(candidate.get("branch") or client.branch or "main").strip().casefold()
+                if repository == selected_repository and candidate_branch == selected_branch:
+                    same_branch_streams.append(candidate)
+            if not same_branch_streams:
+                same_branch_streams = [{
+                    "id": self.target.get("id"),
+                    "legacy_ids": self.target.get("legacy_ids") or [],
+                }]
+            shared_repository = len({str(item.get("id") or "").casefold() for item in same_branch_streams}) > 1
+            ownership = read_stream_job_owners(client, entries)
+            plan = build_stream_cleanup_plan(
+                entries,
+                stream_id=str(self.target.get("id") or ""),
+                job_stream_ids=ownership,
+                legacy_ids=self.target.get("legacy_ids") or [],
+                shared_repository=shared_repository,
+            )
             self.preview_ready.emit({
                 "target": self.target,
                 "branch": client.branch,
                 "head_sha": head,
                 "job_stream_ids": ownership,
-                "keep_plan": build_completed_cleanup_plan(
-                    entries, include_history=False,
-                    stream_id=self.target["id"], job_stream_ids=ownership,
-                ),
-                "history_plan": build_completed_cleanup_plan(
-                    entries, include_history=True,
-                    stream_id=self.target["id"], job_stream_ids=ownership,
-                ),
+                "shared_repository": shared_repository,
+                "shared_stream_ids": [
+                    str(item.get("id") or "") for item in same_branch_streams
+                ],
+                "plan": plan,
                 "error": "",
             })
         except Exception as exc:
@@ -226,10 +246,9 @@ class StreamCleanupPreviewThread(QThread):
 class StreamCleanupApplyThread(QThread):
     cleanup_done = Signal(object)
 
-    def __init__(self, preview: dict, include_history: bool, parent=None):
+    def __init__(self, preview: dict, parent=None):
         super().__init__(parent)
         self.preview = dict(preview)
-        self.include_history = bool(include_history)
 
     def run(self) -> None:
         target = self.preview["target"]
@@ -237,31 +256,46 @@ class StreamCleanupApplyThread(QThread):
         try:
             branch = str(self.preview["branch"])
             client = GitHubClient(target["token"], target["repository"], branch)
-            # Use the very same process-wide lock as the queue workers. Re-read
-            # the branch while locked and refuse to apply a stale preview.
+            # Serialize against queue writers and reject a stale cleanup preview.
             with repository_write_lock(target["repository"], branch):
                 head, entries = client.get_recursive_tree()
                 if head != self.preview.get("head_sha"):
-                    raise RuntimeError("Ветка изменилась после предварительного просмотра. Обнови размеры и повтори очистку.")
-                ownership = read_completed_job_stream_ids(client, entries)
-                plan = build_completed_cleanup_plan(
-                    entries, include_history=self.include_history,
-                    stream_id=target["id"], job_stream_ids=ownership,
+                    raise RuntimeError(
+                        "Ветка изменилась после предварительного просмотра. "
+                        "Обнови список и повтори очистку."
+                    )
+                ownership = read_stream_job_owners(client, entries)
+                plan = build_stream_cleanup_plan(
+                    entries,
+                    stream_id=str(target.get("id") or ""),
+                    job_stream_ids=ownership,
+                    legacy_ids=target.get("legacy_ids") or [],
+                    shared_repository=bool(self.preview.get("shared_repository")),
                 )
-                expected = (
-                    self.preview["history_plan"] if self.include_history
-                    else self.preview["keep_plan"]
-                )
-                if plan["paths"] != expected["paths"]:
-                    raise RuntimeError("Состав файлов изменился после предварительного просмотра. Очистка отменена.")
+                expected = self.preview.get("plan") or {}
+                if plan["paths"] != expected.get("paths"):
+                    raise RuntimeError(
+                        "Состав файлов изменился после предварительного просмотра. "
+                        "Очистка отменена, чтобы не затронуть новые данные."
+                    )
+                if plan["active_job_ids"]:
+                    raise RuntimeError(
+                        "В выбранном потоке ещё выполняются задания: "
+                        + ", ".join(plan["active_job_ids"])
+                        + ". Дождись их завершения и повтори очистку."
+                    )
                 result = client.commit_tree_changes(
                     {}, plan["paths"],
-                    "Cloud Agent: clean completed job data",
+                    "Cloud Agent: clear stream workspace",
                     expected_head_sha=head,
-                )
+                ) if plan["paths"] else {"commit": ""}
+
             self.cleanup_done.emit({
-                "ok": True, "plan": plan, "commit": result.get("commit"),
-                "repository": target["repository"], "branch": branch,
+                "ok": True,
+                "plan": plan,
+                "commit": result.get("commit"),
+                "repository": target["repository"],
+                "branch": branch,
                 "stream_id": target["id"],
             })
         except Exception as exc:
