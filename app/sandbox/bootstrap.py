@@ -61,6 +61,10 @@ def _load_local_hosting_config(path: Path) -> dict:
 def _write_local_hosting_config(path: Path, payload: dict) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(payload)
+    # Remove plaintext key values left by pre-vault configurations. Both
+    # encrypted references remain independent and are preserved.
+    payload.pop("api_key", None)
     fd, temporary = tempfile.mkstemp(prefix=".sbx-config-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
