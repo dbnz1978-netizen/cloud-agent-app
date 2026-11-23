@@ -1075,8 +1075,15 @@ class CloudAgent:
                             route_error = exc
                         else:
                             requested_id = queue_job.get("stream_id") if isinstance(queue_job, dict) else ""
+                            schema = str(queue_job.get("schema") or "") if isinstance(queue_job, dict) else ""
+                            legacy_fallback = (
+                                not str(requested_id or "").strip()
+                                and schema in {"chat-cloud-job/v1", "chat-cloud-job/v2"}
+                            )
                             try:
-                                selected_stream = route_stream(source_streams, requested_id)
+                                selected_stream = route_stream(
+                                    source_streams, requested_id, legacy_fallback=legacy_fallback
+                                )
                                 route_error = None
                             except ValueError as exc:
                                 # Ambiguous or stale routing metadata must never consume or
