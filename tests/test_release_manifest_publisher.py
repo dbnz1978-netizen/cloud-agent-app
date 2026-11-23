@@ -63,7 +63,7 @@ def test_build_manifest_rejects_missing_or_invalid_checksum():
     release, checksum_text = _release()
 
     with pytest.raises(ValueError, match="SHA-256 checksum"):
-        build_manifest(release, checksum_text.replace("a" * 64, "not-a-hash"))
+        build_manifest(release, checksum_text.replace("a" * 64, "not-a-hash"), "Тестовые заметки.")
 
 
 def test_build_manifest_rejects_invalid_tag():
