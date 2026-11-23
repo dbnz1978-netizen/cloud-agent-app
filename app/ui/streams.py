@@ -1109,60 +1109,37 @@ class StreamsPage(QWidget):
         encoded = str(self.config.snapshot().get("cloud_agent", {}).get("token_enc") or "")
         return unprotect_secret(encoded).strip() if encoded else ""
 
-    def _dialog(self, stream: dict | None = None, *, primary: bool = False):
-        cloud = self.config.snapshot().get("cloud_agent", {})
-        main_repository = str(cloud.get("repository") or "")
-        main_branch = str(cloud.get("branch") or "main")
-        primary_token = ""
-        try:
-            primary_token = self._primary_token()
-        except Exception:
-            primary_token = ""
-        if primary:
-            hosting = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-            main_stream = {
-                "id": "main",
-                "name": "Основной поток",
-                "site_url": str(cloud.get("main_site_url") or ""),
-                "repository": main_repository,
-                "branch": main_branch,
-                "token": primary_token,
-                "site_key": hosting[0] if hosting else "",
-            }
-            return StreamEditDialog(
-                main_repository, main_branch, stream=main_stream, parent=self,
-                primary=True, primary_token_available=bool(primary_token),
-            )
-        return StreamEditDialog(
-            main_repository, main_branch, stream=stream, parent=self,
-            primary_token_available=bool(primary_token),
-        )
+    def _dialog(self, stream: dict | None = None):
+        return StreamEditDialog(stream=stream, parent=self)
 
     def _add(self) -> None:
         dialog = self._dialog()
-        if dialog.exec() != QDialog.DialogCode.Accepted: return
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
         data = dict(dialog.stream_data)
-        create_repository = bool(data.pop('create_repository', False))
-        repository_name = str(data.pop('repository_name', '') or '')
+        create_repository = bool(data.pop("create_repository", False))
+        repository_name = str(data.pop("repository_name", "") or "")
         if not create_repository:
             records = self._records()
             records.append(data)
-            try: self._save_records(records)
-            except Exception as exc: QMessageBox.critical(self, 'Не удалось сохранить поток', str(exc))
+            try:
+                self._save_records(records)
+            except Exception as exc:
+                QMessageBox.critical(self, "Не удалось сохранить поток", str(exc))
             return
-        cloud = self.config.snapshot().get('cloud_agent', {})
         try:
-            encoded = data.get('token_enc') or cloud.get('token_enc') or ''
-            token = unprotect_secret(encoded).strip() if encoded else ''
+            token = unprotect_secret(str(data.get("token_enc") or "")).strip()
         except Exception as exc:
-            QMessageBox.warning(self, 'GitHub Token', f'Не удалось прочитать токен: {exc}')
+            QMessageBox.warning(self, "GitHub Token", f"Не удалось прочитать индивидуальный токен: {exc}")
             return
         if not token:
-            QMessageBox.warning(self, 'GitHub Token', 'Сначала настрой основной токен или укажи индивидуальный токен потока.')
+            QMessageBox.warning(self, "GitHub Token", "Для создания репозитория нужен индивидуальный GitHub Token.")
             return
-        self._set_maintenance_busy(True, 'Создаю приватный репозиторий GitHub и загружаю комплект Cloud Agent…')
+        self._set_maintenance_busy(True, "Создаю приватный репозиторий GitHub и загружаю комплект Cloud Agent…")
         self._create_thread = StreamRepositoryCreateThread(token, repository_name, self)
-        self._create_thread.completed.connect(lambda result, record=data: self._on_repository_created(record, result))
+        self._create_thread.completed.connect(
+            lambda result, record=data: self._on_repository_created(record, result)
+        )
         self._create_thread.start()
 
     def _on_repository_created(self, record: dict, result: dict) -> None:
@@ -1189,104 +1166,80 @@ class StreamsPage(QWidget):
             )
     def _edit(self) -> None:
         row = self.list_widget.currentRow()
-        if row < 0:
-            return
-        if row == 0:
-            dialog = self._dialog(primary=True)
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
-            self._primary_pending = dict(dialog.stream_data)
-            data = self._primary_pending
-            self._set_maintenance_busy(True, "Проверяю доступ к приватному GitHub-хранилищу…")
-            self._primary_verify_thread = StreamPrimaryVerifyThread(
-                data["token"], data["repository"], data["branch"], self
-            )
-            self._primary_verify_thread.completed.connect(self._on_primary_stream_verified)
-            self._primary_verify_thread.start()
-            return
-
         records = self._records()
-        if row - 1 >= len(records):
+        if row < 0 or row >= len(records):
             return
-        dialog = self._dialog(records[row - 1])
+        dialog = self._dialog(records[row])
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        updated = dict(records[row - 1])
+        updated = dict(records[row])
         updated.update(dialog.stream_data)
         updated.pop("create_repository", None)
         updated.pop("repository_name", None)
-        records[row - 1] = updated
+        records[row] = updated
         try:
             self._save_records(records)
         except Exception as exc:
             QMessageBox.critical(self, "Не удалось сохранить поток", str(exc))
 
-    def _on_primary_stream_verified(self, result: dict) -> None:
-        self._set_maintenance_busy(False)
-        data = dict(getattr(self, "_primary_pending", {}) or {})
-        self._primary_pending = {}
-        if not result.get("ok"):
-            error = str(result.get("error") or "Не удалось проверить GitHub-доступ.")
-            QMessageBox.warning(
-                self, "Основной поток не сохранён",
-                "Проверь GitHub Token, приватный репозиторий и разрешение Contents: Read and write.\n\n" + error,
-            )
-            return
-        branch = str(result.get("branch") or data.get("branch") or "main")
-        try:
-            site_key = str(data.get("site_key") or "").strip()
-            if site_key:
-                save_key(SANDBOX_ROOT / "sbx_config.json", site_key, extract_domain(site_key))
-            else:
-                clear_saved_key(SANDBOX_ROOT / "sbx_config.json")
-            self.config.save({"cloud_agent": {
-                "enabled": True,
-                "repository": str(data["repository"]),
-                "branch": branch,
-                "token_enc": protect_secret(str(data["token"])),
-                "main_site_url": str(data.get("site_url") or ""),
-            }})
-        except Exception as exc:
-            QMessageBox.critical(self, "Не удалось сохранить основной поток", str(exc))
-            return
-        self.refresh()
-        self.status.setText("Основной поток сохранён. Настройки очереди будут применены при перезапуске агента.")
-        self.streamsChanged.emit()
-
     def _remove(self) -> None:
         row = self.list_widget.currentRow()
-        if row <= 0: return
         records = self._records()
-        record = records[row - 1]
-        if record.get('created_by_app') and record.get('repository_id') and record.get('repository_owner'):
+        if row < 0 or row >= len(records):
+            return
+        record = records[row]
+        if record.get("created_by_app") and record.get("repository_id") and record.get("repository_owner"):
             box = QMessageBox(self)
-            box.setWindowTitle('Удаление рабочего потока')
+            box.setWindowTitle("Удаление рабочего потока")
             box.setIcon(QMessageBox.Icon.Warning)
-            box.setText(f"Что сделать с потоком «{record.get('name') or record.get('id')}»?\nРепозиторий: {record.get('repository')}\n\nУдаление репозитория необратимо: GitHub удалит все файлы и историю.")
-            remove_only = box.addButton('Удалить только поток', QMessageBox.ButtonRole.AcceptRole)
-            remove_all = box.addButton('Удалить поток и репозиторий', QMessageBox.ButtonRole.DestructiveRole)
-            box.addButton('Отмена', QMessageBox.ButtonRole.RejectRole)
+            box.setText(
+                f"Что сделать с потоком «{record.get('name') or record.get('id')}»?\n"
+                f"Репозиторий: {record.get('repository')}\n\n"
+                "Удаление репозитория необратимо: GitHub удалит все файлы и историю."
+            )
+            remove_only = box.addButton("Удалить только поток", QMessageBox.ButtonRole.AcceptRole)
+            remove_all = box.addButton("Удалить поток и репозиторий", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
             box.exec()
             choice = box.clickedButton()
-            if choice not in (remove_only, remove_all): return
+            if choice not in (remove_only, remove_all):
+                return
             if choice == remove_all:
-                confirm = QMessageBox.question(self, 'Подтвердить удаление репозитория', f"Точно удалить приватный репозиторий {record.get('repository')} вместе со всей историей Git?\nЭту операцию нельзя отменить.", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-                if confirm != QMessageBox.StandardButton.Yes: return
-                target = next((item for item in self._targets() if item.get('id') == record.get('id')), None)
-                if not target or not target.get('token'):
-                    QMessageBox.warning(self, 'Удаление отменено', 'Не удалось получить токен этого потока.')
+                confirm = QMessageBox.question(
+                    self, "Подтвердить удаление репозитория",
+                    f"Точно удалить приватный репозиторий {record.get('repository')} вместе со всей историей Git?\n"
+                    "Эту операцию нельзя отменить.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if confirm != QMessageBox.StandardButton.Yes:
+                    return
+                target = next((item for item in self._targets() if item.get("id") == record.get("id")), None)
+                if not target or not target.get("token") or target.get("target_error"):
+                    QMessageBox.warning(self, "Удаление отменено", "Не удалось получить индивидуальный токен этого потока.")
                     return
                 self._set_maintenance_busy(True, f"Проверяю ID и владельца {record.get('repository')} перед удалением…")
-                self._delete_thread = StreamRepositoryDeleteThread(target['token'], record, self)
-                self._delete_thread.completed.connect(lambda result, stream_id=record.get('id'): self._on_repository_deleted(stream_id, result))
+                self._delete_thread = StreamRepositoryDeleteThread(target["token"], record, self)
+                self._delete_thread.completed.connect(
+                    lambda result, stream_id=record.get("id"): self._on_repository_deleted(stream_id, result)
+                )
                 self._delete_thread.start()
                 return
         else:
-            answer = QMessageBox.question(self, 'Удалить рабочий поток', f"Удалить поток «{record.get('name') or record.get('id')}»?\nРепозиторий и файлы в нём останутся нетронутыми.", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-            if answer != QMessageBox.StandardButton.Yes: return
-        del records[row - 1]
-        try: self._save_records(records)
-        except Exception as exc: QMessageBox.critical(self, 'Не удалось удалить поток', str(exc))
+            answer = QMessageBox.question(
+                self, "Удалить рабочий поток",
+                f"Удалить поток «{record.get('name') or record.get('id')}»?\n"
+                "Репозиторий и файлы в нём останутся нетронутыми.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        del records[row]
+        try:
+            self._save_records(records)
+        except Exception as exc:
+            QMessageBox.critical(self, "Не удалось удалить поток", str(exc))
 
     def _on_repository_deleted(self, stream_id: str, result: dict) -> None:
         self._set_maintenance_busy(False)
