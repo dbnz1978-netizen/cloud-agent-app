@@ -5,7 +5,7 @@ from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan,
 from app.core.statistics import AgentStatistics
 
 
-def test_completed_marker_stream_ids_default_legacy_jobs_to_main():
+def test_completed_marker_stream_ids_map_legacy_jobs_to_migrated_stream():
     class FakeClient:
         def read_text(self, path):
             values = {
@@ -22,7 +22,7 @@ def test_completed_marker_stream_ids_default_legacy_jobs_to_main():
 
     ownership = read_completed_job_stream_ids(FakeClient(), entries)
 
-    assert ownership == {"main": "main", "site": "site_shop"}
+    assert ownership == {"main": "legacy_main", "site": "site_shop"}
 
 
 def test_cleanup_plan_only_selects_files_for_terminal_jobs():
@@ -104,9 +104,9 @@ def test_cleanup_plan_only_selects_the_requested_stream_when_a_branch_is_shared(
         "results/legacy-job.json": {"type": "blob", "size": 100},
     }
     ownership = {
-        "main-job": "main",
+        "main-job": "legacy_main",
         "site-job": "site_shop",
-        "legacy-job": "main",
+        "legacy-job": "legacy_main",
     }
 
     plan = build_completed_cleanup_plan(
@@ -144,3 +144,19 @@ def test_statistics_reset_clears_only_counters_and_preserves_atomic_file(tmp_pat
     assert reset["updated_at"]
     assert stats.snapshot() == reset
     assert path.is_file()
+
+
+
+def test_cleanup_can_select_migrated_legacy_main_stream():
+    from app.cloud_agent.streams import LEGACY_MAIN_STREAM_ID
+
+    entries = {
+        "completed/old.json": {"type": "blob", "size": 5},
+        "results/old.json": {"type": "blob", "size": 50},
+    }
+    ownership = {"old": LEGACY_MAIN_STREAM_ID}
+    plan = build_completed_cleanup_plan(
+        entries, stream_id="main", job_stream_ids=ownership,
+    )
+    assert plan["job_ids"] == ["old"]
+    assert plan["paths"] == ["results/old.json"]
