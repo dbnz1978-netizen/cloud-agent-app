@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import uuid
 import re
+import logging
 
-from PySide6.QtCore import Qt, Signal, QThread
+from PySide6.QtCore import Qt, Signal, QThread, QTimer
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox,
     QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
@@ -14,7 +15,9 @@ from PySide6.QtWidgets import (
 from app.cloud_agent.streams import build_stream_chat_context, site_hostname, validate_branch, validate_repository, validate_stream_id
 from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.repository_sync import RepositorySynchronizer
-from app.core.paths import APP_ROOT
+from app.core.paths import APP_ROOT, SANDBOX_ROOT
+from app.sandbox.bootstrap import read_saved_key, read_saved_updater_key, extract_domain
+from app.server_components.manager import ServerComponentsSynchronizer
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
 from app.core.secret_store import protect_secret, unprotect_secret
@@ -223,6 +226,23 @@ class StreamCleanupApplyThread(QThread):
                 client.close()
 
 
+class ServerComponentsSyncThread(QThread):
+    completed = Signal(object)
+
+    def __init__(self, targets: list[dict], parent=None):
+        super().__init__(parent)
+        self.targets = [dict(item) for item in targets]
+
+    def run(self) -> None:
+        try:
+            synchronizer = ServerComponentsSynchronizer()
+            results = synchronizer.sync_many(self.targets)
+            self.completed.emit({"ok": True, "results": results})
+        except Exception as exc:
+            logging.exception("DCH server component synchronization failed")
+            self.completed.emit({"ok": False, "error": f"{type(exc).__name__}: {exc}", "results": []})
+
+
 class StreamEditDialog(QDialog):
     def __init__(self, primary_repository: str, primary_branch: str, stream: dict | None = None, parent=None):
         super().__init__(parent)
@@ -286,6 +306,15 @@ class StreamEditDialog(QDialog):
             except Exception:
                 pass
         access_form.addRow("Ключ обработчика", self.handler_input)
+        self.updater_input = QLineEdit()
+        self.updater_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.updater_input.setPlaceholderText("Ключ DCH Updater, полученный при первом HTTPS-открытии")
+        if self.stream.get("updater_key_enc"):
+            try:
+                self.updater_input.setText(unprotect_secret(self.stream["updater_key_enc"]))
+            except Exception:
+                pass
+        access_form.addRow("Ключ обновлятора", self.updater_input)
         self.enabled_input = QCheckBox("Поток включён")
         self.enabled_input.setChecked(bool(self.stream.get("enabled", True)))
         access_form.addRow("Состояние", self.enabled_input)
@@ -298,7 +327,8 @@ class StreamEditDialog(QDialog):
         root.addWidget(self.id_label)
         note = QLabel(
             "Основной токен обновления приложения здесь не используется. "
-            "Ключ PHP-обработчика каждого дополнительного сайта задаётся отдельно."
+            "Ключ PHP-обработчика и отдельный ключ DCH Updater задаются для каждого сайта. "
+            "Ключ обновлятора появляется при первом открытии https://домен/dch-updater.php."
         )
         note.setWordWrap(True)
         note.setObjectName("PageSubtitle")
@@ -321,7 +351,7 @@ class StreamEditDialog(QDialog):
             QMessageBox.warning(self, "Название потока", "Укажи название длиной до 100 символов.")
             return
         try:
-            site_hostname(self.site_input.text())
+            site_domain = site_hostname(self.site_input.text())
             create_repository = bool(self.create_repository_input.isChecked())
             repository_name = self.repository_input.text().strip() if create_repository else ''
             if create_repository and not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', repository_name):
@@ -337,11 +367,22 @@ class StreamEditDialog(QDialog):
             QMessageBox.warning(self, "Токен доступа", "Индивидуальный токен слишком короткий.")
             return
         handler_key = self.handler_input.text().strip()
+        updater_key = self.updater_input.text().strip()
+        try:
+            for label, candidate in (("Ключ обработчика", handler_key), ("Ключ DCH Updater", updater_key)):
+                if candidate:
+                    candidate_domain = extract_domain(candidate)
+                    if not site_domain or candidate_domain != site_domain:
+                        raise ValueError(f"{label} должен относиться к домену, указанному в поле «Адрес сайта».")
+        except ValueError as exc:
+            QMessageBox.warning(self, "Проверь ключи сайта", str(exc))
+            return
         self.stream_data = {
             "id": stream_id, "name": name, "site_url": self.site_input.text().strip(),
             "repository": repository, "branch": branch,
             "token_enc": protect_secret(token) if token else "",
             "handler_key_enc": protect_secret(handler_key) if handler_key else "",
+            "updater_key_enc": protect_secret(updater_key) if updater_key else "",
             "enabled": self.enabled_input.isChecked(),
             "create_repository": create_repository,
             "repository_name": repository_name,
@@ -365,6 +406,9 @@ class StreamsPage(QWidget):
         self._storage_thread = None
         self._cleanup_preview_thread = None
         self._cleanup_apply_thread = None
+        self._server_components_thread = None
+        self._server_components_silent = False
+        self._server_components_results: dict[str, dict] = {}
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
@@ -474,11 +518,18 @@ class StreamsPage(QWidget):
         self.storage_button.clicked.connect(self._check_storage_sizes)
         self.cleanup_button = QPushButton("Очистить завершённые данные")
         self.cleanup_button.clicked.connect(self._preview_cleanup)
+        self.server_components_button = QPushButton("Проверить / обновить обработчики")
+        self.server_components_button.setToolTip(
+            "Проверить наличие, версии, SHA-256 и PHP-синтаксис серверных компонентов на всех подключённых сайтах. "
+            "При необходимости установить встроенный комплект и проверить работу API."
+        )
+        self.server_components_button.clicked.connect(self._sync_server_components)
         self.sync_button = QPushButton("Синхронизировать рабочие репозитории")
         self.sync_button.setToolTip("Обновить управляемые файлы и папки комплекта приложения во всех дополнительных потоках.")
         self.sync_button.clicked.connect(self.syncRequested.emit)
         maintenance_row.addWidget(self.storage_button)
         maintenance_row.addWidget(self.cleanup_button)
+        maintenance_row.addWidget(self.server_components_button)
         maintenance_row.addStretch(1)
         sync_row.addWidget(self.sync_button)
         sync_row.addStretch(1)
@@ -486,6 +537,7 @@ class StreamsPage(QWidget):
         maintenance_actions.addLayout(sync_row)
         self.storage_button.setMinimumHeight(36)
         self.cleanup_button.setMinimumHeight(36)
+        self.server_components_button.setMinimumHeight(36)
         self.sync_button.setMinimumHeight(36)
         root.addWidget(self.maintenance_panel)
 
@@ -494,7 +546,13 @@ class StreamsPage(QWidget):
         self.status.setWordWrap(True)
         self.status.setContentsMargins(8, 4, 8, 0)
         root.addWidget(self.status)
+        self.server_components_status = QLabel("Серверные обработчики: состояние ещё не проверено.")
+        self.server_components_status.setObjectName("PageSubtitle")
+        self.server_components_status.setWordWrap(True)
+        self.server_components_status.setContentsMargins(8, 0, 8, 0)
+        root.addWidget(self.server_components_status)
         self.refresh()
+        QTimer.singleShot(5200, lambda: self._sync_server_components(silent=True))
 
     def _records(self) -> list[dict]:
         return list(self.config.snapshot().get("cloud_agent", {}).get("streams") or [])
@@ -723,6 +781,7 @@ class StreamsPage(QWidget):
         self.busyChanged.emit(busy)
         self.storage_button.setEnabled(not busy)
         self.cleanup_button.setEnabled(not busy and self.list_widget.currentRow() >= 0)
+        self.server_components_button.setEnabled(not busy)
         self.sync_button.setEnabled(not busy)
         self.add_button.setEnabled(not busy)
         self.edit_button.setEnabled(not busy and self.list_widget.currentRow() > 0)
@@ -733,6 +792,131 @@ class StreamsPage(QWidget):
         if message:
             self.status.setText(message)
         self._update_instruction_status_display()
+
+    def _server_component_targets(self) -> list[dict]:
+        """Build hosting targets from locally encrypted per-site keys."""
+        main_handler = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
+        main_updater = read_saved_updater_key(SANDBOX_ROOT / "sbx_config.json")
+        main_domain = (main_handler or main_updater or ("", ""))[1]
+        main_handler_key = main_handler[0] if main_handler else ""
+        main_updater_key = main_updater[0] if main_updater else ""
+        targets = [{
+            "id": "main",
+            "name": "Основной сайт",
+            "domain": main_domain,
+            "handler_key": main_handler_key,
+            "updater_key": main_updater_key,
+        }]
+        for record in self._records():
+            if not record.get("enabled", True):
+                continue
+            stream_id = str(record.get("id") or "")
+            domain = str(record.get("site_hostname") or "")
+            if not domain:
+                try:
+                    domain = site_hostname(record.get("site_url"))
+                except Exception:
+                    domain = ""
+            handler_key = ""
+            updater_key = ""
+            try:
+                handler_enc = str(record.get("handler_key_enc") or "").strip()
+                handler_key = unprotect_secret(handler_enc).strip() if handler_enc else ""
+                if handler_key:
+                    key_domain = extract_domain(handler_key)
+                    if domain and key_domain != domain:
+                        raise ValueError("Ключ обработчика относится к другому домену.")
+                    domain = key_domain
+                elif main_handler_key and domain and main_domain == domain:
+                    handler_key = main_handler_key
+            except Exception as exc:
+                logging.warning("Could not resolve DCH handler key for stream %s: %s", stream_id, exc)
+                handler_key = ""
+            try:
+                updater_enc = str(record.get("updater_key_enc") or "").strip()
+                updater_key = unprotect_secret(updater_enc).strip() if updater_enc else ""
+                if updater_key:
+                    key_domain = extract_domain(updater_key)
+                    if domain and key_domain != domain:
+                        raise ValueError("Ключ обновлятора относится к другому домену.")
+                    domain = key_domain
+                elif main_updater_key and domain and main_domain == domain:
+                    updater_key = main_updater_key
+            except Exception as exc:
+                logging.warning("Could not resolve DCH updater key for stream %s: %s", stream_id, exc)
+                updater_key = ""
+            targets.append({
+                "id": stream_id,
+                "name": str(record.get("name") or stream_id),
+                "domain": domain,
+                "handler_key": handler_key,
+                "updater_key": updater_key,
+            })
+        return targets
+
+    def _sync_server_components(self, silent: bool = False) -> None:
+        if self._maintenance_busy:
+            return
+        try:
+            targets = self._server_component_targets()
+        except Exception as exc:
+            self.server_components_status.setText(f"Не удалось подготовить проверку серверных обработчиков: {exc}")
+            if not silent:
+                QMessageBox.warning(self, "Серверные обработчики", str(exc))
+            return
+        self._server_components_silent = bool(silent)
+        configured = sum(1 for item in targets if item.get("updater_key"))
+        if configured == 0:
+            message = "Ключ DCH Updater ещё не настроен. Загрузите dch-updater.php на сайт, откройте его один раз по HTTPS и сохраните показанный ключ в настройках."
+            self.server_components_status.setText(message)
+            if not silent:
+                QMessageBox.information(self, "Первоначальная настройка обновлятора", message)
+            return
+        self._set_maintenance_busy(True, "Проверяю серверные обработчики на подключённых сайтах…")
+        self.server_components_status.setText("Проверка и при необходимости обновление серверных компонентов выполняется…")
+        self._server_components_thread = ServerComponentsSyncThread(targets, self)
+        self._server_components_thread.completed.connect(self._on_server_components_synced)
+        self._server_components_thread.start()
+
+    def _on_server_components_synced(self, payload: dict) -> None:
+        self._set_maintenance_busy(False)
+        if not payload.get("ok"):
+            message = str(payload.get("error") or "Не удалось проверить серверные компоненты.")
+            self.server_components_status.setText(message)
+            if not self._server_components_silent:
+                QMessageBox.warning(self, "Серверные обработчики", message)
+            return
+        results = list(payload.get("results") or [])
+        self._server_components_results = {
+            str(item.get("id") or ""): dict(item) for item in results
+        }
+        lines = []
+        updated = current = setup = errors = 0
+        for item in results:
+            state = str(item.get("status") or "error")
+            if state == "updated":
+                updated += 1
+                label = f"обновлено до {item.get('handler_version')}"
+            elif state == "ok":
+                current += 1
+                label = f"актуально · {item.get('handler_version')}"
+            elif state == "setup_required":
+                setup += 1
+                label = "нужен первоначальный ключ DCH Updater"
+            else:
+                errors += 1
+                label = str(item.get("message") or item.get("error") or "ошибка")
+            lines.append(f"{item.get('name') or item.get('id')}: {label}")
+        summary = (
+            f"Серверные компоненты: обновлено — {updated}, уже актуальны — {current}, "
+            f"требуют настройки — {setup}, ошибок — {errors}."
+        )
+        details = summary + ("\n\n" + "\n".join(lines) if lines else "\nНет подключённых сайтов.")
+        self.server_components_status.setText(summary)
+        self.status.setText(summary)
+        logging.info("DCH server components check: %s", details.replace("\n", " | "))
+        if not self._server_components_silent:
+            QMessageBox.information(self, "Проверка серверных обработчиков", details)
 
     def _check_storage_sizes(self) -> None:
         if self._maintenance_busy:

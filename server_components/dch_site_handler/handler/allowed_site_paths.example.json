@@ -1,0 +1,5 @@
+[
+  "assets/auth-original/**",
+  "lib/auth/**",
+  "templates/auth-original-page.php"
+]

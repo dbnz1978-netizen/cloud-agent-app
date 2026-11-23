@@ -797,3 +797,24 @@ def test_stream_page_does_not_allow_copy_until_all_instructions_are_verified():
     assert not page.retry_instructions_button.isHidden()
 
     page.close()
+
+
+def test_hosted_component_updater_has_separate_keys_and_manual_recovery_action():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    for item in (
+        "self.host_updater_key = QLineEdit()",
+        "self.github_updater_key_input = QLineEdit()",
+        "save_updater_key(",
+        "read_saved_updater_key(",
+    ):
+        assert item in main
+    for item in (
+        "self.updater_input = QLineEdit()",
+        "updater_key_enc",
+        "Проверить / обновить обработчики",
+        "ServerComponentsSyncThread",
+        "QTimer.singleShot(5200",
+    ):
+        assert item in streams

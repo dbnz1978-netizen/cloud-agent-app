@@ -1,0 +1,41 @@
+name: PHP Server Components
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/server-components-validation.yml'
+      - 'server_components/**'
+      - 'scripts/validate_server_component_bundle.py'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/server-components-validation.yml'
+      - 'server_components/**'
+      - 'scripts/validate_server_component_bundle.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  php-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+      - name: Verify bundled package checksums
+        run: python3 scripts/validate_server_component_bundle.py --root server_components/dch_site_handler
+      - name: Lint PHP components
+        run: |
+          php -l server_components/dch_site_handler/updater/dch-updater.php
+          php -l server_components/dch_site_handler/handler/handler.php
+          php -l server_components/dch_site_handler/handler/handler_security.php
+          php -l server_components/dch_site_handler/tests/test_updater.php
+      - name: Test first-run key, install, integrity and rollback
+        run: php server_components/dch_site_handler/tests/test_updater.php

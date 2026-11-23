@@ -1,0 +1,137 @@
+<?php
+declare(strict_types=1);
+
+define('DCH_UPDATER_TEST_MODE', true);
+require_once __DIR__ . '/../updater/dch-updater.php';
+
+function dchu_test(bool $condition, string $message): void {
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+$domain = 'test.example';
+$key = bin2hex(random_bytes(32)) . '.' . base64_encode($domain) . '.' . bin2hex(random_bytes(32));
+dchu_test(dchu_validate_key($key) === $domain, 'valid updater key was rejected');
+try {
+    dchu_validate_key('invalid');
+    throw new RuntimeException('invalid updater key was accepted');
+} catch (RuntimeException $expected) {
+    dchu_test($expected->getMessage() !== 'invalid updater key was accepted', 'unexpected validation result');
+}
+
+$firstRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-key-' . bin2hex(random_bytes(8));
+if (!mkdir($firstRoot, 0700, true)) {
+    throw new RuntimeException('could not create key test directory');
+}
+try {
+    $first = dchu_create_first_key($firstRoot, $domain);
+    $second = dchu_create_first_key($firstRoot, $domain);
+    dchu_test($first['created'] === true, 'first key request did not create a key');
+    dchu_test($second['created'] === false, 'second key request showed a new key');
+    dchu_test(hash_equals($first['key'], $second['key']), 'second request changed the existing key');
+    dchu_test(dchu_validate_key($first['key']) === $domain, 'generated key has the wrong domain');
+} finally {
+    foreach (glob($firstRoot . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    foreach (glob($firstRoot . DIRECTORY_SEPARATOR . '.*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    @rmdir($firstRoot);
+}
+
+$previousPrivateDir = getenv('DCH_HANDLER_PRIVATE_DIR');
+$storageBase = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-site-' . bin2hex(random_bytes(8));
+$externalStore = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-external-' . bin2hex(random_bytes(8));
+mkdir($storageBase, 0700, true);
+putenv('DCH_HANDLER_PRIVATE_DIR=' . $externalStore);
+try {
+    $resolvedExternal = dchu_private_directory($storageBase);
+    dchu_test($resolvedExternal === realpath($externalStore), 'updater did not use the existing external private-store convention');
+    $externalMode = fileperms($resolvedExternal);
+    dchu_test(($externalMode & 0077) === 0, 'external private storage permissions are too broad');
+} finally {
+    putenv('DCH_HANDLER_PRIVATE_DIR');
+    foreach (glob($externalStore . DIRECTORY_SEPARATOR . '.*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    @rmdir($externalStore);
+    @rmdir($storageBase);
+    if (is_string($previousPrivateDir) && $previousPrivateDir !== '') {
+        putenv('DCH_HANDLER_PRIVATE_DIR=' . $previousPrivateDir);
+    }
+}
+
+$internalBase = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-internal-site-' . bin2hex(random_bytes(8));
+mkdir($internalBase, 0700, true);
+$realBase = realpath($internalBase);
+$internalStore = $realBase . DIRECTORY_SEPARATOR . '.deepseekchat-private-' . substr(hash('sha256', $realBase), 0, 16);
+mkdir($internalStore, 0700, true);
+$internalMarker = "DCH_PRIVATE_HTTP_BLOCK_V1\n" . hash('sha256', $internalStore . "\n" . $realBase) . "\n";
+file_put_contents($internalStore . DIRECTORY_SEPARATOR . '.handler-private-http-verified', $internalMarker);
+file_put_contents($internalStore . DIRECTORY_SEPARATOR . '.htaccess', "Require all denied\nDeny from all\n");
+@chmod($internalStore, 0700);
+@chmod($internalStore . DIRECTORY_SEPARATOR . '.handler-private-http-verified', 0600);
+@chmod($internalStore . DIRECTORY_SEPARATOR . '.htaccess', 0600);
+try {
+    $resolvedInternal = dchu_private_directory($internalBase);
+    dchu_test($resolvedInternal === realpath($internalStore), 'updater did not reuse an already verified internal private store');
+} finally {
+    foreach (glob($internalStore . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    foreach (glob($internalStore . DIRECTORY_SEPARATOR . '.*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    @rmdir($internalStore);
+    @rmdir($internalBase);
+}
+
+$packageRoot = dirname(__DIR__);
+$webRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-deploy-' . bin2hex(random_bytes(8));
+$privateRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-private-' . bin2hex(random_bytes(8));
+mkdir($webRoot, 0700, true);
+mkdir($privateRoot, 0700, true);
+try {
+    $entries = [
+        'dch-updater.php' => 'updater/dch-updater.php',
+        'handler.php' => 'handler/handler.php',
+        'handler_security.php' => 'handler/handler_security.php',
+    ];
+    $files = [];
+    foreach ($entries as $name => $relative) {
+        $source = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . $relative);
+        dchu_test($source !== '', 'package file is empty: ' . $name);
+        dchu_test(dchu_php_syntax_ok($source), 'package file has invalid PHP syntax: ' . $name);
+        $files[$name] = [
+            'content_base64' => base64_encode($source),
+            'sha256' => hash('sha256', $source),
+        ];
+    }
+    $handlerSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'handler/handler.php');
+    $updaterSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'updater/dch-updater.php');
+    dchu_test(dchu_file_version('handler.php', $handlerSource) === '2.2.0', 'handler version was not detected');
+    dchu_test(dchu_file_version('dch-updater.php', $updaterSource) === '1.0.0', 'updater version was not detected');
+
+    $installed = dchu_stage_package([
+        'handler_version' => '2.2.0',
+        'updater_version' => '1.0.0',
+        'files' => $files,
+    ], $webRoot, $privateRoot);
+    foreach (DCH_UPDATER_MANAGED_FILES as $name) {
+        dchu_test(is_file($webRoot . DIRECTORY_SEPARATOR . $name), 'deployment did not create ' . $name);
+    }
+    $status = dchu_status($webRoot);
+    foreach (DCH_UPDATER_MANAGED_FILES as $name) {
+        dchu_test($status['files'][$name]['exists'] === true, 'status missed installed file ' . $name);
+        dchu_test($status['files'][$name]['syntax_ok'] === true, 'status found invalid syntax in ' . $name);
+        dchu_test(hash_equals($files[$name]['sha256'], $status['files'][$name]['sha256']), 'status returned wrong hash for ' . $name);
+    }
+    dchu_restore_backup($webRoot, $privateRoot, $installed['backup_id']);
+    foreach (DCH_UPDATER_MANAGED_FILES as $name) {
+        dchu_test(!file_exists($webRoot . DIRECTORY_SEPARATOR . $name), 'rollback did not remove newly installed file ' . $name);
+    }
+} finally {
+    foreach (glob($webRoot . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    @rmdir($webRoot);
+    $backupDirs = glob($privateRoot . DIRECTORY_SEPARATOR . 'dch-updater-backups' . DIRECTORY_SEPARATOR . '*', GLOB_ONLYDIR) ?: [];
+    foreach ($backupDirs as $dir) {
+        foreach (glob($dir . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+        @rmdir($dir);
+    }
+    @rmdir($privateRoot . DIRECTORY_SEPARATOR . 'dch-updater-backups');
+    @rmdir($privateRoot);
+}
+
+echo "DCH updater tests passed.\n";

@@ -79,3 +79,18 @@ def test_workflow_artifact_storage_quota_cannot_block_ci_or_stable_release():
 
     assert "      - name: Upload portable test build\n        # This CI-only convenience artifact must not block validation when GitHub storage is full.\n        continue-on-error: true" in ci
     assert "      - name: Upload build artifacts\n        if: steps.guard.outputs.skip != 'true'\n        # Release assets are uploaded directly from dist below; this Actions artifact is optional.\n        continue-on-error: true" in release
+
+
+def test_server_components_are_bundled_in_portable_app_and_verified_by_manifest():
+    root = Path(__file__).resolve().parents[1]
+    spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
+    validator = (root / "scripts" / "validate_server_component_bundle.py").read_text(encoding="utf-8")
+    for relative in (
+        "manifest.json",
+        "handler/handler.php",
+        "handler/handler_security.php",
+        "updater/dch-updater.php",
+    ):
+        assert relative in spec
+    assert "server_components/dch_site_handler" in spec
+    assert "hashlib.sha256" in validator
