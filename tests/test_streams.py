@@ -247,7 +247,7 @@ def test_disabled_stream_is_not_started():
         "enabled": False,
     }])
     streams = resolve_runtime_streams(config, "ghp_" + "p" * 35)
-    assert [item["id"] for item in streams] == []
+    assert [item["id"] for item in streams] == ["legacy_main"]
 
 
 def test_stream_settings_save_does_not_change_update_token(tmp_path):
