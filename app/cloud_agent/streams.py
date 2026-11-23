@@ -101,7 +101,7 @@ def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
         "site_hostname": str(main_domain or site_hostname(cloud_cfg.get("main_site_url")) or "").lower(),
         "repository": primary_repo, "branch": primary_branch,
         "token": str(primary_token or "").strip(), "token_source": "primary",
-        "project_domain": str(main_domain or "").lower(),
+        "project_domain": str(main_domain or site_hostname(cloud_cfg.get("main_site_url")) or "").lower(),
         "handler_config": (
             {"api_key": main_key, "domain": main_domain, "url": f"https://{main_domain}/cloud-agent/handler.php"}
             if main_key and main_domain else {}
