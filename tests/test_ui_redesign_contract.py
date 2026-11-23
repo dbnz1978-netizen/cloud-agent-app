@@ -97,7 +97,7 @@ def test_workspace_sync_runs_in_background_from_streams_page():
     assert "class WorkspaceSyncThread(QThread):" in main
     assert "self.streams_page.syncRequested.connect(self._start_workspace_sync)" in main
     assert "def _start_workspace_sync(self) -> None:" in main
-    assert 'worker = WorkspaceSyncThread(cloud_cfg, "", self)' in main
+    assert 'worker = WorkspaceSyncThread(cloud_cfg, self)' in main
     assert "worker.start()" in main
     assert "self.sync_button.clicked.connect(self.syncRequested.emit)" in streams
     assert "Синхронизировать рабочие репозитории" in streams
