@@ -7,7 +7,7 @@ declare(strict_types=1);
  * This file is deliberately standalone and independent of the main handler.
  * It manages exactly three PHP files in the Cloud Agent namespace.
  */
-const DCH_UPDATER_VERSION = '1.2.0';
+const DCH_UPDATER_VERSION = '1.3.0';
 const DCH_UPDATER_MANAGED_FILES = [
     'cloud-agent/handler_security.php',
     'cloud-agent/handler.php',
@@ -49,7 +49,7 @@ function dchu_html(int $status, string $title, string $message, ?string $key = n
     echo '<title>' . $safeTitle . '</title><style>body{font:16px system-ui,sans-serif;max-width:760px;margin:48px auto;padding:0 20px;color:#20242a}h1{font-size:24px}textarea{box-sizing:border-box;width:100%;min-height:112px;font:13px ui-monospace,monospace;overflow-wrap:anywhere;padding:12px}p{line-height:1.55}.warn{padding:12px;background:#fff4d6;border-left:4px solid #c58b16}</style></head><body>';
     echo '<h1>' . $safeTitle . '</h1><p>' . $safeMessage . '</p>';
     if ($key !== null) {
-        echo '<label for="dch-updater-key"><strong>Новый ключ обновлятора DCH Site Handler</strong></label>';
+        echo '<label for="dch-updater-key"><strong>Единый ключ хостинга Cloud Agent</strong></label>';
         echo '<textarea id="dch-updater-key" readonly spellcheck="false">' .
             htmlspecialchars($key, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</textarea>';
         echo '<p class="warn"><strong>Сохраните ключ сейчас.</strong> Он показывается только в этом первом HTTPS-ответе. Позже существующий ключ не раскрывается повторно и не заменяется.</p>';
@@ -318,7 +318,9 @@ function dchu_private_directory(string $baseDir): string
     $suffix = substr(hash('sha256', $base), 0, 16);
     $internal = $base . DIRECTORY_SEPARATOR . '.deepseekchat-private-' . $suffix;
     $internalEstablished = is_dir($internal) && !is_link($internal)
-        && (is_file($internal . DIRECTORY_SEPARATOR . 'handler_api.key')
+        && (is_file($internal . DIRECTORY_SEPARATOR . 'dch_hosting_api.key')
+            || is_file($internal . DIRECTORY_SEPARATOR . 'dch_updater_api.key')
+            || is_file($internal . DIRECTORY_SEPARATOR . 'handler_api.key')
             || is_file($internal . DIRECTORY_SEPARATOR . '.handler-key-bootstrap.used')
             || is_file($internal . DIRECTORY_SEPARATOR . '.handler-private-http-verified'));
     if ($internalEstablished) {
@@ -369,67 +371,143 @@ function dchu_private_directory(string $baseDir): string
     return dchu_prepare_internal_private_directory($baseDir, $base);
 }
 
-function dchu_create_first_key(string $privateDir, string $domain): array
+function dchu_hosting_key_path(string $privateDir): string
 {
-    $keyPath = $privateDir . DIRECTORY_SEPARATOR . 'dch_updater_api.key';
-    $lockPath = $privateDir . DIRECTORY_SEPARATOR . '.dch-updater-key-bootstrap.lock';
-    $usedMarker = $privateDir . DIRECTORY_SEPARATOR . '.dch-updater-key-bootstrap.used';
-    if (is_link($lockPath) || is_link($keyPath) || is_link($usedMarker)) {
-        throw new RuntimeException('Файл первичной настройки ключа является символической ссылкой.');
+    return rtrim($privateDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'dch_hosting_api.key';
+}
+
+/**
+ * Resolve one canonical host key. Older installations may have an updater key,
+ * a handler key, or both. The updater key wins because it already authorizes
+ * this endpoint; legacy files remain private recovery copies.
+ */
+function dchu_load_hosting_key(string $privateDir, bool $createIfMissing = false, string $domain = ''): ?array
+{
+    $keyPath = dchu_hosting_key_path($privateDir);
+    $lockPath = $privateDir . DIRECTORY_SEPARATOR . '.dch-hosting-key.lock';
+    if (is_link($keyPath) || is_link($lockPath)) {
+        throw new RuntimeException('Файл единого ключа или блокировки является символической ссылкой.');
     }
     $lock = @fopen($lockPath, 'c');
     if (!is_resource($lock)) {
-        throw new RuntimeException('Не удалось открыть блокировку первичной настройки ключа.');
+        throw new RuntimeException('Не удалось открыть блокировку единого ключа хостинга.');
     }
     @chmod($lockPath, 0600);
     if (!@flock($lock, LOCK_EX)) {
         @fclose($lock);
-        throw new RuntimeException('Не удалось заблокировать первичную настройку ключа.');
+        throw new RuntimeException('Не удалось заблокировать операции с единым ключом хостинга.');
     }
+
     try {
         clearstatcache(true, $keyPath);
-        if (is_file($keyPath)) {
+        if (file_exists($keyPath)) {
+            if (!is_file($keyPath)) {
+                throw new RuntimeException('Путь единого ключа занят объектом недопустимого типа.');
+            }
             $existing = trim((string) @file_get_contents($keyPath));
-            return ['key' => $existing, 'domain' => dchu_validate_key($existing), 'created' => false];
+            $keyDomain = dchu_validate_key($existing);
+            if (!@chmod($keyPath, 0600)) {
+                throw new RuntimeException('Не удалось установить права 0600 для единого ключа хостинга.');
+            }
+            return ['key' => $existing, 'domain' => $keyDomain, 'created' => false, 'migrated' => false];
         }
-        if (file_exists($usedMarker)) {
-            throw new RuntimeException('Первичная настройка уже выполнялась. Ключ не пересоздаётся автоматически.');
+
+        // Prefer the old updater key, then the old handler key.
+        foreach (['dch_updater_api.key', 'handler_api.key'] as $legacyName) {
+            $legacyPath = $privateDir . DIRECTORY_SEPARATOR . $legacyName;
+            clearstatcache(true, $legacyPath);
+            if (!file_exists($legacyPath) && !is_link($legacyPath)) {
+                continue;
+            }
+            if (is_link($legacyPath) || !is_file($legacyPath)) {
+                throw new RuntimeException('Обнаружен небезопасный старый файл ключа: ' . $legacyName);
+            }
+            $legacyKey = trim((string) @file_get_contents($legacyPath));
+            $legacyDomain = dchu_validate_key($legacyKey);
+            $tmp = @tempnam($privateDir, '.dch-host-key-');
+            if ($tmp === false) {
+                throw new RuntimeException('Не удалось создать временный файл единого ключа.');
+            }
+            try {
+                if (@file_put_contents($tmp, $legacyKey . "\n", LOCK_EX) === false
+                    || !@chmod($tmp, 0600)
+                    || !@rename($tmp, $keyPath)
+                    || !@chmod($keyPath, 0600)
+                    || !hash_equals($legacyKey, trim((string) @file_get_contents($keyPath)))) {
+                    @unlink($keyPath);
+                    throw new RuntimeException('Не удалось безопасно перенести старый ключ в единое хранилище.');
+                }
+            } finally {
+                if (is_file($tmp)) { @unlink($tmp); }
+            }
+            return ['key' => $legacyKey, 'domain' => $legacyDomain, 'created' => false, 'migrated' => true];
+        }
+
+        if (!$createIfMissing) {
+            return null;
+        }
+        foreach ([
+            '.dch-updater-key-bootstrap.used',
+            '.handler-key-bootstrap.used',
+            '.dch-hosting-key-bootstrap.used',
+        ] as $markerName) {
+            $markerPath = $privateDir . DIRECTORY_SEPARATOR . $markerName;
+            if (is_link($markerPath) || file_exists($markerPath)) {
+                throw new RuntimeException('Первичная настройка ключа уже выполнялась, но ключ не найден. Автоматическая генерация нового ключа запрещена.');
+            }
+        }
+        $domain = strtolower(trim($domain));
+        if ($domain === '') {
+            throw new RuntimeException('Не удалось определить домен для создания единого ключа хостинга.');
         }
         $key = bin2hex(random_bytes(32)) . '.' . base64_encode($domain) . '.' . bin2hex(random_bytes(32));
-        $tmp = @tempnam($privateDir, '.dchu-key-');
+        $tmp = @tempnam($privateDir, '.dch-host-key-');
         if ($tmp === false) {
-            throw new RuntimeException('Не удалось создать временный файл ключа.');
+            throw new RuntimeException('Не удалось создать временный файл единого ключа.');
         }
         try {
-            if (@file_put_contents($tmp, $key . "\n", LOCK_EX) === false || !@chmod($tmp, 0600)
-                || !@rename($tmp, $keyPath) || !@chmod($keyPath, 0600)
+            if (@file_put_contents($tmp, $key . "\n", LOCK_EX) === false
+                || !@chmod($tmp, 0600)
+                || !@rename($tmp, $keyPath)
+                || !@chmod($keyPath, 0600)
                 || !hash_equals($key, trim((string) @file_get_contents($keyPath)))) {
                 @unlink($keyPath);
-                throw new RuntimeException('Не удалось сохранить и проверить ключ обновлятора.');
+                throw new RuntimeException('Не удалось сохранить и проверить единый ключ хостинга.');
             }
         } finally {
             if (is_file($tmp)) { @unlink($tmp); }
         }
-        $markerTmp = @tempnam($privateDir, '.dchu-used-');
+        $markerPath = $privateDir . DIRECTORY_SEPARATOR . '.dch-hosting-key-bootstrap.used';
+        $markerTmp = @tempnam($privateDir, '.dch-host-used-');
         if ($markerTmp === false) {
             @unlink($keyPath);
-            throw new RuntimeException('Не удалось создать отметку однократной настройки.');
+            throw new RuntimeException('Не удалось создать отметку однократной первичной настройки.');
         }
         try {
             if (@file_put_contents($markerTmp, gmdate('c') . "\n", LOCK_EX) === false
-                || !@chmod($markerTmp, 0600) || !@rename($markerTmp, $usedMarker)
-                || !@chmod($usedMarker, 0600)) {
+                || !@chmod($markerTmp, 0600)
+                || !@rename($markerTmp, $markerPath)
+                || !@chmod($markerPath, 0600)) {
                 @unlink($keyPath);
-                throw new RuntimeException('Не удалось сохранить отметку однократной настройки.');
+                throw new RuntimeException('Не удалось сохранить отметку однократной первичной настройки.');
             }
         } finally {
             if (is_file($markerTmp)) { @unlink($markerTmp); }
         }
-        return ['key' => $key, 'domain' => $domain, 'created' => true];
+        return ['key' => $key, 'domain' => $domain, 'created' => true, 'migrated' => false];
     } finally {
         @flock($lock, LOCK_UN);
         @fclose($lock);
     }
+}
+
+function dchu_create_first_key(string $privateDir, string $domain): array
+{
+    $result = dchu_load_hosting_key($privateDir, true, $domain);
+    if (!is_array($result) || empty($result['key'])) {
+        throw new RuntimeException('Не удалось получить единый ключ хостинга.');
+    }
+    return $result;
 }
 
 function dchu_file_version(string $name, string $source): ?string
@@ -825,7 +903,7 @@ if ($__dchuRoot === false || !is_dir($__dchuRoot)) {
 }
 try {
     $__dchuPrivate = dchu_private_directory($__dchuRoot);
-    $__dchuKeyPath = $__dchuPrivate . DIRECTORY_SEPARATOR . 'dch_updater_api.key';
+    $__dchuKeyPath = dchu_hosting_key_path($__dchuPrivate);
     $__dchuFirstVisit = dchu_is_first_browser_visit();
 
     if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && $__dchuFirstVisit) {
@@ -863,10 +941,11 @@ try {
             break;
         }
     }
-    if ($providedKey === '' || !is_file($__dchuKeyPath) || is_link($__dchuKeyPath)) {
-        dchu_json(false, 'Ключ обновлятора не настроен или не передан.', [], 403);
+    $__dchuHostingKey = dchu_load_hosting_key($__dchuPrivate, false);
+    if (!is_array($__dchuHostingKey) || $providedKey === '') {
+        dchu_json(false, 'Единый ключ хостинга не настроен или не передан.', [], 403);
     }
-    $__dchuStoredKey = trim((string) @file_get_contents($__dchuKeyPath));
+    $__dchuStoredKey = (string) $__dchuHostingKey['key'];
     $__dchuDomain = dchu_validate_key($__dchuStoredKey);
     if (!hash_equals($__dchuStoredKey, $providedKey)) {
         dchu_json(false, 'Неверный ключ обновлятора.', [], 403);
