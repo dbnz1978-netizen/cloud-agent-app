@@ -51,6 +51,10 @@ def stylesheet(theme: str = "light") -> str:
     return f"""
     * {{ font-family: 'Segoe UI', 'Arial', sans-serif; font-size: 10pt; }}
     QMainWindow, QDialog {{ background: {p['window']}; color: {p['text']}; }}
+    QDialog#AgentEditDialog {{ background: {p['window']}; color: {p['text']}; }}
+    QWidget#AgentEditBody {{ background: {p['window']}; color: {p['text']}; }}
+    QScrollArea#AgentEditScroll {{ background: {p['window']}; border: 0; }}
+    QScrollArea#AgentEditScroll QWidget#qt_scrollarea_viewport {{ background: {p['window']}; }}
     QToolTip {{ background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 7px; padding: 8px 10px; font-size: 9pt; }}
     QWidget {{ color: {p['text']}; }}
     QWidget#AppShell {{ background: {p['window']}; }}
@@ -91,14 +95,14 @@ def stylesheet(theme: str = "light") -> str:
     QPushButton#StreamParametersButton:pressed {{ background: #A61F2A; color: #FFFFFF; border: 1px solid #A61F2A; }}
     QPushButton#StreamParametersButton:disabled {{ background: #D92D3A; color: #FFFFFF; border: 1px solid #D92D3A; }}
     QPushButton#AgentSecretRemoveButton {{ background: transparent; color: {p['danger']}; border: 0; margin: 0; border-radius: 14px; padding: 0; min-height: 0; max-width: 28px; font-size: 18pt; font-weight: 500; }}
-    QPushButton#AgentSecretRemoveButton:hover {{ background: {p['surface_alt']}; color: {p['danger']}; border: 0; }}
-    QPushButton#AgentSecretRemoveButton:pressed {{ background: {p['selection']}; color: {p['danger']}; border: 0; }}
+    QPushButton#AgentSecretRemoveButton:hover {{ background: transparent; color: {p['text']}; border: 0; }}
+    QPushButton#AgentSecretRemoveButton:pressed {{ background: transparent; color: {p['text']}; border: 0; }}
     QPushButton#AgentSecretAddButton {{ padding: 7px 12px; min-height: 18px; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 8px 10px; margin: 1px; selection-background-color: {p['selection']}; min-height: 20px; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {p['accent']}; margin: 1px; }}
-    QListWidget#StreamList {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 10px; padding: 6px; outline: 0; }}
+    QListWidget#StreamList {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 10px; padding: 8px; outline: 0; }}
     QListWidget#StreamList:focus {{ border: 1px solid {p['accent']}; }}
-    QListWidget#StreamList::item {{ background: transparent; color: {p['text']}; border: 1px solid transparent; border-radius: 7px; padding: 10px 12px; margin: 2px; }}
+    QListWidget#StreamList::item {{ background: transparent; color: {p['text']}; border: 1px solid transparent; border-radius: 7px; padding: 9px 12px; margin: 3px 4px; }}
     QListWidget#StreamList::item:hover {{ background: {p['surface_alt']}; border-color: {p['border']}; }}
     QListWidget#StreamList::item:selected {{ background: {p['accent_soft']}; color: {p['text']}; border: 1px solid {p['accent']}; }}
     QLabel#ProgressValue {{ background: transparent; color: {p['accent']}; font-size: 9pt; font-weight: 650; padding: 0 2px; }}
@@ -109,7 +113,8 @@ def stylesheet(theme: str = "light") -> str:
     QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 5px; color: {p['muted']}; }}
     QGroupBox#AgentSecretsGroup {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 12px; }}
     QTableWidget#AgentSecretsTable {{ background: {p['input']}; alternate-background-color: {p['surface_alt']}; color: {p['text']}; gridline-color: {p['border']}; border: 1px solid {p['border']}; border-radius: 8px; selection-background-color: {p['selection']}; selection-color: {p['text']}; }}
-    QTableWidget#AgentSecretsTable::item {{ padding: 6px; }}
+    QTableWidget#AgentSecretsTable::item {{ padding: 5px; }}
+    QWidget#AgentSecretRemoveCell {{ background: transparent; }}
     QHeaderView::section {{ background: {p['surface_alt']}; color: {p['muted']}; border: 0; border-bottom: 1px solid {p['border']}; padding: 8px; font-weight: 600; }}
     QTabWidget::pane {{ border: 1px solid {p['border']}; border-radius: 12px; background: {p['surface']}; top: -1px; }}
     QTabBar::tab {{ background: {p['surface_alt']}; color: {p['muted']}; padding: 10px 18px; margin-right: 4px; border-top-left-radius: 8px; border-top-right-radius: 8px; }}
