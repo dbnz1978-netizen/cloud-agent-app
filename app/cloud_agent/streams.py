@@ -86,6 +86,10 @@ def migrate_legacy_stream_records(
             continue
         record = dict(raw)
         stream_id = str(record.get("id") or "").strip().lower()
+        if stream_id == "main":
+            stream_id = LEGACY_MAIN_STREAM_ID
+            record["id"] = LEGACY_MAIN_STREAM_ID
+            record["migrated_from_main"] = True
         if stream_id == LEGACY_MAIN_STREAM_ID:
             legacy_record_exists = True
 
@@ -104,7 +108,11 @@ def migrate_legacy_stream_records(
             except ValueError:
                 record_domain = ""
             if record_domain and record_domain == main_domain:
-                record["site_key_enc"] = protect_secret(main_key)
+                try:
+                    record["site_key_enc"] = protect_secret(main_key)
+                except Exception:
+                    # Preserve the stream even when the legacy key cannot be copied.
+                    pass
         records.append(record)
 
     # A configured legacy primary connection represents a real queue and may
