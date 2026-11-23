@@ -585,9 +585,26 @@ class StreamsPage(QWidget):
         root.setSpacing(12)
 
         defaults = self.config.snapshot().get("cloud_agent", {})
-        pool_group = QGroupBox("Одновременное выполнение")
+        pool_group = QGroupBox("Общие параметры работы потоков")
         pool_layout = QVBoxLayout(pool_group)
         pool_layout.setContentsMargins(16, 14, 16, 14)
+        pool_layout.setSpacing(8)
+
+        poll_row = QHBoxLayout()
+        poll_row.addWidget(QLabel("Интервал опроса очередей"))
+        self.poll_interval_input = PollIntervalSlider(
+            normalize_poll_seconds(defaults.get("poll_seconds", 15)), self
+        )
+        poll_row.addWidget(self.poll_interval_input, 1)
+        pool_layout.addLayout(poll_row)
+        self.poll_interval_save_timer = QTimer(self)
+        self.poll_interval_save_timer.setSingleShot(True)
+        self.poll_interval_save_timer.setInterval(650)
+        self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)
+        self.poll_interval_input.valueChanged.connect(lambda _value: self.poll_interval_save_timer.start())
+        self.poll_interval_input.sliderPressed.connect(self.poll_interval_save_timer.stop)
+        self.poll_interval_input.sliderReleased.connect(lambda: self.poll_interval_save_timer.start(200))
+
         self.worker_slider = QSlider(Qt.Orientation.Horizontal)
         self.worker_slider.setRange(1, 8)
         try:
@@ -595,25 +612,44 @@ class StreamsPage(QWidget):
         except (TypeError, ValueError):
             workers = 2
         self.worker_slider.setValue(workers)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Максимум одновременных заданий"))
+        worker_row = QHBoxLayout()
+        worker_row.addWidget(QLabel("Максимум одновременно выполняемых заданий"))
         self.worker_value = QLabel(str(workers))
         self.worker_value.setMinimumWidth(24)
-        row.addWidget(self.worker_slider, 1)
-        row.addWidget(self.worker_value)
-        pool_layout.addLayout(row)
+        worker_row.addWidget(self.worker_slider, 1)
+        worker_row.addWidget(self.worker_value)
+        pool_layout.addLayout(worker_row)
         self.worker_slider.valueChanged.connect(lambda value: self.worker_value.setText(str(value)))
-        self.worker_save_button = QPushButton("Сохранить число исполнителей")
+        self.worker_save_button = QPushButton("Сохранить")
         self.worker_save_button.clicked.connect(self._save_workers)
-        pool_layout.addWidget(self.worker_save_button, 0, Qt.AlignmentFlag.AlignLeft)
+        pool_layout.addWidget(self.worker_save_button, 0, Qt.AlignmentFlag.AlignRight)
         root.addWidget(pool_group)
+
+        security_group = QGroupBox("Безопасность выполнения")
+        security_layout = QVBoxLayout(security_group)
+        security_layout.setContentsMargins(16, 12, 16, 12)
+        security_note = QLabel(
+            "Сценарии из рабочего хранилища выполняются с правами текущей учётной записи Windows "
+            "и могут обращаться к доступным файлам и сети."
+        )
+        security_note.setWordWrap(True)
+        security_layout.addWidget(security_note)
+        self.risk_ack_input = QCheckBox(
+            "Я понимаю риск и разрешаю выполнение заданий из подключённых хранилищ."
+        )
+        self.risk_ack_input.setChecked(
+            bool(self.config.snapshot().get("sandbox", {}).get("risk_acknowledged", False))
+        )
+        self.risk_ack_input.toggled.connect(self._save_risk_acknowledgement)
+        security_layout.addWidget(self.risk_ack_input)
+        root.addWidget(security_group)
 
         intro_row = QHBoxLayout()
         intro_title = QLabel('Рабочие потоки')
         intro_title.setObjectName('CardTitle')
         intro_row.addWidget(intro_title)
         intro_row.addStretch(1)
-        help_button = help_icon('У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: если он не задан, используется основной токен подключения. Токен обновления приложения отделён от токенов потоков.', self)
+        help_button = help_icon('У каждого потока свой GitHub-доступ и рабочее хранилище. Адрес сайта и ключ хостинга необязательны; без них поток продолжает работать с очередью. Отдельный токен обновления приложения не используется для заданий.', self)
         intro_row.addWidget(help_button)
         root.addLayout(intro_row)
         self.token_help_button = QPushButton('ⓘ Инструкция получения GitHub-токена')
@@ -747,18 +783,27 @@ class StreamsPage(QWidget):
         self.list_widget.clear()
         records = self._records()
         cloud = self.config.snapshot().get("cloud_agent", {})
-        main_repo = str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
+        main_repo = str(cloud.get("repository") or "репозиторий не указан")
         main_branch = str(cloud.get("branch") or "main")
+        main_token_ready = bool(str(cloud.get("token_enc") or ""))
         all_records = [{
             "id": "main", "name": "Основной поток",
-            "repository": main_repo, "branch": main_branch, "token_enc": "",
+            "site_url": str(cloud.get("main_site_url") or ""),
+            "repository": main_repo if main_repo != "репозиторий не указан" else "",
+            "branch": main_branch, "token_enc": "",
+            "main_token_ready": main_token_ready,
             "enabled": True,
         }, *records]
         for record in all_records:
             stream_id = str(record.get("id") or "main")
             repo = str(record.get("repository") or main_repo)
             branch = str(record.get("branch") or (main_branch if repo == main_repo else "по умолчанию"))
-            token_label = "индивидуальный токен" if record.get("token_enc") else "основной токен"
+            if stream_id == "main":
+                token_label = "GitHub Token настроен" if main_token_ready else "GitHub Token не задан"
+            else:
+                token_label = "индивидуальный Token" if record.get("token_enc") else (
+                    "общий GitHub Token" if main_token_ready else "Token не задан"
+                )
             state = "включён" if record.get("enabled", True) else "отключён"
             size = self._storage_results.get(stream_id)
             if size and not size.get("error") and size.get("branch"):
@@ -781,7 +826,8 @@ class StreamsPage(QWidget):
             }.get(str(readiness.get("status") or ""), "инструкции: не проверены")
             line = (
                 f"{record.get('name') or stream_id}  ·  ID: {stream_id}  ·  "
-                f"{repo} / {branch}  ·  {token_label}  ·  {state}  ·  {instruction_label}"
+                f"{repo or 'репозиторий не указан'} / {branch}  ·  {token_label}  ·  "
+                f"{record.get('site_url') or 'сайт не подключён'}  ·  {state}  ·  {instruction_label}"
             )
             if size:
                 if size.get("error"):
@@ -808,7 +854,7 @@ class StreamsPage(QWidget):
             self.list_widget.addItem(item)
         self.list_widget.setCurrentRow(min(selected, self.list_widget.count() - 1))
         self.status.setText(
-            f"Дополнительных потоков: {len(records)}. Размеры можно обновить отдельно для каждого рабочего хранилища."
+            f"Потоков: {len(records) + 1}. Сайт и ключ хостинга настраиваются отдельно и не обязательны для работы очереди."
         )
         self._update_actions(self.list_widget.currentRow())
 
