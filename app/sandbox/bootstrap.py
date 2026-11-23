@@ -41,21 +41,17 @@ def read_saved_key(config_path: Path) -> tuple[str, str] | None:
     """
     try:
         data = _load_local_hosting_config(Path(config_path))
-        candidates = (
-            ("site_key_ref", "site_key"),
-            ("updater_key_ref", "updater_key"),
-            ("api_key_ref", "api_key"),
-        )
-        for reference_field, plain_field in candidates:
-            reference = str(data.get(reference_field) or "").strip()
-            key = unprotect_secret(reference) if reference else str(data.get(plain_field) or "").strip()
-            if not key:
-                continue
-            domain = extract_domain(key)
-            saved_domain = str(data.get("domain") or data.get("updater_domain") or "").strip().lower()
-            if saved_domain and saved_domain != domain:
-                continue
-            return key, domain
+        reference = str(data.get("site_key_ref") or "").strip()
+        if not reference:
+            return None
+        key = unprotect_secret(reference)
+        if not key:
+            return None
+        domain = extract_domain(key)
+        saved_domain = str(data.get("domain") or "").strip().lower()
+        if saved_domain and saved_domain != domain:
+            return None
+        return key, domain
     except (OSError, ValueError, TypeError, AttributeError, VaultError):
         pass
     return None
@@ -103,14 +99,10 @@ def save_key(config_path: Path, key: str, domain: str) -> None:
         raise ValueError("Домен ключа хостинга не совпадает с адресом сайта.")
 
     old = _load_local_hosting_config(path)
-    previous_references = {
-        str(old.get(field) or "").strip()
-        for field in ("site_key_ref", "api_key_ref", "updater_key_ref")
-        if str(old.get(field) or "").strip()
-    }
+    previous_reference = str(old.get("site_key_ref") or "").strip()
     reference = protect_secret(key, label=f"Единый ключ хостинга Cloud Agent: {domain}")
     payload = dict(old)
-    for field in ("api_key_ref", "updater_key_ref", "updater_domain", "updater_url", "api_key", "updater_key", "site_key"):
+    for field in ("api_key", "updater_key", "site_key"):
         payload.pop(field, None)
     payload.update({
         "schema_version": 3,
@@ -119,9 +111,20 @@ def save_key(config_path: Path, key: str, domain: str) -> None:
         "url": f"https://{key_domain}/cloud-agent/handler.php",
     })
     _write_local_hosting_config(path, payload)
-    for previous_reference in previous_references:
-        if previous_reference != reference:
-            delete_secret_reference(previous_reference)
+    if previous_reference and previous_reference != reference:
+        delete_secret_reference(previous_reference)
+
+
+def clear_saved_key(config_path: Path) -> None:
+    """Remove an explicitly cleared hosting key without touching unrelated settings."""
+    path = Path(config_path)
+    payload = _load_local_hosting_config(path)
+    reference = str(payload.pop("site_key_ref", "") or "").strip()
+    payload.pop("domain", None)
+    payload.pop("url", None)
+    _write_local_hosting_config(path, payload)
+    if reference:
+        delete_secret_reference(reference)
 
 
 def save_updater_key(config_path: Path, key: str, domain: str) -> None:
