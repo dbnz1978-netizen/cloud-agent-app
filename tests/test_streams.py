@@ -118,6 +118,50 @@ def test_handler_key_is_local_and_bound_to_site_domain():
     assert stream["project_domain"] == domain
 
 
+
+def test_unified_site_key_takes_precedence_over_legacy_handler_and_updater_keys():
+    domain = "site.example"
+    encoded = base64.b64encode(domain.encode()).decode().rstrip("=")
+    unified = f'{"u" * 64}.{encoded}.{"v" * 64}'
+    old_updater = f'{"a" * 64}.{encoded}.{"b" * 64}'
+    old_handler = f'{"c" * 64}.{encoded}.{"d" * 64}'
+    config = _cloud_config([{
+        "id": "site_one",
+        "name": "Сайт 1",
+        "site_url": "https://site.example",
+        "site_key_enc": protect_secret(unified),
+        "updater_key_enc": protect_secret(old_updater),
+        "handler_key_enc": protect_secret(old_handler),
+    }])
+
+    stream = next(
+        item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
+        if item["id"] == "site_one"
+    )
+    assert stream["handler_config"]["api_key"] == unified
+    assert stream["handler_config"]["domain"] == domain
+
+
+def test_legacy_updater_key_is_preferred_over_handler_key_during_stream_migration():
+    domain = "site.example"
+    encoded = base64.b64encode(domain.encode()).decode().rstrip("=")
+    updater_key = f'{"a" * 64}.{encoded}.{"b" * 64}'
+    handler_key = f'{"c" * 64}.{encoded}.{"d" * 64}'
+    config = _cloud_config([{
+        "id": "site_one",
+        "name": "Сайт 1",
+        "site_url": "https://site.example",
+        "updater_key_enc": protect_secret(updater_key),
+        "handler_key_enc": protect_secret(handler_key),
+    }])
+
+    stream = next(
+        item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
+        if item["id"] == "site_one"
+    )
+    assert stream["handler_config"]["api_key"] == updater_key
+
+
 def test_mismatched_handler_key_is_not_passed_to_sandbox():
     other = "other.example"
     encoded = base64.b64encode(other.encode()).decode().rstrip("=")
