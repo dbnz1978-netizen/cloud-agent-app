@@ -698,7 +698,8 @@ class StreamsPage(QWidget):
             return
         for row in range(self.list_widget.count()):
             item = self.list_widget.item(row)
-            item.setSizeHint(QSize(0, self._stream_item_height(item.text())))
+            item_width = max(120, self.list_widget.viewport().width() - 16)
+            item.setSizeHint(QSize(item_width, self._stream_item_height(item.text())))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
