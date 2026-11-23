@@ -32,13 +32,15 @@ def _release():
 def test_build_manifest_uses_all_release_packages_and_checksums():
     release, checksum_text = _release()
 
-    manifest = build_manifest(release, checksum_text)
+    manifest = build_manifest(release, checksum_text, "Кураторские заметки для выпуска.")
 
     assert manifest["latest_version"] == "1.3.1"
     assert manifest["minimum_version"] == "1.3.1"
     assert manifest["packages"]["python"]["asset_id"] == 101
     assert manifest["packages"]["windows-x64"]["filename"] == "CloudAgent_Windows_x64_v1.3.1.zip"
     assert manifest["packages"]["updater"]["sha256"] == "c" * 64
+    assert manifest["release_notes"] == "Кураторские заметки для выпуска."
+    assert manifest["release_url"] == ""
 
 
 def test_build_manifest_rejects_a_draft_release():
@@ -89,3 +91,16 @@ def test_build_manifest_rejects_minimum_version_newer_than_release(monkeypatch):
 
     with pytest.raises(ValueError, match="cannot be newer"):
         build_manifest(release, checksum_text)
+
+
+def test_build_manifest_does_not_copy_github_attribution_or_private_links():
+    release, checksum_text = _release()
+    release["body"] = "Изменения by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/30"
+    release["html_url"] = "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.3.1"
+
+    manifest = build_manifest(release, checksum_text, "Исправлена проверка адресов обработчика.")
+
+    assert manifest["release_notes"] == "Исправлена проверка адресов обработчика."
+    assert manifest["release_url"] == ""
+    assert "github.com" not in str(manifest)
+    assert "@dbnz1978-netizen" not in str(manifest)
