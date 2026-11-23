@@ -8,7 +8,6 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.core.secret_store import unprotect_secret
 from app.updater.instructions import (
     INSTRUCTIONS_DIRECTORY,
     InstructionsSyncError,
@@ -251,17 +250,10 @@ def publish_instructions_to_streams(
 ) -> dict:
     """Publish the validated instruction bundle to the primary and configured stream repositories."""
     cloud = dict(cloud_config or {})
-    primary_token = ""
-    token_enc = str(cloud.get("token_enc") or "").strip()
-    if token_enc:
-        try:
-            primary_token = unprotect_secret(token_enc).strip()
-        except Exception:
-            primary_token = ""
 
     # Validate the source bundle before opening any destination repository.
     source_version, _source_manifest, _source_files = _load_instruction_bundle(instruction_dir)
-    streams = resolve_runtime_streams(cloud, primary_token)
+    streams = resolve_runtime_streams(cloud)
     results: list[dict] = []
     seen: dict[tuple[str, str], dict] = {}
 
