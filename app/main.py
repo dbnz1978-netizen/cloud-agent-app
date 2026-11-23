@@ -1939,6 +1939,7 @@ class MainWindow(QMainWindow):
             logging.warning('Could not read primary token for workspace sync: %s', exc)
             primary_token = ''
         self._workspace_sync_busy = True
+        self._refresh_global_operation()
         worker = WorkspaceSyncThread(cloud_cfg, primary_token, self)
         worker.synced.connect(self._on_workspace_sync_succeeded)
         worker.failed.connect(self._on_workspace_sync_failed)
@@ -2021,6 +2022,7 @@ class MainWindow(QMainWindow):
         worker.finished.connect(self._agent_finished)
         self.agent_thread = worker
         self._agent_starting = True
+        self._refresh_global_operation()
         self.agent_progress.show()
         self.status_label.setText("Подключаюсь к рабочему хранилищу и запускаю локальную песочницу…")
         self.sidebar_status.setText("Подключение…")
@@ -2561,6 +2563,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Токен не настроен", "Вставь Fine-grained Token с доступом Contents: Read-only и сохрани его.")
             return
         self._update_check_busy = True
+        self._refresh_global_operation()
         self.update_check_button.setEnabled(False)
         self.update_progress.show()
         self.update_status_label.setText("Проверяю манифест обновлений…")
@@ -2641,6 +2644,7 @@ class MainWindow(QMainWindow):
             return
 
         self._update_download_busy = True
+        self._refresh_global_operation()
         self.update_check_button.setEnabled(False)
         self.update_install_button.setEnabled(False)
         self.update_progress.setRange(0, 1000)
