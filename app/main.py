@@ -1428,7 +1428,7 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(self.github_save_button, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(card)
         layout.addStretch(1)
-        self.pages.addWidget(page)
+        self.pages.addWidget(_scrollable_page(page, self.pages))
 
     def _build_streams_page(self) -> None:
         self.streams_page = StreamsPage(self.config, self)
@@ -1552,7 +1552,7 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(card)
         layout.addStretch(1)
-        self.pages.addWidget(page)
+        self.pages.addWidget(_scrollable_page(page, self.pages))
 
     def _set_voice_controls_enabled(self, enabled: bool) -> None:
         for control in getattr(self, "voice_event_controls", {}).values():
@@ -1616,7 +1616,7 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(open_log_button, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(card)
         layout.addStretch(1)
-        self.pages.addWidget(page)
+        self.pages.addWidget(_scrollable_page(page, self.pages))
 
 
     def _build_update_page(self) -> None:
@@ -1725,7 +1725,7 @@ class MainWindow(QMainWindow):
         self._refresh_update_token_state()
 
         layout.addStretch(1)
-        self.pages.addWidget(page)
+        self.pages.addWidget(_scrollable_page(page, self.pages))
 
     def _refresh_instruction_cache_status(self, status_message: str | None = None) -> None:
         cache_root = APP_ROOT / "instructions_cache"
