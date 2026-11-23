@@ -10,7 +10,7 @@ from app.cloud_agent.agent import _RepositoryWriteGuard, CloudAgent
 from app.cloud_agent.streams import normalize_stream_records, resolve_runtime_streams, route_stream
 from app.core.config import ConfigStore
 from app.core.secret_store import (
-    protect_secret, configure_default_vault, create_vault, unlock_vault, lock_vault,
+    protect_secret, unprotect_secret, configure_default_vault, create_vault, unlock_vault, lock_vault,
 )
 
 
