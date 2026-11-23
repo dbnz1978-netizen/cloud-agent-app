@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 from app.cloud_agent.repository_locks import repository_write_lock
-from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
+from app.cloud_agent.repository_maintenance import (
+    build_completed_cleanup_plan,
+    read_completed_job_stream_ids,
+    build_stream_cleanup_plan,
+    read_stream_job_owners,
+)
 from app.core.statistics import AgentStatistics
 
 
@@ -144,3 +149,139 @@ def test_statistics_reset_clears_only_counters_and_preserves_atomic_file(tmp_pat
     assert reset["updated_at"]
     assert stats.snapshot() == reset
     assert path.is_file()
+
+
+def test_full_stream_cleanup_preserves_only_initial_service_skeleton_and_instructions():
+    entries = {
+        "README.md": {"type": "blob", "size": 40},
+        ".cloudagent/manifest.json": {"type": "blob", "size": 80},
+        "bootstrap/package/CHATGPT_INSTRUCTIONS/START_HERE.md": {"type": "blob", "size": 900},
+        "inbox/.gitkeep": {"type": "blob", "size": 1},
+        "running/.gitkeep": {"type": "blob", "size": 1},
+        "completed/.gitkeep": {"type": "blob", "size": 1},
+        "results/.gitkeep": {"type": "blob", "size": 1},
+        "uploads/.gitkeep": {"type": "blob", "size": 1},
+        "artifacts/.gitkeep": {"type": "blob", "size": 1},
+        "inbox/queued.json": {"type": "blob", "size": 100},
+        "completed/old.json": {"type": "blob", "size": 20},
+        "results/old.json": {"type": "blob", "size": 200},
+        "uploads/old/input.zip": {"type": "blob", "size": 300},
+        "artifacts/old/report.pdf": {"type": "blob", "size": 400},
+        "site/index.html": {"type": "blob", "size": 500},
+        "config.json": {"type": "blob", "size": 600},
+    }
+
+    plan = build_stream_cleanup_plan(
+        entries,
+        stream_id="site_shop",
+        job_stream_ids={"queued": "site_shop", "old": "site_shop"},
+    )
+
+    assert set(plan["paths"]) == {
+        "inbox/queued.json",
+        "completed/old.json",
+        "results/old.json",
+        "uploads/old/input.zip",
+        "artifacts/old/report.pdf",
+        "site/index.html",
+        "config.json",
+    }
+    assert plan["jobs_count"] == 2
+    assert plan["files_count"] == 7
+    assert plan["total_bytes"] == 2120
+    assert not any(path.endswith(".gitkeep") for path in plan["paths"])
+    assert "README.md" not in plan["paths"]
+    assert ".cloudagent/manifest.json" not in plan["paths"]
+    assert "bootstrap/package/CHATGPT_INSTRUCTIONS/START_HERE.md" not in plan["paths"]
+
+
+def test_full_stream_cleanup_on_shared_branch_only_removes_owned_jobs():
+    entries = {
+        "inbox/main-queued.json": {"type": "blob", "size": 10},
+        "inbox/site-queued.json": {"type": "blob", "size": 10},
+        "completed/main-done.json": {"type": "blob", "size": 10},
+        "results/main-done.json": {"type": "blob", "size": 20},
+        "completed/site-done.json": {"type": "blob", "size": 10},
+        "results/site-done.json": {"type": "blob", "size": 30},
+        "uploads/site-done/source.zip": {"type": "blob", "size": 40},
+        "artifacts/site-done/output.bin": {"type": "blob", "size": 50},
+        "artifacts/main-done/output.bin": {"type": "blob", "size": 60},
+        "site/index.html": {"type": "blob", "size": 100},
+        "bootstrap/package/CHATGPT_INSTRUCTIONS/START_HERE.md": {"type": "blob", "size": 900},
+    }
+    ownership = {
+        "main-queued": "main",
+        "site-queued": "site_shop",
+        "main-done": "main",
+        "site-done": "site_shop",
+    }
+
+    plan = build_stream_cleanup_plan(
+        entries,
+        stream_id="site_shop",
+        job_stream_ids=ownership,
+        shared_repository=True,
+    )
+
+    assert set(plan["paths"]) == {
+        "inbox/site-queued.json",
+        "completed/site-done.json",
+        "results/site-done.json",
+        "uploads/site-done/source.zip",
+        "artifacts/site-done/output.bin",
+    }
+    assert plan["jobs_count"] == 1
+    assert plan["total_bytes"] == 140
+    assert "site/index.html" not in plan["paths"]
+    assert "artifacts/main-done/output.bin" not in plan["paths"]
+
+
+def test_full_stream_cleanup_does_not_guess_unknown_ownership_on_shared_branch():
+    entries = {
+        "results/orphan.json": {"type": "blob", "size": 10},
+        "artifacts/orphan/output.bin": {"type": "blob", "size": 20},
+    }
+    plan = build_stream_cleanup_plan(
+        entries,
+        stream_id="site_shop",
+        job_stream_ids={},
+        shared_repository=True,
+    )
+    assert plan["paths"] == []
+    assert plan["jobs_count"] == 0
+
+
+def test_stream_job_ownership_reads_queued_running_and_result_records():
+    class FakeClient:
+        values = {
+            "inbox/queued.json": '{"job_id":"queued","stream_id":"site_shop"}',
+            "running/active.json": '{"job_id":"active","stream_id":"site_shop"}',
+            "results/done.json": '{"job_id":"done","stream_id":"site_shop"}',
+        }
+
+        def read_text(self, path):
+            return self.values[path], "sha"
+
+    entries = {path: {"type": "blob", "size": 1} for path in FakeClient.values}
+    assert read_stream_job_owners(FakeClient(), entries) == {
+        "queued": "site_shop",
+        "active": "site_shop",
+        "done": "site_shop",
+    }
+
+
+def test_stream_cleanup_plan_reports_active_jobs_and_preserves_service_markers():
+    entries = {
+        "running/active.json": {"type": "blob", "size": 10},
+        "results/active.json": {"type": "blob", "size": 20},
+        "inbox/.gitkeep": {"type": "blob", "size": 1},
+    }
+    plan = build_stream_cleanup_plan(
+        entries,
+        stream_id="site_shop",
+        job_stream_ids={"active": "site_shop"},
+    )
+    assert plan["active_job_ids"] == ["active"]
+    assert "running/active.json" in plan["paths"]
+    assert "results/active.json" in plan["paths"]
+    assert "inbox/.gitkeep" not in plan["paths"]
