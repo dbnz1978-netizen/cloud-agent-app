@@ -1,31 +1,31 @@
 {
   "channel": "stable",
-  "latest_version": "1.12.3",
+  "latest_version": "1.12.4",
   "minimum_updater_version": "1.0.0",
-  "minimum_version": "1.12.3",
+  "minimum_version": "1.12.4",
   "packages": {
     "python": {
-      "asset_id": 781877954,
-      "filename": "CloudAgent_Python_Source_v1.12.3.zip",
-      "sha256": "ad68c1cda2f493ef93670090d3584f8a1c22216c5a65a2a93a4db5d82be9f44f",
-      "size_bytes": 503955
+      "asset_id": 782209541,
+      "filename": "CloudAgent_Python_Source_v1.12.4.zip",
+      "sha256": "4ef73dd246605031bc99d73615b9538ab517fa83862ca6c4d32e5c0f55420b1d",
+      "size_bytes": 507562
     },
     "updater": {
-      "asset_id": 781877957,
+      "asset_id": 782209549,
       "filename": "CloudAgentUpdater.exe",
-      "sha256": "7e076279d4960c45a12fb68a824a74193eec75da1c8117c5239cbe813bfb4c90",
-      "size_bytes": 12207879
+      "sha256": "bceb3de45c000f93a751c0d8bc924b793be101a24f8325c4168acb3c6038f794",
+      "size_bytes": 12208110
     },
     "windows-x64": {
-      "asset_id": 781877958,
-      "filename": "CloudAgent_Windows_x64_v1.12.3.zip",
-      "sha256": "d074abb06c9996a60e753fbe70a02d61b2cdb4805864e05dc985c3ff8f018325",
-      "size_bytes": 71174590
+      "asset_id": 782209548,
+      "filename": "CloudAgent_Windows_x64_v1.12.4.zip",
+      "sha256": "22819ef77acd4711758e03bfd13c7d599002f6911eecaa7e431ba2294a9e19d7",
+      "size_bytes": 71177946
     }
   },
   "product": "CloudAgent",
-  "published_at": "2026-11-23T06:52:12Z",
-  "release_notes": "## What's Changed\n* Fix startup updater launch for UpdateManifest version field by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/21\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.12.2...v1.12.3",
-  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.12.3",
+  "published_at": "2026-11-23T08:49:23Z",
+  "release_notes": "## What's Changed\n* UI refinement: persistent activity line, compact help and responsive layouts by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/22\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.12.3...v1.12.4",
+  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.12.4",
   "schema": "cloud-agent-update-manifest/v2"
 }
