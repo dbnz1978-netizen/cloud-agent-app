@@ -90,19 +90,17 @@ def test_github_and_optional_hosting_fields_live_in_stream_editor():
     assert "def _save_github_connection" not in main
 
 
-def test_sync_runs_in_background_and_guards_duplicate_or_exit_during_upload():
-    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
-    for item in [
-        "class RepositorySyncPreviewThread(QThread):",
-        "class RepositorySyncApplyThread(QThread):",
-        "self._sync_preview_thread.start()",
-        "self._sync_apply_thread.start()",
-        "if self._sync_busy or self._github_busy:",
-        "if self._sync_busy or self._github_busy or self._update_check_busy or self._update_download_busy or self._instructions_sync_busy or self._instructions_publish_busy or self._workspace_sync_busy or (hasattr(self, 'streams_page') and self.streams_page._maintenance_busy):",
-        "Операция ещё выполняется",
-        "self.sync_progress.setVisible(busy)",
-    ]:
-        assert item in source
+def test_workspace_sync_runs_in_background_from_streams_page():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    assert "class WorkspaceSyncThread(QThread):" in main
+    assert "self.streams_page.syncRequested.connect(self._start_workspace_sync)" in main
+    assert "def _start_workspace_sync(self) -> None:" in main
+    assert "worker = WorkspaceSyncThread(cloud_cfg, primary_token, self)" in main
+    assert "worker.start()" in main
+    assert "self.sync_button.clicked.connect(self.syncRequested.emit)" in streams
+    assert "Синхронизировать рабочие репозитории" in streams
 
 def test_updater_page_uses_app_managed_readonly_credentials_and_mandatory_startup_gate():
     root = Path(__file__).resolve().parents[1]
@@ -236,7 +234,7 @@ def test_voice_slider_parent_height_and_padding_prevent_handle_clipping():
     theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     assert "QSlider {{ min-height: 46px; padding-top: 10px; padding-bottom: 10px;" in theme
-    assert main.count("setMinimumHeight(42)") >= 4
+    assert main.count("setMinimumHeight(42)") >= 3
 
 
 def test_build_outputs_to_sibling_portable_folder_and_preserves_user_state():
@@ -323,7 +321,7 @@ def test_progress_indicator_displays_values_outside_a_fixed_height_bar():
     assert "self._set_active_visibility(False)" in progress.split("def __init__", 1)[1].split("def setRange", 1)[0]
     assert "from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine" in main
     assert "QProgressBar()" not in main
-    assert main.count("ProgressIndicator()") >= 4  # instructions page is no longer part of the UI
+    assert main.count("ProgressIndicator()") >= 2  # connection page was removed
 
 
 def test_saved_updater_token_is_masked_locked_and_requires_confirmed_removal():
@@ -707,7 +705,7 @@ def test_all_main_pages_and_agent_editor_can_scroll_without_clipping():
     agents_source = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
     assert "def _scrollable_page(widget: QWidget, parent=None) -> QScrollArea:" in main_source
     assert "QScrollBar:vertical" in (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
-    assert main_source.count("self.pages.addWidget(_scrollable_page(page, self.pages))") == 5
+    assert main_source.count("self.pages.addWidget(_scrollable_page(page, self.pages))") == 4
     assert "self.pages.addWidget(_scrollable_page(self.streams_page, self.pages))" in main_source
     assert "self.pages.addWidget(_scrollable_page(self.agents_page, self.pages))" in main_source
     assert "root.addWidget(scroll, 1)" in agents_source
@@ -719,7 +717,7 @@ def test_stream_and_update_token_background_work_are_in_global_activity_state():
     main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
     streams_source = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
     for state in ("self._workspace_sync_busy", "self._streams_maintenance_busy", "self._update_token_check_busy"):
-        assert state in main_source[main_source.index("def _refresh_global_operation"):main_source.index("def _save_github_connection")]
+        assert state in main_source[main_source.index("def _refresh_global_operation"):main_source.index("def _get_saved_update_access_token")]
     assert "busyChanged = Signal(bool)" in streams_source
     assert "self.busyChanged.emit(busy)" in streams_source
     assert "self.streams_page.busyChanged.connect(self._on_streams_busy_changed)" in main_source
