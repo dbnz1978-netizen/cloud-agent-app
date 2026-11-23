@@ -25,7 +25,7 @@ from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.instruction_publisher import publish_instructions_to_streams, select_best_instruction_bundle
 from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository, sync_workspace_to_streams
 from app.cloud_agent.runtime_manager import ensure_runtime
-from app.core.config import ConfigStore
+from app.core.config import ConfigStore, normalize_poll_seconds
 from app.core.paths import APP_ROOT, CONTROL_PATH, LOG_PATH, SANDBOX_ROOT, VAULT_PATH
 from app.core.statistics import AgentStatistics
 from app.core.process_lifecycle import ChildProcessSupervisor, create_process_supervisor
