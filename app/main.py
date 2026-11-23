@@ -496,13 +496,13 @@ class SettingsDialog(QDialog):
         self._update_speech_rate_label(self.speech_rate.value())
         rate_row.addWidget(self.speech_rate, 1)
         rate_row.addWidget(self.speech_rate_label)
+        rate_row.addWidget(help_icon("0 — обычная скорость; отрицательные значения замедляют речь, положительные ускоряют. Используется установленный голос Windows.", self))
         speech_layout.addLayout(rate_row)
 
         self.speech_test_button = QPushButton("Проверить голос")
         self.speech_test_button.setProperty("primary", True)
         self.speech_test_button.clicked.connect(self._test_speech)
         speech_layout.addWidget(self.speech_test_button, 0, Qt.AlignmentFlag.AlignLeft)
-        speech_layout.addWidget(help_icon("0 — обычная скорость; отрицательные значения замедляют речь, положительные ускоряют. Используется установленный голос Windows.", self), 0, Qt.AlignmentFlag.AlignRight)
         self.speech_enabled.toggled.connect(
             lambda enabled: [control.setEnabled(enabled) for control in (*event_controls.values(), self.speech_volume, self.speech_rate)]
         )
@@ -1456,8 +1456,11 @@ class MainWindow(QMainWindow):
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(24, 22, 24, 22)
         card_layout.setSpacing(14)
-        card_layout.addWidget(self._make_label("Голосовые уведомления Windows", "CardTitle"))
-        card_layout.addWidget(help_icon("Настройки доступны прямо на этой странице. Изменения применяются после нажатия «Сохранить».", self), 0, Qt.AlignmentFlag.AlignRight)
+        voice_heading = QHBoxLayout()
+        voice_heading.addWidget(self._make_label("Голосовые уведомления Windows", "CardTitle"))
+        voice_heading.addStretch(1)
+        voice_heading.addWidget(help_icon("Настройки доступны прямо на этой странице. Изменения применяются после нажатия «Сохранить».", self))
+        card_layout.addLayout(voice_heading)
 
         speech_cfg = self.config.snapshot().get("speech", {})
         self.voice_enabled = QCheckBox("Включить голосовые уведомления")
@@ -1526,12 +1529,12 @@ class MainWindow(QMainWindow):
         self._update_voice_rate_label(self.voice_rate_slider.value())
         rate_row.addWidget(self.voice_rate_slider, 1)
         rate_row.addWidget(self.voice_rate_value)
+        rate_row.addWidget(help_icon("0 — обычная скорость. Отрицательные значения замедляют речь, положительные ускоряют. Используется встроенный голос Windows.", self))
         volume_layout.addLayout(rate_row)
         card_layout.addWidget(volume_group)
 
         self.voice_enabled.toggled.connect(self._set_voice_controls_enabled)
         self._set_voice_controls_enabled(self.voice_enabled.isChecked())
-        card_layout.addWidget(help_icon("0 — обычная скорость. Отрицательные значения замедляют речь, положительные ускоряют. Используется встроенный голос Windows.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         action_row = QHBoxLayout()
         self.voice_test_button = QPushButton("Проверить голос")
