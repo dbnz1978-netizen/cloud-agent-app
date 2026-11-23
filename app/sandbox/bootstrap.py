@@ -107,7 +107,7 @@ def save_key(config_path: Path, key: str, domain: str) -> None:
         "schema_version": 2,
         "api_key_ref": reference,
         "domain": domain,
-        "url": f"https://{domain}/handler.php",
+        "url": f"https://{domain}/cloud-agent/handler.php",
     })
     _write_local_hosting_config(path, payload)
     if previous_reference and previous_reference != reference:
@@ -129,7 +129,7 @@ def save_updater_key(config_path: Path, key: str, domain: str) -> None:
         "schema_version": 2,
         "updater_key_ref": reference,
         "updater_domain": key_domain,
-        "updater_url": f"https://{key_domain}/dch-updater.php",
+        "updater_url": f"https://{key_domain}/cloud-agent/updater.php",
     })
     _write_local_hosting_config(path, payload)
     if previous_reference and previous_reference != reference:

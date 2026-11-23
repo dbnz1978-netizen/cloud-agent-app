@@ -100,7 +100,7 @@ def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
         "token": str(primary_token or "").strip(), "token_source": "primary",
         "project_domain": str(main_domain or "").lower(),
         "handler_config": (
-            {"api_key": main_key, "domain": main_domain, "url": f"https://{main_domain}/handler.php"}
+            {"api_key": main_key, "domain": main_domain, "url": f"https://{main_domain}/cloud-agent/handler.php"}
             if main_key and main_domain else {}
         ),
         "enabled": True,
@@ -155,7 +155,7 @@ def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
             "handler_config_error": handler_error,
             "project_domain": project_domain,
             "handler_config": (
-                {"api_key": key, "domain": domain, "url": f"https://{domain}/handler.php"} if key else {}
+                {"api_key": key, "domain": domain, "url": f"https://{domain}/cloud-agent/handler.php"} if key else {}
             ),
         })
     return [stream for stream in result if stream.get("enabled", True)]

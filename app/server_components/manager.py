@@ -12,7 +12,14 @@ from urllib.parse import urlsplit
 import requests
 
 
+# Exactly three files are installed on every site. The other two groups below
+# are used only to migrate older installations and are never left on the host.
 MANAGED_FILES = (
+    "cloud-agent/handler_security.php",
+    "cloud-agent/handler.php",
+    "cloud-agent/updater.php",
+)
+MIGRATION_FILES = (
     "cloud-agent/handler_security.php",
     "cloud-agent/handler.php",
     "cloud-agent/updater.php",
@@ -22,6 +29,8 @@ MANAGED_FILES = (
 )
 LEGACY_MANAGED_FILES = ("dch-updater.php", "handler.php", "handler_security.php")
 DEFAULT_TIMEOUT = (12, 90)
+NEW_UPDATER_ENDPOINT = "/cloud-agent/updater.php"
+OLD_UPDATER_ENDPOINT = "/dch-updater.php"
 
 
 class ServerComponentsError(RuntimeError):
@@ -73,10 +82,11 @@ def _load_bundle(root: Path | None = None) -> dict[str, Any]:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ServerComponentsError(f"Не удалось прочитать манифест PHP-компонентов: {exc}") from exc
-    if not isinstance(manifest, dict) or manifest.get("schema") != "dch-site-handler-package/v2":
+    if not isinstance(manifest, dict) or manifest.get("schema") != "dch-site-handler-package/v3":
         raise ServerComponentsError("Манифест PHP-компонентов имеет неподдерживаемую схему.")
     groups = {
         "files": MANAGED_FILES,
+        "migration_files": MIGRATION_FILES,
         "legacy_files": LEGACY_MANAGED_FILES,
     }
     loaded: dict[str, dict[str, bytes]] = {}
@@ -114,16 +124,15 @@ def _load_bundle(root: Path | None = None) -> dict[str, Any]:
         "root": bundle_root,
         "manifest": manifest,
         "files": loaded["files"],
+        "migration_files": loaded["migration_files"],
         "legacy_files": loaded["legacy_files"],
         "handler_version": handler_version,
         "updater_version": updater_version,
     }
 
 
-
-
 class DchUpdaterClient:
-    """Authenticated HTTPS client for the standalone dch-updater.php endpoint."""
+    """Authenticated HTTPS client for the namespaced standalone DCH updater."""
 
     def __init__(self, domain: str, updater_key: str, session=None, timeout=DEFAULT_TIMEOUT):
         key_domain = _key_domain(updater_key)
@@ -131,10 +140,17 @@ class DchUpdaterClient:
         if expected_domain and key_domain != expected_domain:
             raise ServerComponentsError("Домен ключа обновлятора не совпадает с адресом сайта.")
         self.domain = key_domain
-        self.url = f"https://{key_domain}/dch-updater.php"
+        self.endpoint = NEW_UPDATER_ENDPOINT
+        self.url = f"https://{key_domain}{self.endpoint}"
         self.key = str(updater_key).strip()
         self.session = session or requests.Session()
         self.timeout = timeout
+
+    def set_endpoint(self, endpoint: str) -> None:
+        if endpoint not in {NEW_UPDATER_ENDPOINT, OLD_UPDATER_ENDPOINT}:
+            raise ValueError("Unsupported DCH updater endpoint.")
+        self.endpoint = endpoint
+        self.url = f"https://{self.domain}{endpoint}"
 
     def call(self, payload: dict) -> dict:
         try:
@@ -144,13 +160,13 @@ class DchUpdaterClient:
                 headers={
                     "X-DCH-Updater-Key": self.key,
                     "Accept": "application/json",
-                    "User-Agent": "Cloud-Agent-DCH-Updater/1",
+                    "User-Agent": "Cloud-Agent-DCH-Updater/2",
                 },
                 timeout=self.timeout,
             )
         except requests.RequestException as exc:
             raise ServerComponentsError(
-                f"Не удалось подключиться к {self.domain}/dch-updater.php: {exc}"
+                f"Не удалось подключиться к {self.domain}{self.endpoint}: {exc}"
             ) from exc
         try:
             data = response.json()
@@ -173,7 +189,7 @@ class DchUpdaterClient:
 
 
 class ServerComponentsSynchronizer:
-    """Check and reconcile one hosting's server-side DCH component package."""
+    """Keep exactly three Cloud Agent PHP files installed in /cloud-agent/."""
 
     def __init__(self, bundle_root: Path | None = None, session_factory=None):
         self.bundle_root = Path(bundle_root) if bundle_root is not None else None
@@ -181,7 +197,11 @@ class ServerComponentsSynchronizer:
 
     @staticmethod
     def _files_match(status: dict, bundle: dict, group: str = "files") -> tuple[bool, list[str]]:
-        names = LEGACY_MANAGED_FILES if group == "legacy_files" else MANAGED_FILES
+        names = {
+            "files": MANAGED_FILES,
+            "migration_files": MIGRATION_FILES,
+            "legacy_files": LEGACY_MANAGED_FILES,
+        }[group]
         entries = bundle["manifest"][group]
         installed = status.get("files")
         if not isinstance(installed, dict):
@@ -197,6 +217,21 @@ class ServerComponentsSynchronizer:
         return not missing, missing
 
     @staticmethod
+    def _version_tuple(value: object) -> tuple[int, int, int]:
+        match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(value or ""))
+        return tuple(int(part) for part in match.groups()) if match else (0, 0, 0)
+
+    @staticmethod
+    def _payload(files: dict[str, bytes]) -> dict:
+        return {
+            name: {
+                "content_base64": base64.b64encode(content).decode("ascii"),
+                "sha256": hashlib.sha256(content).hexdigest(),
+            }
+            for name, content in files.items()
+        }
+
+    @staticmethod
     def _check_handler_api(domain: str, handler_key: str, expected_version: str) -> dict:
         if not handler_key:
             return {"status": "skipped", "message": "Ключ основного обработчика не задан; проверены наличие, SHA-256 и PHP-синтаксис."}
@@ -204,21 +239,21 @@ class ServerComponentsSynchronizer:
             raise ServerComponentsError("Домен ключа основного обработчика не совпадает с доменом сайта.")
         try:
             response = requests.post(
-                f"https://{domain}/handler.php",
+                f"https://{domain}/cloud-agent/handler.php",
                 data={"dch_action": "handler_capabilities_v2"},
                 headers={"X-API-Key": handler_key, "Accept": "application/json"},
                 timeout=(12, 45),
             )
             data = response.json()
         except (requests.RequestException, ValueError) as exc:
-            raise ServerComponentsError(f"Не удалось проверить работу handler.php после установки: {exc}") from exc
+            raise ServerComponentsError(f"Не удалось проверить работу /cloud-agent/handler.php после установки: {exc}") from exc
         if response.status_code >= 400 or not isinstance(data, dict) or data.get("ok") is not True:
             message = str(data.get("message") if isinstance(data, dict) else "") or f"HTTP {response.status_code}"
-            raise ServerComponentsError(f"Проверка handler.php не пройдена: {message}")
+            raise ServerComponentsError(f"Проверка /cloud-agent/handler.php не пройдена: {message}")
         actual = str((((data.get("capabilities") or {}).get("handler") or {}).get("version")) or "")
         if actual != expected_version:
             raise ServerComponentsError(
-                f"handler.php отвечает с версией {actual or 'неизвестна'}, ожидалась {expected_version}."
+                f"/cloud-agent/handler.php отвечает с версией {actual or 'неизвестна'}, ожидалась {expected_version}."
             )
         return {"status": "ok", "version": actual}
 
@@ -230,7 +265,11 @@ class ServerComponentsSynchronizer:
         if not updater_key:
             return {
                 "id": stream_id, "name": name, "status": "setup_required",
-                "message": "Не задан ключ DCH Updater. Для нового сайта разместите legacy/dch-updater.php в корне как dch-updater.php, откройте URL один раз по HTTPS и сохраните показанный ключ.",
+                "message": (
+                    "Не задан ключ DCH Updater. Для нового сайта создайте в корне папку "
+                    "/cloud-agent/, загрузите в неё только файл updater.php из комплекта Cloud Agent, "
+                    "откройте https://домен/cloud-agent/updater.php по HTTPS и сохраните показанный ключ."
+                ),
             }
         client = None
         backup_id = ""
@@ -244,59 +283,92 @@ class ServerComponentsSynchronizer:
             if handler_key and _key_domain(handler_key) != domain:
                 raise ServerComponentsError("Ключ основного обработчика относится к другому домену.")
             client = DchUpdaterClient(domain, updater_key, session=self.session_factory())
-            current_status = client.call({"op": "status"})
-            installed_files = current_status.get("files") if isinstance(current_status, dict) else {}
-            has_namespaced_protocol = isinstance(installed_files, dict) \
-                and set(MANAGED_FILES).issubset(installed_files)
 
-            # DCH Updater 1.0 only understands three root files. Upgrade it
-            # through that original protocol before deploying the namespaced set.
-            if not has_namespaced_protocol:
-                legacy_matched, legacy_differences = self._files_match(
-                    current_status, bundle, "legacy_files"
+            # Prefer the new endpoint. A 404 means this is an older installation;
+            # contact its root updater only for the one-time migration.
+            try:
+                current_status = client.call({"op": "status"})
+            except ServerComponentsError as exc:
+                if "HTTP 404" not in str(exc):
+                    raise
+                client.set_endpoint(OLD_UPDATER_ENDPOINT)
+                current_status = client.call({"op": "status"})
+
+            installed = current_status.get("files") if isinstance(current_status, dict) else {}
+            if not isinstance(installed, dict):
+                installed = {}
+
+            # DCH Updater 1.0 used only three root files. Upgrade that updater
+            # using its original protocol, then let its 1.1 code install the
+            # six-file bridge package required for a safe transition.
+            if not set(MIGRATION_FILES).issubset(installed):
+                remote_updater_version = self._version_tuple(current_status.get("updater_version"))
+                if remote_updater_version < (1, 1, 0):
+                    legacy_matched, legacy_differences = self._files_match(
+                        current_status, bundle, "legacy_files"
+                    )
+                    if not legacy_matched or remote_updater_version < (1, 1, 0):
+                        client.call({
+                            "op": "install",
+                            "handler_version": bundle["handler_version"],
+                            "updater_version": "1.1.0",
+                            "files": self._payload(bundle["legacy_files"]),
+                        })
+                        changed = True
+                        changed_files.extend(legacy_differences)
+                    # The request replacing the updater still runs the old PHP
+                    # code; status must be requested in a fresh HTTP request.
+                    current_status = client.call({"op": "status"})
+                    installed = current_status.get("files") if isinstance(current_status.get("files"), dict) else {}
+                if not set(MIGRATION_FILES).issubset(installed):
+                    if set(MANAGED_FILES).issubset(installed) and self._version_tuple(
+                        current_status.get("updater_version")
+                    ) >= (1, 2, 0):
+                        pass
+                    else:
+                        raise ServerComponentsError(
+                            "На сайте обнаружена неподдерживаемая версия DCH Updater. "
+                            "Существующие файлы не удалены; проверьте, что старый /dch-updater.php доступен."
+                        )
+
+            # Migrate the old six-path release (v1.14) to the compact package.
+            # The old updater installs the new v1.2 code and temporary bridges;
+            # the new updater is then called directly from /cloud-agent/.
+            if set(MIGRATION_FILES).issubset(installed) and self._version_tuple(
+                current_status.get("updater_version")
+            ) < (1, 2, 0):
+                migration_matched, migration_differences = self._files_match(
+                    current_status, bundle, "migration_files"
                 )
-                if not legacy_matched or str(current_status.get("updater_version") or "") != bundle["updater_version"]:
-                    legacy_payload = {
-                        file_name: {
-                            "content_base64": base64.b64encode(content).decode("ascii"),
-                            "sha256": hashlib.sha256(content).hexdigest(),
-                        }
-                        for file_name, content in bundle["legacy_files"].items()
-                    }
-                    client.call({
+                if not migration_matched:
+                    migration_response = client.call({
                         "op": "install",
                         "handler_version": bundle["handler_version"],
                         "updater_version": bundle["updater_version"],
-                        "files": legacy_payload,
+                        "files": self._payload(bundle["migration_files"]),
                     })
+                    backup_id = str(migration_response.get("backup_id") or "")
                     changed = True
-                    changed_files.extend(legacy_differences or list(LEGACY_MANAGED_FILES))
-                    # The request that replaced the old updater still executes
-                    # its old PHP code. Ask for status again on a new request.
-                    current_status = client.call({"op": "status"})
-                installed_files = current_status.get("files") if isinstance(current_status, dict) else {}
-                if not isinstance(installed_files, dict) or not set(MANAGED_FILES).issubset(installed_files):
-                    raise ServerComponentsError(
-                        "Обновлятор не перешёл на новый формат. Старые файлы оставлены на месте; "
-                        "проверьте PHP-версию и права на запись в корне сайта."
-                    )
+                    changed_files.extend(migration_differences or list(MIGRATION_FILES))
+                client.set_endpoint(NEW_UPDATER_ENDPOINT)
+                current_status = client.call({"op": "status"})
+                installed = current_status.get("files") if isinstance(current_status.get("files"), dict) else {}
+
+            if not set(MANAGED_FILES).issubset(installed):
+                raise ServerComponentsError(
+                    "Новый обновлятор не подтвердил три файла в /cloud-agent/. "
+                    "Корневые совместимые файлы не удалялись."
+                )
 
             matched, differences = self._files_match(current_status, bundle, "files")
             if not matched:
-                files_payload = {
-                    file_name: {
-                        "content_base64": base64.b64encode(content).decode("ascii"),
-                        "sha256": hashlib.sha256(content).hexdigest(),
-                    }
-                    for file_name, content in bundle["files"].items()
-                }
                 install_response = client.call({
                     "op": "install",
                     "handler_version": bundle["handler_version"],
                     "updater_version": bundle["updater_version"],
-                    "files": files_payload,
+                    "files": self._payload(bundle["files"]),
                 })
-                backup_id = str(install_response.get("backup_id") or "")
+                backup_id = str(install_response.get("backup_id") or backup_id)
                 changed = True
                 changed_files.extend(differences)
                 current_status = client.call({"op": "status"})
@@ -307,28 +379,41 @@ class ServerComponentsSynchronizer:
                     )
 
             api_check = self._check_handler_api(domain, handler_key, bundle["handler_version"])
-            file_status = current_status.get("files") if isinstance(current_status, dict) else {}
-            unique_changed_files = list(dict.fromkeys(changed_files))
+
+            # Remove only the three exact compatibility shims created by the
+            # previous release. Modified or unrelated root files are preserved.
+            cleanup = client.call({"op": "prune_legacy_bridges"})
+            removed = cleanup.get("removed") if isinstance(cleanup.get("removed"), list) else []
+            preserved = cleanup.get("preserved") if isinstance(cleanup.get("preserved"), list) else []
+            unique_changed_files = list(dict.fromkeys(changed_files + [f"removed:{item}" for item in removed]))
+            message = (
+                f"Установлены три PHP-файла Cloud Agent в /cloud-agent/ "
+                f"(обработчик {bundle['handler_version']}, обновлятор {bundle['updater_version']})."
+            )
+            if preserved:
+                message += " Корневые файлы с нестандартным содержимым оставлены без изменений: " + ", ".join(map(str, preserved)) + "."
             return {
                 "id": stream_id, "name": name,
-                "status": "updated" if changed else "ok",
+                "status": "updated" if changed or removed else "ok",
                 "domain": domain,
                 "handler_version": bundle["handler_version"],
                 "updater_version": bundle["updater_version"],
                 "api_check": api_check,
                 "changed_files": unique_changed_files,
+                "removed_bridges": removed,
+                "preserved_root_files": preserved,
                 "backup_id": backup_id,
-                "files": file_status,
-                "message": (
-                    f"Обработчики Cloud Agent обновлены до {bundle['handler_version']}."
-                    if changed else f"Обработчики Cloud Agent уже актуальны: {bundle['handler_version']}."
-                ),
+                "files": current_status.get("files", {}),
+                "message": message,
             }
         except Exception as exc:
             rollback_error = ""
             rollback_attempted = bool(changed and backup_id and client is not None)
             if rollback_attempted:
                 try:
+                    # A transition backup is created by v1.1 for six paths;
+                    # v1.2 restores the three namespaced files from that backup.
+                    client.set_endpoint(NEW_UPDATER_ENDPOINT)
                     client.call({"op": "rollback", "backup_id": backup_id})
                 except Exception as rollback_exc:
                     rollback_error = str(rollback_exc)
@@ -337,7 +422,7 @@ class ServerComponentsSynchronizer:
             if rollback_error:
                 message += f"; автоматический откат тоже завершился ошибкой: {rollback_error}"
             elif rollback_attempted:
-                message += "; предыдущая версия серверных файлов восстановлена."
+                message += "; предыдущая версия трёх файлов обработчика восстановлена."
             return {
                 "id": stream_id, "name": name, "status": "error",
                 "domain": str(target.get("domain") or ""),
@@ -349,7 +434,6 @@ class ServerComponentsSynchronizer:
         finally:
             if client is not None:
                 client.close()
-
 
     def sync_many(self, targets: list[dict]) -> list[dict]:
         return [self.sync_site(target) for target in targets]

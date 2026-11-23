@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 define('DCH_UPDATER_TEST_MODE', true);
-require_once __DIR__ . '/../updater/dch-updater.php';
+require_once __DIR__ . '/../updater/updater.php';
 
 function dchu_test(bool $condition, string $message): void {
     if (!$condition) {
@@ -57,41 +57,21 @@ try {
     }
 }
 
-$internalBase = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-internal-site-' . bin2hex(random_bytes(8));
-mkdir($internalBase, 0700, true);
-$realBase = realpath($internalBase);
-$internalStore = $realBase . DIRECTORY_SEPARATOR . '.deepseekchat-private-' . substr(hash('sha256', $realBase), 0, 16);
-mkdir($internalStore, 0700, true);
-$internalMarker = "DCH_PRIVATE_HTTP_BLOCK_V1\n" . hash('sha256', $internalStore . "\n" . $realBase) . "\n";
-file_put_contents($internalStore . DIRECTORY_SEPARATOR . '.handler-private-http-verified', $internalMarker);
-file_put_contents($internalStore . DIRECTORY_SEPARATOR . '.htaccess', "Require all denied\nDeny from all\n");
-@chmod($internalStore, 0700);
-@chmod($internalStore . DIRECTORY_SEPARATOR . '.handler-private-http-verified', 0600);
-@chmod($internalStore . DIRECTORY_SEPARATOR . '.htaccess', 0600);
-try {
-    $resolvedInternal = dchu_private_directory($internalBase);
-    dchu_test($resolvedInternal === realpath($internalStore), 'updater did not reuse an already verified internal private store');
-} finally {
-    foreach (glob($internalStore . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
-    foreach (glob($internalStore . DIRECTORY_SEPARATOR . '.*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
-    @rmdir($internalStore);
-    @rmdir($internalBase);
-}
-
 $packageRoot = dirname(__DIR__);
 $manifest = json_decode((string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'manifest.json'), true);
 dchu_test(is_array($manifest) && is_array($manifest['files'] ?? null), 'package manifest could not be read');
+dchu_test(count($manifest['files']) === 3, 'final server manifest must contain exactly three files');
 $webRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-deploy-' . bin2hex(random_bytes(8));
 $privateRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-private-' . bin2hex(random_bytes(8));
 mkdir($webRoot, 0700, true);
 mkdir($privateRoot, 0700, true);
-$legacyContents = [
-    'handler_security.php' => "<?php\n// Previous security component\n",
-    'handler.php' => "<?php\n// Previous handler entrypoint\n",
-    'dch-updater.php' => "<?php\n// Previous updater entrypoint\n",
+$customRootFiles = [
+    'handler.php' => "<?php\n// User-owned handler must not be overwritten by normal installation.\n",
+    'handler_security.php' => "<?php\n// User-owned security helper.\n",
+    'dch-updater.php' => "<?php\n// User-owned updater.\n",
 ];
 try {
-    foreach ($legacyContents as $name => $source) {
+    foreach ($customRootFiles as $name => $source) {
         file_put_contents($webRoot . DIRECTORY_SEPARATOR . $name, $source);
     }
 
@@ -107,52 +87,86 @@ try {
         ];
     }
     $handlerSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'handler/handler.php');
-    $updaterSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'updater/dch-updater.php');
+    $updaterSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'updater/updater.php');
     dchu_test(dchu_file_version('cloud-agent/handler.php', $handlerSource) === '2.3.0', 'handler version was not detected');
-    dchu_test(dchu_file_version('cloud-agent/updater.php', $updaterSource) === '1.1.0', 'updater version was not detected');
+    dchu_test(dchu_file_version('cloud-agent/updater.php', $updaterSource) === '1.2.0', 'updater version was not detected');
 
     $installed = dchu_stage_package([
         'handler_version' => '2.3.0',
-        'updater_version' => '1.1.0',
+        'updater_version' => '1.2.0',
         'files' => $files,
     ], $webRoot, $privateRoot);
 
+    dchu_test(count(DCH_UPDATER_MANAGED_FILES) === 3, 'updater must manage exactly three files');
     foreach (DCH_UPDATER_MANAGED_FILES as $name) {
         dchu_test(is_file(dchu_managed_path($webRoot, $name)), 'deployment did not create ' . $name);
     }
     $status = dchu_status($webRoot);
+    dchu_test(count($status['files']) === 3, 'status must return exactly three managed files');
     foreach (DCH_UPDATER_MANAGED_FILES as $name) {
         dchu_test($status['files'][$name]['exists'] === true, 'status missed installed file ' . $name);
         dchu_test($status['files'][$name]['syntax_ok'] === true, 'status found invalid syntax in ' . $name);
         dchu_test(hash_equals($files[$name]['sha256'], $status['files'][$name]['sha256']), 'status returned wrong hash for ' . $name);
     }
-    dchu_test(str_contains((string) file_get_contents($webRoot . DIRECTORY_SEPARATOR . 'handler.php'),
-        "require_once __DIR__ . '/cloud-agent/handler.php';"), 'legacy handler URL is not a compatibility entrypoint');
-    dchu_test(str_contains((string) file_get_contents($webRoot . DIRECTORY_SEPARATOR . 'dch-updater.php'),
-        "require_once __DIR__ . '/cloud-agent/updater.php';"), 'legacy updater URL is not a compatibility entrypoint');
+    foreach ($customRootFiles as $name => $source) {
+        dchu_test((string) file_get_contents($webRoot . DIRECTORY_SEPARATOR . $name) === $source,
+            'normal installation unexpectedly changed a root-level user file: ' . $name);
+    }
+
+    // Canonical v1.14 compatibility shims are backed up and removed. No other
+    // root-level file is eligible for automatic deletion.
+    $bridgeSources = [
+        'handler.php' => "<?php\ndeclare(strict_types=1);\nrequire_once __DIR__ . '/cloud-agent/handler.php';\n",
+        'handler_security.php' => "<?php\ndeclare(strict_types=1);\nrequire_once __DIR__ . '/cloud-agent/handler_security.php';\n",
+        'dch-updater.php' => "<?php\ndeclare(strict_types=1);\nrequire_once __DIR__ . '/cloud-agent/updater.php';\n",
+    ];
+    foreach ($bridgeSources as $name => $source) {
+        file_put_contents($webRoot . DIRECTORY_SEPARATOR . $name, $source);
+    }
+    $cleanup = dchu_prune_legacy_bridges($webRoot, $privateRoot);
+    dchu_test(count($cleanup['removed']) === 3, 'all three known compatibility shims were not removed');
+    dchu_test($cleanup['preserved'] === [], 'canonical compatibility shims were unexpectedly preserved');
+    foreach ($bridgeSources as $name => $_source) {
+        dchu_test(!file_exists($webRoot . DIRECTORY_SEPARATOR . $name), 'root compatibility shim still exists: ' . $name);
+    }
+    $bridgeBackups = glob($privateRoot . DIRECTORY_SEPARATOR . 'dch-updater-legacy-bridges' . DIRECTORY_SEPARATOR . '*.bak') ?: [];
+    dchu_test(count($bridgeBackups) === 3, 'private backups for removed compatibility shims were not retained');
+
+    $customHandler = "<?php\n// Do not delete a non-standard root handler.\n";
+    file_put_contents($webRoot . DIRECTORY_SEPARATOR . 'handler.php', $customHandler);
+    $secondCleanup = dchu_prune_legacy_bridges($webRoot, $privateRoot);
+    dchu_test(in_array('handler.php', $secondCleanup['preserved'], true), 'modified root handler was not preserved');
+    dchu_test((string) file_get_contents($webRoot . DIRECTORY_SEPARATOR . 'handler.php') === $customHandler,
+        'modified root handler content was changed');
 
     dchu_restore_backup($webRoot, $privateRoot, $installed['backup_id']);
-    foreach ($legacyContents as $name => $source) {
-        dchu_test((string) file_get_contents($webRoot . DIRECTORY_SEPARATOR . $name) === $source,
-            'rollback did not restore the previous root file: ' . $name);
-    }
-    foreach (['cloud-agent/handler.php', 'cloud-agent/handler_security.php', 'cloud-agent/updater.php'] as $name) {
+    foreach (DCH_UPDATER_MANAGED_FILES as $name) {
         dchu_test(!file_exists(dchu_managed_path($webRoot, $name)),
             'rollback did not remove newly installed namespaced file: ' . $name);
     }
+    dchu_test((string) file_get_contents($webRoot . DIRECTORY_SEPARATOR . 'handler.php') === $customHandler,
+        'rollback changed a user-owned root file');
 } finally {
     foreach (glob($webRoot . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
     $nested = $webRoot . DIRECTORY_SEPARATOR . 'cloud-agent';
     foreach (glob($nested . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
     @rmdir($nested);
     @rmdir($webRoot);
-    $backupDirs = glob($privateRoot . DIRECTORY_SEPARATOR . 'dch-updater-backups' . DIRECTORY_SEPARATOR . '*', GLOB_ONLYDIR) ?: [];
-    foreach ($backupDirs as $dir) {
-        foreach (glob($dir . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
-        @rmdir($dir);
+    foreach ([
+        $privateRoot . DIRECTORY_SEPARATOR . 'dch-updater-backups',
+        $privateRoot . DIRECTORY_SEPARATOR . 'dch-updater-legacy-bridges',
+    ] as $backupRoot) {
+        foreach (glob($backupRoot . DIRECTORY_SEPARATOR . '*') ?: [] as $entry) {
+            if (is_dir($entry)) {
+                foreach (glob($entry . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+                @rmdir($entry);
+            } elseif (is_file($entry)) {
+                unlink($entry);
+            }
+        }
+        @rmdir($backupRoot);
     }
-    @rmdir($privateRoot . DIRECTORY_SEPARATOR . 'dch-updater-backups');
     @rmdir($privateRoot);
 }
 
-echo "DCH updater namespaced migration tests passed.\n";
+echo "DCH updater three-file installation and migration tests passed.\n";

@@ -378,8 +378,8 @@ class SettingsDialog(QDialog):
             self.host_updater_key.setText(saved_updater[0])
         form.addRow("Ключ обновлятора", self.host_updater_key)
         updater_note = QLabel(
-            "Для первоначальной настройки один раз загрузите dch-updater.php в корень сайта "
-            "и откройте https://домен/dch-updater.php. Скопируйте показанный ключ сюда."
+            "Для первоначальной настройки создайте в корне сайта папку /cloud-agent/, загрузите в неё только updater.php "
+            "и откройте https://домен/cloud-agent/updater.php. Скопируйте показанный ключ сюда."
         )
         updater_note.setWordWrap(True)
         updater_note.setObjectName("PageSubtitle")
@@ -1440,8 +1440,8 @@ class MainWindow(QMainWindow):
             self.github_updater_key_input.setText(saved_updater_key[0])
         form.addRow("Ключ обновлятора", self.github_updater_key_input)
         form.addRow("", QLabel(
-            "Первый раз загрузите dch-updater.php в корень сайта и откройте его через HTTPS. "
-            "Скопируйте показанный одноразово ключ в это поле. После сохранения приложение будет "
+            "Первый раз создайте папку /cloud-agent/ в корне сайта, загрузите в неё только updater.php и откройте "
+            "https://домен/cloud-agent/updater.php через HTTPS. Скопируйте показанный одноразово ключ в это поле. После сохранения приложение будет "
             "проверять и при необходимости восстанавливать серверные PHP-файлы."
         ))
         self.poll_interval_input = PollIntervalSlider(normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15)))

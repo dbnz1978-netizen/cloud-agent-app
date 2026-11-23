@@ -5,16 +5,13 @@ declare(strict_types=1);
  * DCH Site Handler updater.
  *
  * This file is deliberately standalone and independent of the main handler.
- * It only manages the Cloud Agent namespace and its fixed compatibility paths.
+ * It manages exactly three PHP files in the Cloud Agent namespace.
  */
-const DCH_UPDATER_VERSION = '1.1.0';
+const DCH_UPDATER_VERSION = '1.2.0';
 const DCH_UPDATER_MANAGED_FILES = [
     'cloud-agent/handler_security.php',
     'cloud-agent/handler.php',
     'cloud-agent/updater.php',
-    'handler_security.php',
-    'handler.php',
-    'dch-updater.php',
 ];
 const DCH_UPDATER_MAX_BODY = 16 * 1024 * 1024;
 
@@ -129,7 +126,7 @@ function dchu_verify_internal_private_http_block(string $baseDir, string $privat
     if ($relative === '' || strpos($relative, '..') !== false) {
         throw new RuntimeException('Не удалось сформировать путь проверки внутреннего хранилища.');
     }
-    $scriptName = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_NAME'] ?? '/dch-updater.php'));
+    $scriptName = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_NAME'] ?? '/cloud-agent/updater.php'));
     $scriptDir = dirname($scriptName);
     $scriptPrefix = ($scriptDir === '.' || $scriptDir === '/' || $scriptDir === '\\')
         ? '' : '/' . trim($scriptDir, '/');
@@ -653,7 +650,7 @@ function dchu_stage_package(array $payload, string $root, string $privateDir): a
 {
     $files = $payload['files'] ?? null;
     if (!is_array($files) || count($files) !== count(DCH_UPDATER_MANAGED_FILES)) {
-        throw new RuntimeException('Пакет должен содержать ровно все шесть файлов Cloud Agent.');
+        throw new RuntimeException('Пакет должен содержать ровно три файла Cloud Agent в каталоге /cloud-agent/.');
     }
     $contents = [];
     foreach (DCH_UPDATER_MANAGED_FILES as $name) {
@@ -680,17 +677,6 @@ function dchu_stage_package(array $payload, string $root, string $privateDir): a
     if (!str_contains($contents['cloud-agent/handler.php'], "require_once __DIR__ . '/handler_security.php'")) {
         throw new RuntimeException('Обработчик Cloud Agent не подключает свой файл handler_security.php.');
     }
-    $compatibility = [
-        'handler.php' => "require_once __DIR__ . '/cloud-agent/handler.php';",
-        'handler_security.php' => "require_once __DIR__ . '/cloud-agent/handler_security.php';",
-        'dch-updater.php' => "require_once __DIR__ . '/cloud-agent/updater.php';",
-    ];
-    foreach ($compatibility as $name => $required) {
-        if (!str_contains($contents[$name], $required)) {
-            throw new RuntimeException('Совместимый адрес не направляет запрос в комплект Cloud Agent: ' . $name);
-        }
-    }
-
     $staged = [];
     try {
         foreach ($contents as $name => $source) {
@@ -710,9 +696,6 @@ function dchu_stage_package(array $payload, string $root, string $privateDir): a
             'cloud-agent/handler_security.php',
             'cloud-agent/handler.php',
             'cloud-agent/updater.php',
-            'handler_security.php',
-            'handler.php',
-            'dch-updater.php',
         ];
         foreach ($installOrder as $name) {
             $target = dchu_managed_path($root, $name);
@@ -741,6 +724,95 @@ function dchu_stage_package(array $payload, string $root, string $privateDir): a
     }
 }
 
+
+/**
+ * Remove only the three exact compatibility shims deployed by DCH Updater 1.1.
+ * Unknown/custom root files are deliberately preserved. A private copy is kept
+ * before deletion so the transition is reversible by the hosting administrator.
+ */
+function dchu_prune_legacy_bridges(string $root, string $privateDir): array
+{
+    $rootReal = realpath($root);
+    if ($rootReal === false || !is_dir($rootReal)) {
+        throw new RuntimeException('Не удалось определить корень сайта для очистки старых переходников.');
+    }
+    $approved = [
+        'handler.php' => '32f232dbb414e6079c5d252a4ee9259cf2091e684e2d446bfbbd6e04de9fcd7a',
+        'handler_security.php' => 'f52361d199eb7480f13279537abd52d5e3b31ec2468cdbfe9b5608f20e15ea52',
+        'dch-updater.php' => '0bda8be8639516608b87289ebe772bde0bc81a520c5df7de0b78db21df3e1c02',
+    ];
+    $backupRoot = $privateDir . DIRECTORY_SEPARATOR . 'dch-updater-legacy-bridges';
+    if (is_link($backupRoot)) {
+        throw new RuntimeException('Каталог резервных копий старых переходников является символической ссылкой.');
+    }
+    if (!is_dir($backupRoot) && !@mkdir($backupRoot, 0700, true) && !is_dir($backupRoot)) {
+        throw new RuntimeException('Не удалось создать закрытую резервную копию старых переходников.');
+    }
+    @chmod($backupRoot, 0700);
+
+    $candidates = [];
+    $preserved = [];
+    foreach ($approved as $name => $expectedHash) {
+        $path = $rootReal . DIRECTORY_SEPARATOR . $name;
+        clearstatcache(true, $path);
+        if (!file_exists($path) && !is_link($path)) {
+            continue;
+        }
+        if (is_link($path) || !is_file($path)) {
+            $preserved[] = $name;
+            continue;
+        }
+        $actualHash = hash_file('sha256', $path);
+        if (!is_string($actualHash) || !hash_equals($expectedHash, strtolower($actualHash))) {
+            $preserved[] = $name;
+            continue;
+        }
+        $backupPath = $backupRoot . DIRECTORY_SEPARATOR . $name . '.' . $expectedHash . '.bak';
+        if (is_link($backupPath)) {
+            throw new RuntimeException('Резервная копия переходника является символической ссылкой: ' . $name);
+        }
+        if (!is_file($backupPath)) {
+            if (!@copy($path, $backupPath) || !@chmod($backupPath, 0600)) {
+                throw new RuntimeException('Не удалось сохранить резервную копию переходника: ' . $name);
+            }
+        }
+        if (!hash_equals($expectedHash, strtolower((string) @hash_file('sha256', $backupPath)))) {
+            throw new RuntimeException('Контрольная сумма резервной копии переходника не совпадает: ' . $name);
+        }
+        $candidates[$name] = ['path' => $path, 'backup' => $backupPath, 'sha256' => $expectedHash];
+    }
+
+    $removed = [];
+    foreach ($candidates as $name => $entry) {
+        clearstatcache(true, $entry['path']);
+        $currentHash = is_file($entry['path']) && !is_link($entry['path'])
+            ? hash_file('sha256', $entry['path']) : false;
+        if (!is_string($currentHash) || !hash_equals($entry['sha256'], strtolower($currentHash))) {
+            $preserved[] = $name;
+            continue;
+        }
+        if (!@unlink($entry['path'])) {
+            // Restore any bridges removed earlier in this same operation.
+            foreach ($removed as $removedName) {
+                $restore = $candidates[$removedName];
+                $tmp = @tempnam($rootReal, '.dchu-bridge-restore-');
+                if ($tmp !== false && @copy($restore['backup'], $tmp)) {
+                    @chmod($tmp, 0644);
+                    @rename($tmp, $restore['path']);
+                } elseif (is_string($tmp) && is_file($tmp)) {
+                    @unlink($tmp);
+                }
+            }
+            throw new RuntimeException('Не удалось удалить совместимый переходник: ' . $name);
+        }
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($entry['path'], true);
+        }
+        $removed[] = $name;
+    }
+    return ['removed' => $removed, 'preserved' => array_values(array_unique($preserved))];
+}
+
 if (defined('DCH_UPDATER_TEST_MODE')) {
     return;
 }
@@ -759,7 +831,7 @@ try {
     if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && $__dchuFirstVisit) {
         if (!dchu_is_https()) {
             dchu_html(403, 'Для первичной настройки требуется HTTPS',
-                'Откройте https://<ваш-домен>/dch-updater.php. Через обычный HTTP ключ не создаётся.');
+                'Откройте https://<ваш-домен>/cloud-agent/updater.php. Через обычный HTTP ключ не создаётся.');
             exit;
         }
         $__dchuSetup = dchu_create_first_key($__dchuPrivate, dchu_domain_from_host());
@@ -828,6 +900,10 @@ try {
     if ($operation === 'rollback') {
         $result = dchu_restore_backup($__dchuRoot, $__dchuPrivate, (string) ($payload['backup_id'] ?? ''));
         dchu_json(true, 'Предыдущая версия серверных компонентов восстановлена.', $result);
+    }
+    if ($operation === 'prune_legacy_bridges') {
+        $result = dchu_prune_legacy_bridges($__dchuRoot, $__dchuPrivate);
+        dchu_json(true, 'Старые корневые переходники обработчиков удалены или оставлены без изменений.', $result);
     }
     dchu_json(false, 'Неизвестная операция обновлятора.', [], 400);
 } catch (Throwable $e) {

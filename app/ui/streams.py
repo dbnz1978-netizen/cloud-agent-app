@@ -328,7 +328,7 @@ class StreamEditDialog(QDialog):
         note = QLabel(
             "Основной токен обновления приложения здесь не используется. "
             "Ключ PHP-обработчика и отдельный ключ DCH Updater задаются для каждого сайта. "
-            "Ключ обновлятора появляется при первом открытии https://домен/dch-updater.php."
+            "Ключ обновлятора появляется при первом открытии https://домен/cloud-agent/updater.php."
         )
         note.setWordWrap(True)
         note.setObjectName("PageSubtitle")
@@ -867,7 +867,7 @@ class StreamsPage(QWidget):
         self._server_components_silent = bool(silent)
         configured = sum(1 for item in targets if item.get("updater_key"))
         if configured == 0:
-            message = "Ключ DCH Updater ещё не настроен. Загрузите dch-updater.php на сайт, откройте его один раз по HTTPS и сохраните показанный ключ в настройках."
+            message = "Ключ DCH Updater ещё не настроен. Создайте папку /cloud-agent/ в корне сайта, загрузите туда только updater.php, откройте https://домен/cloud-agent/updater.php по HTTPS и сохраните показанный ключ в настройках."
             self.server_components_status.setText(message)
             if not silent:
                 QMessageBox.information(self, "Первоначальная настройка обновлятора", message)
