@@ -46,8 +46,8 @@ def test_connection_configuration_is_only_available_under_streams():
     assert '("Подключение", "sync")' not in main
     assert "class SettingsDialog" not in main
     assert "class StreamEditDialog" in streams
-    assert "class PollIntervalSlider" in streams
-    assert "self._dialog(primary=True)" in streams
+    assert "class PollIntervalSlider" not in streams
+    assert "self._dialog(primary=True)" not in streams
     assert '("Потоки", "streams")' in main
 
 
@@ -76,7 +76,7 @@ def test_github_and_optional_hosting_fields_live_in_stream_editor():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
-    assert "class StreamPrimaryVerifyThread(QThread):" in streams
+    assert "class StreamPrimaryVerifyThread(QThread):" not in streams
     assert "self.token_input" in streams
     assert "self.repository_input" in streams
     assert "self.site_input" in streams
@@ -161,19 +161,21 @@ def test_long_running_local_jobs_publish_phases_and_show_global_spinner():
     assert "self.operation_banner.setVisible(busy)" not in main_source
 
 
-def test_poll_interval_and_worker_count_are_saved_from_streams_page():
+def test_streams_page_has_no_polling_concurrency_or_risk_controls():
     root = Path(__file__).resolve().parents[1]
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
     agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
-    assert "class PollIntervalSlider(QWidget)" in streams
-    assert "MIN_SECONDS = 5" in streams and "MAX_SECONDS = 3600" in streams
-    assert '"poll_seconds": value' in streams
-    assert 'self.poll_interval_input.valueChanged.connect' in streams
-    assert 'self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)' in streams
-    assert 'self.config.save({"cloud_agent": {"max_concurrent_jobs": self.worker_slider.value()}})' in streams
-    assert "Сохранить интервал получения заданий" not in streams
-    assert "QSpinBox" not in streams
-    assert "normalize_poll_seconds(cloud_cfg.get(\"poll_seconds\", 15))" in agent
+    config = (root / "app" / "core" / "config.py").read_text(encoding="utf-8")
+    assert "PollIntervalSlider" not in streams
+    assert "poll_interval_input" not in streams
+    assert "worker_slider" not in streams
+    assert "risk_ack_input" not in streams
+    assert "Безопасность выполнения" not in streams
+    assert "self.poll_seconds = 5" in agent
+    assert "recommended_worker_count" in agent
+    assert '"poll_seconds": 5' in config
+    assert '"risk_acknowledged": True' in config
+    assert 'data.setdefault("sandbox", {})["risk_acknowledged"] = True' in config
 
 
 def test_instructions_are_automatic_but_not_exposed_as_a_navigation_page():
@@ -270,15 +272,13 @@ def test_larger_navigation_and_theme_svg_assets_are_packaged():
     assert "PySide6.QtSvg" in spec
 
 
-def test_poll_interval_slider_has_theme_aware_readout_and_endpoints():
+def test_queue_polling_is_not_exposed_as_a_stream_setting():
     root = Path(__file__).resolve().parents[1]
-    theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
-    assert "QLabel#PollIntervalValue" in theme
-    assert "{p['accent_soft']}" in theme
-    assert "QLabel#PollIntervalEndpoint" in theme
-    assert 'minimum_label = QLabel("5 секунд")' in streams
-    assert 'maximum_label = QLabel("1 час")' in streams
+    agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
+    assert "Интервал опроса очередей" not in streams
+    assert "Получение заданий каждые 5 секунд" in (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert "self.poll_seconds = 5" in agent
 
 
 def test_poll_slider_mapping_is_monotonic_and_reaches_both_limits():
