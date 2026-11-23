@@ -61,7 +61,7 @@ def _key_domain(key: str) -> str:
     parts = str(key or "").strip().split(".")
     if len(parts) != 3 or not re.fullmatch(r"[a-f0-9]{64}", parts[0]) \
             or not re.fullmatch(r"[a-f0-9]{64}", parts[2]):
-        raise ServerComponentsError("Ключ обновлятора или обработчика имеет неверный формат.")
+        raise ServerComponentsError("Ключ хостинга имеет неверный формат.")
     try:
         raw_domain = base64.b64decode(parts[1] + "=" * (-len(parts[1]) % 4), validate=True)
         domain = raw_domain.decode("utf-8").strip().lower()
@@ -234,9 +234,9 @@ class ServerComponentsSynchronizer:
     @staticmethod
     def _check_handler_api(domain: str, handler_key: str, expected_version: str) -> dict:
         if not handler_key:
-            return {"status": "skipped", "message": "Ключ основного обработчика не задан; проверены наличие, SHA-256 и PHP-синтаксис."}
+            return {"status": "skipped", "message": "Не задан ключ хостинга; проверены наличие, SHA-256 и PHP-синтаксис."}
         if _key_domain(handler_key) != domain:
-            raise ServerComponentsError("Домен ключа основного обработчика не совпадает с доменом сайта.")
+            raise ServerComponentsError("Домен ключа хостинга не совпадает с доменом сайта.")
         try:
             response = requests.post(
                 f"https://{domain}/cloud-agent/handler.php",
@@ -260,15 +260,21 @@ class ServerComponentsSynchronizer:
     def sync_site(self, target: dict) -> dict:
         stream_id = str(target.get("id") or "site")
         name = str(target.get("name") or stream_id)
-        updater_key = str(target.get("updater_key") or "").strip()
-        handler_key = str(target.get("handler_key") or "").strip()
-        if not updater_key:
+        hosting_key = str(
+            target.get("hosting_key")
+            or target.get("site_key")
+            # Backward compatibility for stream records created before v1.17.
+            or target.get("updater_key")
+            or target.get("handler_key")
+            or ""
+        ).strip()
+        if not hosting_key:
             return {
                 "id": stream_id, "name": name, "status": "setup_required",
                 "message": (
-                    "Не задан ключ DCH Updater. Для нового сайта создайте в корне папку "
-                    "/cloud-agent/, загрузите в неё только файл updater.php из комплекта Cloud Agent, "
-                    "откройте https://домен/cloud-agent/updater.php по HTTPS и сохраните показанный ключ."
+                    "Не задан единый ключ хостинга. Откройте инструкцию первоначальной настройки "
+                    "во вкладке «Подключение», получите ключ через HTTPS на странице updater.php "
+                    "и сохраните его в поле «Ключ хостинга»."
                 ),
             }
         client = None
@@ -277,12 +283,10 @@ class ServerComponentsSynchronizer:
         changed_files: list[str] = []
         try:
             bundle = _load_bundle(self.bundle_root)
-            domain = _key_domain(updater_key)
+            domain = _key_domain(hosting_key)
             if target.get("domain") and str(target["domain"]).strip().lower() != domain:
-                raise ServerComponentsError("Домен ключа обновлятора не совпадает с настроенным сайтом.")
-            if handler_key and _key_domain(handler_key) != domain:
-                raise ServerComponentsError("Ключ основного обработчика относится к другому домену.")
-            client = DchUpdaterClient(domain, updater_key, session=self.session_factory())
+                raise ServerComponentsError("Домен ключа хостинга не совпадает с настроенным сайтом.")
+            client = DchUpdaterClient(domain, hosting_key, session=self.session_factory())
 
             # Prefer the new endpoint. A 404 means this is an older installation;
             # contact its root updater only for the one-time migration.
@@ -378,7 +382,7 @@ class ServerComponentsSynchronizer:
                         "После установки контрольная проверка не пройдена: " + ", ".join(differences)
                     )
 
-            api_check = self._check_handler_api(domain, handler_key, bundle["handler_version"])
+            api_check = self._check_handler_api(domain, hosting_key, bundle["handler_version"])
 
             # Remove only the three exact compatibility shims created by the
             # previous release. Modified or unrelated root files are preserved.
