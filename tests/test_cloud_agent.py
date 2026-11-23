@@ -417,19 +417,33 @@ def test_json_task_runner_embeds_json_as_data_not_python_source():
     assert "eval(" not in code
 
 
-def test_poll_interval_is_clamped_to_supported_range(tmp_path, monkeypatch, unlocked_test_vault):
-    from app.core.secret_store import protect_secret
-
+def test_queue_poll_interval_is_fixed_at_five_seconds(tmp_path, monkeypatch, unlocked_test_vault):
     monkeypatch.setattr("app.cloud_agent.agent.JOBS_ROOT", tmp_path / "jobs")
-    for configured, expected in ((1, 5), (5, 5), (15, 15), (3600, 3600), (9000, 3600)):
+    for configured in (1, 5, 15, 3600, 9000):
         store = ConfigStore(tmp_path / f"config-{configured}.json")
-        store.save({"cloud_agent": {
-            "token_enc": protect_secret("ghp_" + "x" * 30),
-            "repository": "owner/repo", "branch": "main", "poll_seconds": configured,
-        }})
+        store.save({"cloud_agent": {"poll_seconds": configured}})
         agent = CloudAgent(store)
-        assert agent.poll_seconds == expected
-        agent.github.close()
+        assert agent.poll_seconds == 5
+        assert agent.github is None
+
+
+def test_automatic_worker_count_uses_streams_cpu_and_available_memory(monkeypatch):
+    from app.cloud_agent.agent import recommended_worker_count
+
+    monkeypatch.setattr("app.cloud_agent.agent.os.cpu_count", lambda: 8)
+    monkeypatch.setattr(
+        "app.cloud_agent.agent._available_memory_bytes",
+        lambda: 8 * 1024 * 1024 * 1024,
+    )
+    assert recommended_worker_count(0) == 1
+    assert recommended_worker_count(2) == 2
+    assert recommended_worker_count(6) == 4
+
+    monkeypatch.setattr(
+        "app.cloud_agent.agent._available_memory_bytes",
+        lambda: 2 * 1024 * 1024 * 1024,
+    )
+    assert recommended_worker_count(6) == 1
 
 
 def test_statistics_track_accepted_sent_and_errors_and_persist(tmp_path):
