@@ -31,10 +31,31 @@ try {
     dchu_test($second['created'] === false, 'second key request showed a new key');
     dchu_test(hash_equals($first['key'], $second['key']), 'second request changed the existing key');
     dchu_test(dchu_validate_key($first['key']) === $domain, 'generated key has the wrong domain');
+    dchu_test(is_file(dchu_hosting_key_path($firstRoot)), 'first run did not persist the shared hosting key');
+    dchu_test(!is_file($firstRoot . DIRECTORY_SEPARATOR . 'dch_updater_api.key'), 'new installation created a second updater-only key');
 } finally {
     foreach (glob($firstRoot . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
     foreach (glob($firstRoot . DIRECTORY_SEPARATOR . '.*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
     @rmdir($firstRoot);
+}
+ 
+$legacyRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-legacy-keys-' . bin2hex(random_bytes(8));
+mkdir($legacyRoot, 0700, true);
+$oldHandlerKey = bin2hex(random_bytes(32)) . '.' . base64_encode($domain) . '.' . bin2hex(random_bytes(32));
+$oldUpdaterKey = bin2hex(random_bytes(32)) . '.' . base64_encode($domain) . '.' . bin2hex(random_bytes(32));
+try {
+    file_put_contents($legacyRoot . DIRECTORY_SEPARATOR . 'handler_api.key', $oldHandlerKey);
+    file_put_contents($legacyRoot . DIRECTORY_SEPARATOR . 'dch_updater_api.key', $oldUpdaterKey);
+    $migrated = dchu_load_hosting_key($legacyRoot, false);
+    dchu_test(is_array($migrated), 'legacy hosting keys were not migrated');
+    dchu_test($migrated['migrated'] === true, 'legacy key migration was not reported');
+    dchu_test(hash_equals($oldUpdaterKey, $migrated['key']), 'migration did not prefer the updater key as the unified key');
+    dchu_test(hash_equals($oldUpdaterKey, trim((string) file_get_contents(dchu_hosting_key_path($legacyRoot)))), 'unified key file does not contain the selected key');
+    dchu_test(is_file($legacyRoot . DIRECTORY_SEPARATOR . 'handler_api.key'), 'legacy handler key was not retained as a private recovery copy');
+} finally {
+    foreach (glob($legacyRoot . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    foreach (glob($legacyRoot . DIRECTORY_SEPARATOR . '.*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    @rmdir($legacyRoot);
 }
 
 $previousPrivateDir = getenv('DCH_HANDLER_PRIVATE_DIR');
@@ -88,12 +109,12 @@ try {
     }
     $handlerSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'handler/handler.php');
     $updaterSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'updater/updater.php');
-    dchu_test(dchu_file_version('cloud-agent/handler.php', $handlerSource) === '2.3.0', 'handler version was not detected');
-    dchu_test(dchu_file_version('cloud-agent/updater.php', $updaterSource) === '1.2.0', 'updater version was not detected');
+    dchu_test(dchu_file_version('cloud-agent/handler.php', $handlerSource) === '2.4.0', 'handler version was not detected');
+    dchu_test(dchu_file_version('cloud-agent/updater.php', $updaterSource) === '1.3.0', 'updater version was not detected');
 
     $installed = dchu_stage_package([
-        'handler_version' => '2.3.0',
-        'updater_version' => '1.2.0',
+        'handler_version' => '2.4.0',
+        'updater_version' => '1.3.0',
         'files' => $files,
     ], $webRoot, $privateRoot);
 
