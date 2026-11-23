@@ -97,14 +97,15 @@ class TopActivityLine(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._position = 0.0
         self._active = False
-        self._track_color = QColor(THEMES.get(theme, THEMES["light"])["border"])
-        self._accent_color = QColor(THEMES.get(theme, THEMES["light"])["accent"])
+        initial_palette = THEMES.get(theme, THEMES["light"])
+        self._background_color = QColor(initial_palette["window"])
+        self._track_color = QColor(initial_palette["border"])
+        self._accent_color = QColor(initial_palette["accent"])
         self._animation = QPropertyAnimation(self, b"position", self)
         self._animation.setDuration(1450)
         self._animation.setStartValue(0.0)
         self._animation.setEndValue(1.0)
         self._animation.setLoopCount(-1)
-        self.hide()
 
     def _get_position(self) -> float:
         return self._position
@@ -122,28 +123,29 @@ class TopActivityLine(QWidget):
         self._active = active
         if active:
             self._position = 0.0
-            self.show()
             self._animation.start()
         else:
             self._animation.stop()
             self._position = 0.0
-            self.hide()
+        self.update()
 
     def set_theme(self, theme: str) -> None:
         palette = THEMES.get(str(theme), THEMES["light"])
+        self._background_color = QColor(palette["window"])
         self._track_color = QColor(palette["border"])
         self._accent_color = QColor(palette["accent"])
         self.update()
 
     def paintEvent(self, event) -> None:
-        if not self._active or self.width() <= 0:
+        if self.width() <= 0:
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        painter.fillRect(self.rect(), self._track_color)
-        segment_width = max(72.0, self.width() * 0.17)
-        x = (self.width() + segment_width) * self._position - segment_width
-        painter.fillRect(QRectF(x, 0.0, segment_width, float(self.height())), self._accent_color)
+        painter.fillRect(self.rect(), self._track_color if self._active else self._background_color)
+        if self._active:
+            segment_width = max(72.0, self.width() * 0.17)
+            x = (self.width() + segment_width) * self._position - segment_width
+            painter.fillRect(QRectF(x, 0.0, segment_width, float(self.height())), self._accent_color)
         painter.end()
 
 
