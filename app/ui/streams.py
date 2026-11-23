@@ -20,7 +20,7 @@ from app.cloud_agent.github_client import GitHubClient
 from app.core.paths import APP_ROOT
 from app.sandbox.bootstrap import extract_domain
 from app.server_components.manager import ServerComponentsSynchronizer
-from app.cloud_agent.repository_maintenance import build_stream_cleanup_plan, read_stream_job_owners
+from app.cloud_agent.repository_maintenance import build_stream_cleanup_plan, read_stream_job_owners, read_stream_managed_paths
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.core.secret_store import protect_secret, unprotect_secret
 from app.ui.help import help_icon
@@ -214,18 +214,21 @@ class StreamCleanupPreviewThread(QThread):
                 }]
             shared_repository = len({str(item.get("id") or "").casefold() for item in same_branch_streams}) > 1
             ownership = read_stream_job_owners(client, entries)
+            managed_paths = read_stream_managed_paths(client, entries)
             plan = build_stream_cleanup_plan(
                 entries,
                 stream_id=str(self.target.get("id") or ""),
                 job_stream_ids=ownership,
                 legacy_ids=self.target.get("legacy_ids") or [],
                 shared_repository=shared_repository,
+                managed_paths=managed_paths,
             )
             self.preview_ready.emit({
                 "target": self.target,
                 "branch": client.branch,
                 "head_sha": head,
                 "job_stream_ids": ownership,
+                "managed_paths": sorted(managed_paths),
                 "shared_repository": shared_repository,
                 "shared_stream_ids": [
                     str(item.get("id") or "") for item in same_branch_streams
@@ -265,12 +268,16 @@ class StreamCleanupApplyThread(QThread):
                         "Обнови список и повтори очистку."
                     )
                 ownership = read_stream_job_owners(client, entries)
+                managed_paths = read_stream_managed_paths(client, entries)
+                if sorted(managed_paths) != self.preview.get("managed_paths", []):
+                    raise RuntimeError("Список базовых файлов изменился после предварительного просмотра. Очистка отменена.")
                 plan = build_stream_cleanup_plan(
                     entries,
                     stream_id=str(target.get("id") or ""),
                     job_stream_ids=ownership,
                     legacy_ids=target.get("legacy_ids") or [],
                     shared_repository=bool(self.preview.get("shared_repository")),
+                    managed_paths=managed_paths,
                 )
                 expected = self.preview.get("plan") or {}
                 if plan["paths"] != expected.get("paths"):
@@ -1004,7 +1011,7 @@ class StreamsPage(QWidget):
             f"Файлов будет удалено: {plan['files_count']}\n"
             f"Объём текущих файлов: {self._format_size(plan['total_bytes'])}\n\n"
             "Будут удалены задания, результаты, входные файлы, артефакты и остальные накопленные файлы выбранного потока.\n"
-            "Сохранятся инструкции, служебные папки и их маркеры, метаданные Cloud Agent и исходный README.\n"
+            "Сохранятся инструкции, служебные папки и их маркеры, а также все базовые файлы комплекта Cloud Agent из манифеста.\n"
         )
         if shared:
             other_ids = [
