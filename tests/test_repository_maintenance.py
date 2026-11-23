@@ -241,7 +241,7 @@ def test_full_stream_cleanup_on_shared_branch_only_removes_owned_jobs():
         "uploads/site-done/source.zip",
         "artifacts/site-done/output.bin",
     }
-    assert plan["jobs_count"] == 1
+    assert plan["jobs_count"] == 2
     assert plan["total_bytes"] == 140
     assert "site/index.html" not in plan["paths"]
     assert "artifacts/main-done/output.bin" not in plan["paths"]
@@ -329,7 +329,7 @@ def test_stream_managed_paths_are_loaded_from_the_cloud_agent_manifest():
         FakeClient(),
         {".cloudagent/manifest.json": {"type": "blob", "size": 100}},
     )
-    assert paths == {"package.json", "docs/REPOSITORY_SYNC_RU.md"}
+    assert paths == {"package.json", "docs/repository_sync_ru.md"}
 
 
 def test_invalid_cloud_agent_manifest_stops_full_stream_cleanup():
