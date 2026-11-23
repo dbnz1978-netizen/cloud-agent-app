@@ -37,7 +37,7 @@ def test_workspace_sync_visits_unique_non_runtime_repositories(monkeypatch, tmp_
     monkeypatch.setattr(repository_sync, 'GitHubClient', FakeClient)
     monkeypatch.setattr(repository_sync, 'RepositorySynchronizer', FakeSynchronizer)
     monkeypatch.setattr('app.cloud_agent.repository_locks.repository_write_lock', lambda *args: nullcontext())
-    result = repository_sync.sync_workspace_to_streams({}, '', tmp_path, tmp_path / 'backups')
+    result = repository_sync.sync_workspace_to_streams({}, tmp_path, tmp_path / 'backups')
     assert result['total'] == 1
     assert result['published'] == 1
     assert result['results'][0]['repository'] == 'owner/site-a'
