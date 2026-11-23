@@ -686,7 +686,7 @@ class MainWindow(QMainWindow):
         self.pause_action = QAction("Приостановить получение заданий", menu)
         self.pause_action.triggered.connect(self.toggle_pause)
         self.restart_action = QAction("Запустить агент", menu)
-        self.restart_action.triggered.connect(self.start_agent)
+        self.restart_action.triggered.connect(lambda: self._navigate(1))
         self.restart_action.setVisible(False)
         settings_action = QAction("Потоки", menu)
         settings_action.triggered.connect(self.open_settings)
@@ -800,7 +800,7 @@ class MainWindow(QMainWindow):
         self.pause_button.clicked.connect(self.toggle_pause)
         controls.addWidget(self.pause_button)
         self.restart_button = QPushButton("Запустить агент")
-        self.restart_button.clicked.connect(self.start_agent)
+        self.restart_button.clicked.connect(lambda: self._navigate(1))
         self.restart_button.hide()
         controls.addWidget(self.restart_button)
         hero_layout.addLayout(controls)
@@ -1487,6 +1487,20 @@ class MainWindow(QMainWindow):
 
     def start_agent(self) -> None:
         if self.agent_thread and self.agent_thread.isRunning():
+            return
+        cloud_cfg = self.config.snapshot().get("cloud_agent", {})
+        token_enc = str(cloud_cfg.get("token_enc") or "").strip()
+        repository = str(cloud_cfg.get("repository") or "").strip()
+        if not token_enc or not repository:
+            self.status_label.setText(
+                "Добавь GitHub Token и рабочее хранилище в разделе «Потоки», чтобы запустить получение заданий."
+            )
+            self.sidebar_status.setText("Ожидает настройки")
+            self.pause_button.setEnabled(False)
+            self.restart_button.setText("Настроить потоки")
+            self.restart_button.show()
+            self.restart_action.setText("Настроить потоки")
+            self.restart_action.setVisible(True)
             return
         write_control(paused=self._paused, stop=False)
         worker = AgentThread(self.config, self.process_supervisor, self.speech, self, statistics=self.statistics)
