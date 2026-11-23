@@ -204,6 +204,7 @@ def test_legacy_main_id_routes_to_migrated_stream_and_ambiguous_jobs_are_not_gue
     ]
     with pytest.raises(ValueError, match="stream_id"):
         route_stream(streams, None)
+    assert route_stream(streams, None, legacy_fallback=True)["id"] == LEGACY_MAIN_STREAM_ID
     assert route_stream(streams, "main")["id"] == LEGACY_MAIN_STREAM_ID
 
 
