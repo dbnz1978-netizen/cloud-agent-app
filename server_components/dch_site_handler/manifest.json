@@ -47,7 +47,7 @@
   "legacy_files": {
     "dch-updater.php": {
       "path": "legacy/dch-updater.php",
-      "sha256": "02987f544ef345d1855e81294e54e3cbbd023b3d4977cf6c692b70720d5824"
+      "sha256": "02987f544ef345d1855e81294e4e54e3cbbd023b3d4977cf6c692b70720d5824"
     },
     "handler.php": {
       "path": "legacy/handler.php",
