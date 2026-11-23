@@ -4,12 +4,18 @@ declare(strict_types=1);
 /**
  * DCH Site Handler updater.
  *
- * This file is deliberately standalone: it must remain usable when handler.php
- * and handler_security.php are missing. It only replaces three fixed files and
- * never reads or changes the main handler API key or site database.
+ * This file is deliberately standalone and independent of the main handler.
+ * It only manages the Cloud Agent namespace and its fixed compatibility paths.
  */
-const DCH_UPDATER_VERSION = '1.0.0';
-const DCH_UPDATER_MANAGED_FILES = ['handler_security.php', 'handler.php', 'dch-updater.php'];
+const DCH_UPDATER_VERSION = '1.1.0';
+const DCH_UPDATER_MANAGED_FILES = [
+    'cloud-agent/handler_security.php',
+    'cloud-agent/handler.php',
+    'cloud-agent/updater.php',
+    'handler_security.php',
+    'handler.php',
+    'dch-updater.php',
+];
 const DCH_UPDATER_MAX_BODY = 16 * 1024 * 1024;
 
 function dchu_json(bool $ok, string $message, array $data = [], int $status = 200): void
@@ -431,8 +437,10 @@ function dchu_create_first_key(string $privateDir, string $domain): array
 
 function dchu_file_version(string $name, string $source): ?string
 {
-    $constant = $name === 'handler.php' ? 'DCH_HANDLER_VERSION'
-        : ($name === 'dch-updater.php' ? 'DCH_UPDATER_VERSION' : '');
+    $constant = in_array($name, ['handler.php', 'cloud-agent/handler.php'], true)
+        ? 'DCH_HANDLER_VERSION'
+        : (in_array($name, ['dch-updater.php', 'cloud-agent/updater.php'], true)
+            ? 'DCH_UPDATER_VERSION' : '');
     if ($constant === '') { return null; }
     $pattern = '/(?:const\s+' . preg_quote($constant, '/') . '\s*=\s*|define\s*\(\s*[\'"]' .
         preg_quote($constant, '/') . '[\'"]\s*,\s*)[\'"]([0-9]+\.[0-9]+\.[0-9]+)[\'"]/';
@@ -449,11 +457,68 @@ function dchu_php_syntax_ok(string $source): bool
     }
 }
 
+function dchu_managed_path(string $root, string $name): string
+{
+    if (!in_array($name, DCH_UPDATER_MANAGED_FILES, true)) {
+        throw new RuntimeException('Путь не входит в список управляемых компонентов: ' . $name);
+    }
+    $rootReal = realpath($root);
+    if ($rootReal === false || !is_dir($rootReal)) {
+        throw new RuntimeException('Не удалось определить корневой каталог сайта.');
+    }
+    $relative = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $name);
+    if ($relative === '' || str_contains($relative, '..') || str_starts_with($relative, DIRECTORY_SEPARATOR)) {
+        throw new RuntimeException('Недопустимый относительный путь компонента: ' . $name);
+    }
+    $target = $rootReal . DIRECTORY_SEPARATOR . $relative;
+    $parent = dirname($target);
+    if ($parent !== $rootReal) {
+        if (is_link($parent) || (file_exists($parent) && !is_dir($parent))) {
+            throw new RuntimeException('Каталог компонента имеет недопустимый тип: ' . $name);
+        }
+        if (is_dir($parent)) {
+            $realParent = realpath($parent);
+            $expectedParent = $rootReal . DIRECTORY_SEPARATOR . 'cloud-agent';
+            if ($realParent === false || $realParent !== $expectedParent) {
+                throw new RuntimeException('Каталог компонента выходит за пределы корня сайта.');
+            }
+        }
+    }
+    return $target;
+}
+
+function dchu_ensure_managed_parent(string $root, string $name): string
+{
+    $target = dchu_managed_path($root, $name);
+    $rootReal = realpath($root);
+    $parent = dirname($target);
+    if ($parent !== $rootReal) {
+        if (!is_dir($parent) && !@mkdir($parent, 0755, true) && !is_dir($parent)) {
+            throw new RuntimeException('Не удалось создать каталог Cloud Agent на сайте.');
+        }
+        if (is_link($parent) || !is_dir($parent)) {
+            throw new RuntimeException('Каталог Cloud Agent имеет недопустимый тип.');
+        }
+        $realParent = realpath($parent);
+        $expectedParent = $rootReal . DIRECTORY_SEPARATOR . 'cloud-agent';
+        if ($realParent === false || $realParent !== $expectedParent) {
+            throw new RuntimeException('Каталог Cloud Agent выходит за пределы корня сайта.');
+        }
+        @chmod($realParent, 0755);
+    }
+    return $target;
+}
+
+function dchu_backup_filename(string $name): string
+{
+    return str_replace('/', '__', $name);
+}
+
 function dchu_status(string $root): array
 {
     $files = [];
     foreach (DCH_UPDATER_MANAGED_FILES as $name) {
-        $path = $root . DIRECTORY_SEPARATOR . $name;
+        $path = dchu_managed_path($root, $name);
         clearstatcache(true, $path);
         $exists = is_file($path) && !is_link($path);
         $readable = $exists && is_readable($path);
@@ -492,7 +557,7 @@ function dchu_restore_backup(string $root, string $privateDir, string $backupId)
     }
     $restored = [];
     foreach (DCH_UPDATER_MANAGED_FILES as $name) {
-        $target = $root . DIRECTORY_SEPARATOR . $name;
+        $target = dchu_ensure_managed_parent($root, $name);
         if (is_link($target) || (file_exists($target) && !is_file($target))) {
             throw new RuntimeException('Целевой файл имеет недопустимый тип: ' . $name);
         }
@@ -507,11 +572,11 @@ function dchu_restore_backup(string $root, string $privateDir, string $backupId)
             $restored[] = $name . ':removed';
             continue;
         }
-        $source = $backupDir . DIRECTORY_SEPARATOR . $name;
+        $source = $backupDir . DIRECTORY_SEPARATOR . dchu_backup_filename($name);
         if (!is_file($source) || is_link($source)) {
             throw new RuntimeException('Файл резервной копии отсутствует: ' . $name);
         }
-        $tmp = @tempnam($root, '.dchu-rollback-');
+        $tmp = @tempnam(dirname($target), '.dchu-rollback-');
         if ($tmp === false || !@copy($source, $tmp)) {
             if (is_string($tmp) && is_file($tmp)) { @unlink($tmp); }
             throw new RuntimeException('Не удалось подготовить восстановление: ' . $name);
@@ -524,7 +589,9 @@ function dchu_restore_backup(string $root, string $privateDir, string $backupId)
         $restored[] = $name;
     }
     if (function_exists('opcache_invalidate')) {
-        foreach (DCH_UPDATER_MANAGED_FILES as $name) { @opcache_invalidate($root . DIRECTORY_SEPARATOR . $name, true); }
+        foreach (DCH_UPDATER_MANAGED_FILES as $name) {
+            @opcache_invalidate(dchu_managed_path($root, $name), true);
+        }
     }
     return ['restored' => $restored, 'backup_id' => $backupId];
 }
@@ -544,12 +611,12 @@ function dchu_create_backup(string $root, string $privateDir): string
     $meta = ['created_at' => gmdate('c'), 'files' => []];
     try {
         foreach (DCH_UPDATER_MANAGED_FILES as $name) {
-            $path = $root . DIRECTORY_SEPARATOR . $name;
+            $path = dchu_managed_path($root, $name);
             if (is_link($path) || (file_exists($path) && !is_file($path))) {
                 throw new RuntimeException('Целевой файл имеет недопустимый тип: ' . $name);
             }
             if (is_file($path)) {
-                $destination = $directory . DIRECTORY_SEPARATOR . $name;
+                $destination = $directory . DIRECTORY_SEPARATOR . dchu_backup_filename($name);
                 if (!@copy($path, $destination)) {
                     throw new RuntimeException('Не удалось скопировать резервную копию: ' . $name);
                 }
@@ -573,7 +640,6 @@ function dchu_create_backup(string $root, string $privateDir): string
         @rmdir($directory);
         throw $e;
     }
-    // Keep the most recent five rollback points.
     $directories = glob($backupRoot . DIRECTORY_SEPARATOR . '[a-f0-9]*', GLOB_ONLYDIR) ?: [];
     usort($directories, static fn(string $a, string $b): int => (int) @filemtime($b) <=> (int) @filemtime($a));
     foreach (array_slice($directories, 5) as $old) {
@@ -586,8 +652,8 @@ function dchu_create_backup(string $root, string $privateDir): string
 function dchu_stage_package(array $payload, string $root, string $privateDir): array
 {
     $files = $payload['files'] ?? null;
-    if (!is_array($files) || count($files) !== 3) {
-        throw new RuntimeException('Пакет должен содержать ровно три PHP-файла.');
+    if (!is_array($files) || count($files) !== count(DCH_UPDATER_MANAGED_FILES)) {
+        throw new RuntimeException('Пакет должен содержать ровно все шесть файлов Cloud Agent.');
     }
     $contents = [];
     foreach (DCH_UPDATER_MANAGED_FILES as $name) {
@@ -604,15 +670,25 @@ function dchu_stage_package(array $payload, string $root, string $privateDir): a
         }
         $contents[$name] = $raw;
     }
-    $handlerVersion = dchu_file_version('handler.php', $contents['handler.php']);
-    $updaterVersion = dchu_file_version('dch-updater.php', $contents['dch-updater.php']);
+    $handlerVersion = dchu_file_version('cloud-agent/handler.php', $contents['cloud-agent/handler.php']);
+    $updaterVersion = dchu_file_version('cloud-agent/updater.php', $contents['cloud-agent/updater.php']);
     if ($handlerVersion === null || $updaterVersion === null
         || $handlerVersion !== (string) ($payload['handler_version'] ?? '')
         || $updaterVersion !== (string) ($payload['updater_version'] ?? '')) {
         throw new RuntimeException('Версии PHP-файлов не совпадают с манифестом пакета.');
     }
-    if (!str_contains($contents['handler.php'], "require_once __DIR__ . '/handler_security.php'")) {
-        throw new RuntimeException('Основной обработчик не подключает парный файл handler_security.php.');
+    if (!str_contains($contents['cloud-agent/handler.php'], "require_once __DIR__ . '/handler_security.php'")) {
+        throw new RuntimeException('Обработчик Cloud Agent не подключает свой файл handler_security.php.');
+    }
+    $compatibility = [
+        'handler.php' => "require_once __DIR__ . '/cloud-agent/handler.php';",
+        'handler_security.php' => "require_once __DIR__ . '/cloud-agent/handler_security.php';",
+        'dch-updater.php' => "require_once __DIR__ . '/cloud-agent/updater.php';",
+    ];
+    foreach ($compatibility as $name => $required) {
+        if (!str_contains($contents[$name], $required)) {
+            throw new RuntimeException('Совместимый адрес не направляет запрос в комплект Cloud Agent: ' . $name);
+        }
     }
 
     $staged = [];
@@ -626,11 +702,20 @@ function dchu_stage_package(array $payload, string $root, string $privateDir): a
             }
             $staged[$name] = $tmp;
         }
+        foreach (DCH_UPDATER_MANAGED_FILES as $name) {
+            dchu_ensure_managed_parent($root, $name);
+        }
         $backupId = dchu_create_backup($root, $privateDir);
-        // Replace dependency first, entry point second, updater last. On failure
-        // the complete original file set is restored from the backup point.
-        foreach (['handler_security.php', 'handler.php', 'dch-updater.php'] as $name) {
-            $target = $root . DIRECTORY_SEPARATOR . $name;
+        $installOrder = [
+            'cloud-agent/handler_security.php',
+            'cloud-agent/handler.php',
+            'cloud-agent/updater.php',
+            'handler_security.php',
+            'handler.php',
+            'dch-updater.php',
+        ];
+        foreach ($installOrder as $name) {
+            $target = dchu_managed_path($root, $name);
             if (is_link($target) || (file_exists($target) && !is_file($target))) {
                 throw new RuntimeException('Целевой путь имеет недопустимый тип: ' . $name);
             }
@@ -641,7 +726,9 @@ function dchu_stage_package(array $payload, string $root, string $privateDir): a
             @chmod($target, 0644);
         }
         if (function_exists('opcache_invalidate')) {
-            foreach (DCH_UPDATER_MANAGED_FILES as $name) { @opcache_invalidate($root . DIRECTORY_SEPARATOR . $name, true); }
+            foreach (DCH_UPDATER_MANAGED_FILES as $name) {
+                @opcache_invalidate(dchu_managed_path($root, $name), true);
+            }
         }
         return ['backup_id' => $backupId, 'handler_version' => $handlerVersion,
             'updater_version' => $updaterVersion, 'files' => dchu_status($root)['files']];
@@ -658,7 +745,9 @@ if (defined('DCH_UPDATER_TEST_MODE')) {
     return;
 }
 
-$__dchuRoot = realpath(__DIR__);
+$__dchuScriptDir = realpath(__DIR__);
+$__dchuRoot = ($__dchuScriptDir !== false && strcasecmp(basename($__dchuScriptDir), 'cloud-agent') === 0)
+    ? realpath(dirname($__dchuScriptDir)) : $__dchuScriptDir;
 if ($__dchuRoot === false || !is_dir($__dchuRoot)) {
     dchu_json(false, 'Не удалось определить каталог сайта.', [], 503);
 }

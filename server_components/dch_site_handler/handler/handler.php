@@ -65,6 +65,9 @@ register_shutdown_function(function () {
 // DCH_SITE_ROOT_OVERRIDE may point to the real document/application root.
 $__dchSiteRoot = __DIR__;
 $__dchRootOverride = trim((string) getenv('DCH_SITE_ROOT_OVERRIDE'));
+if ($__dchRootOverride === '' && strcasecmp(basename(__DIR__), 'cloud-agent') === 0) {
+    $__dchRootOverride = dirname(__DIR__);
+}
 if ($__dchRootOverride !== '') {
     $__dchResolvedOverride = realpath($__dchRootOverride);
     if ($__dchResolvedOverride === false || !is_dir($__dchResolvedOverride)) {
@@ -79,7 +82,7 @@ if ($__dchRootOverride !== '') {
 define('BASE_DIR', $__dchSiteRoot);
 define('SITE_ROOT_DIR', $__dchSiteRoot);
 define('DCH_HANDLER_DIR', __DIR__);
-const DCH_HANDLER_VERSION = '2.2.0';
+const DCH_HANDLER_VERSION = '2.3.0';
 const DCH_API_VERSION = 2;
 define('LEGACY_KEY_FILE', BASE_DIR . '/config/api_key.php'); // legacy key path under the configured site root
 const MAX_SNIPPET_SIZE = 5 * 1024 * 1024;

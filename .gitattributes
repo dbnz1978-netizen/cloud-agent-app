@@ -1,2 +1,4 @@
 # PHP package files are verified and transmitted as exact bytes via the SHA-256 manifest.
 server_components/** text eol=lf
+server_components/dch_site_handler/**/*.php text eol=lf
+server_components/dch_site_handler/*.json text eol=lf

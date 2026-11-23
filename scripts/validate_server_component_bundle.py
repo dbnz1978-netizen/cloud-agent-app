@@ -6,33 +6,23 @@ import json
 from pathlib import Path, PurePosixPath
 
 
-EXPECTED_SCHEMA = "dch-site-handler-package/v1"
-EXPECTED_FILES = {"dch-updater.php", "handler.php", "handler_security.php"}
+EXPECTED_SCHEMA = "dch-site-handler-package/v2"
+EXPECTED_FILES = {
+    "cloud-agent/handler_security.php",
+    "cloud-agent/handler.php",
+    "cloud-agent/updater.php",
+    "handler_security.php",
+    "handler.php",
+    "dch-updater.php",
+}
+EXPECTED_LEGACY_FILES = {"dch-updater.php", "handler.php", "handler_security.php"}
 
 
-def validate_bundle(root: Path) -> dict:
-    root = Path(root).resolve()
-    manifest_path = root / "manifest.json"
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"Cannot read component manifest {manifest_path}: {exc}") from exc
-    if not isinstance(manifest, dict) or manifest.get("schema") != EXPECTED_SCHEMA:
-        raise ValueError("Unsupported DCH component package manifest schema.")
-    files = manifest.get("files")
-    if not isinstance(files, dict) or set(files) != EXPECTED_FILES:
-        raise ValueError("Manifest must describe exactly the three managed PHP files.")
-    versions = (
-        str(manifest.get("handler_version") or ""),
-        str(manifest.get("updater_version") or ""),
-    )
-    for version in versions:
-        parts = version.split(".")
-        if len(parts) != 3 or any(not part.isdigit() for part in parts):
-            raise ValueError(f"Invalid semantic component version: {version!r}")
-
+def _validate_group(root: Path, entries: object, expected_names: set[str], label: str) -> dict:
+    if not isinstance(entries, dict) or set(entries) != expected_names:
+        raise ValueError(f"Manifest {label} must describe exactly {len(expected_names)} PHP files.")
     validated = {}
-    for name, entry in files.items():
+    for name, entry in entries.items():
         if not isinstance(entry, dict):
             raise ValueError(f"Manifest entry for {name} is invalid.")
         relative = PurePosixPath(str(entry.get("path") or ""))
@@ -46,22 +36,45 @@ def validate_bundle(root: Path) -> dict:
         if len(expected) != 64 or actual != expected:
             raise ValueError(f"SHA-256 mismatch for bundled component: {name}")
         validated[name] = {"path": relative.as_posix(), "sha256": actual}
+    return validated
+
+
+def validate_bundle(root: Path) -> dict:
+    root = Path(root).resolve()
+    manifest_path = root / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Cannot read component manifest {manifest_path}: {exc}") from exc
+    if not isinstance(manifest, dict) or manifest.get("schema") != EXPECTED_SCHEMA:
+        raise ValueError("Unsupported Cloud Agent component package manifest schema.")
+    versions = (
+        str(manifest.get("handler_version") or ""),
+        str(manifest.get("updater_version") or ""),
+    )
+    for version in versions:
+        parts = version.split(".")
+        if len(parts) != 3 or any(not part.isdigit() for part in parts):
+            raise ValueError(f"Invalid semantic component version: {version!r}")
+    final_files = _validate_group(root, manifest.get("files"), EXPECTED_FILES, "files")
+    legacy_files = _validate_group(root, manifest.get("legacy_files"), EXPECTED_LEGACY_FILES, "legacy_files")
     return {
         "handler_version": versions[0],
         "updater_version": versions[1],
-        "files": validated,
+        "files": final_files,
+        "legacy_files": legacy_files,
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify the bundled DCH PHP components and SHA-256 manifest.")
+    parser = argparse.ArgumentParser(description="Verify the namespaced Cloud Agent PHP bundle and SHA-256 manifests.")
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
     result = validate_bundle(args.root)
     print(
-        "DCH component bundle verified: "
+        "Cloud Agent component bundle verified: "
         f"handler {result['handler_version']}, updater {result['updater_version']}, "
-        f"{len(result['files'])} PHP files."
+        f"{len(result['files'])} final files and {len(result['legacy_files'])} migration files."
     )
     return 0
 
