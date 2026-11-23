@@ -6,7 +6,7 @@ import logging
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QThread, QTimer, QSize
+from PySide6.QtCore import Qt, Signal, QThread, QTimer, QSize, QRect
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox,
@@ -519,7 +519,8 @@ class StreamsPage(QWidget):
         self.list_widget.setWordWrap(True)
         self.list_widget.setUniformItemSizes(False)
         self.list_widget.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_widget.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.list_widget.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list_widget.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list_widget.currentRowChanged.connect(self._update_actions)
@@ -569,6 +570,24 @@ class StreamsPage(QWidget):
             button.setMinimumHeight(38)
         root.addWidget(self.action_panel)
 
+        maintenance_actions = QHBoxLayout()
+        maintenance_actions.setContentsMargins(0, 2, 0, 0)
+        maintenance_actions.setSpacing(8)
+        self.storage_button = QPushButton("Обновить размеры хранилищ")
+        self.storage_button.setToolTip("Проверить общий размер репозиториев и размер файлов в текущих ветках.")
+        self.storage_button.clicked.connect(self._check_storage_sizes)
+        self.cleanup_button = QPushButton("Очистить поток")
+        self.cleanup_button.setToolTip(
+            "Удалить все накопленные файлы выбранного потока, сохранив инструкции и служебную структуру."
+        )
+        self.cleanup_button.clicked.connect(self._preview_cleanup)
+        for button in (self.storage_button, self.cleanup_button):
+            button.setMinimumHeight(38)
+        maintenance_actions.addWidget(self.storage_button)
+        maintenance_actions.addWidget(self.cleanup_button)
+        maintenance_actions.addStretch(1)
+        root.addLayout(maintenance_actions)
+
         self.status = QLabel()
         self.status.setObjectName("PageSubtitle")
         self.status.setWordWrap(True)
@@ -604,19 +623,21 @@ class StreamsPage(QWidget):
                 "verified": "инструкции: готовы", "pending": "инструкции: проверяются",
                 "error": "инструкции: ошибка", "disabled": "инструкции: поток выключен",
             }.get(str(readiness.get("status") or ""), "инструкции: не проверены")
-            line = (
-                f"{record.get('name') or stream_id}  ·  ID: {stream_id}  ·  "
-                f"{repository} / {branch}  ·  {token_label}  ·  "
-                f"{record.get('site_url') or 'сайт не подключён'}  ·  {state}  ·  {instruction_label}"
-            )
+            lines = [
+                f"{record.get('name') or stream_id}  ·  ID: {stream_id}",
+                f"{repository} / {branch}",
+                str(record.get("site_url") or "сайт не подключён"),
+                f"{token_label}  ·  {state}  ·  {instruction_label}",
+            ]
             if size:
                 if size.get("error"):
-                    line += "  ·  размер: недоступен"
+                    lines.append("размер хранилища: недоступен")
                 else:
-                    line += (
-                        f"  ·  хранилище ≈ {self._format_size(size.get('repo_size_kb', 0) * 1024)}"
+                    lines.append(
+                        f"хранилище ≈ {self._format_size(size.get('repo_size_kb', 0) * 1024)}"
                         f"  ·  ветка: {size.get('file_count', 0)} файлов / {self._format_size(size.get('branch_bytes', 0))}"
                     )
+            line = "\n".join(lines)
             item = QListWidgetItem(line)
             tooltip_parts = []
             if readiness.get("message"):
@@ -636,8 +657,31 @@ class StreamsPage(QWidget):
             self.list_widget.setCurrentRow(min(max(0, selected), self.list_widget.count() - 1))
         else:
             self.list_widget.setCurrentRow(-1)
-        self.status.setText(f"Потоков: {len(records)}. Каждый поток использует собственные GitHub-доступы и рабочее хранилище.")
+        self._update_stream_item_heights()
+        self.status.setText(
+            f"Потоков: {len(records)}. Каждый поток использует собственные GitHub-доступы и рабочее хранилище."
+        )
         self._update_actions(self.list_widget.currentRow())
+
+    def _stream_item_height(self, text: str) -> int:
+        width = max(140, self.list_widget.viewport().width() - 42)
+        bounds = self.list_widget.fontMetrics().boundingRect(
+            QRect(0, 0, width, 2000),
+            int(Qt.TextFlag.TextWordWrap),
+            str(text or ""),
+        )
+        return max(72, bounds.height() + 28)
+
+    def _update_stream_item_heights(self) -> None:
+        if not hasattr(self, "list_widget"):
+            return
+        for row in range(self.list_widget.count()):
+            item = self.list_widget.item(row)
+            item.setSizeHint(QSize(0, self._stream_item_height(item.text())))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_stream_item_heights()
 
     def _selected_stream_id(self) -> str:
         row = self.list_widget.currentRow()
@@ -728,6 +772,8 @@ class StreamsPage(QWidget):
         self.remove_button.setEnabled(has_selection and not self._maintenance_busy)
         readiness = self._selected_instruction_readiness()
         self.copy_button.setEnabled(has_selection and not self._maintenance_busy and readiness.get("status") == "verified")
+        self.storage_button.setEnabled(not self._maintenance_busy)
+        self.cleanup_button.setEnabled(has_selection and not self._maintenance_busy)
         self._update_instruction_status_display()
 
     @staticmethod
@@ -759,6 +805,7 @@ class StreamsPage(QWidget):
                 "name": str(record.get("name") or record.get("id") or ""),
                 "repository": repository, "branch": str(record.get("branch") or ""),
                 "token": token, "target_error": error,
+                "legacy_ids": list(record.get("legacy_ids") or []),
             })
         return targets
 
@@ -771,6 +818,8 @@ class StreamsPage(QWidget):
         self.edit_button.setEnabled(not busy and has_selection)
         self.remove_button.setEnabled(not busy and has_selection)
         self.copy_button.setEnabled(not busy and has_selection and self._selected_instruction_readiness().get("status") == "verified")
+        self.storage_button.setEnabled(not busy)
+        self.cleanup_button.setEnabled(not busy and has_selection)
         if message:
             self.status.setText(message)
         self._update_instruction_status_display()
@@ -897,7 +946,17 @@ class StreamsPage(QWidget):
         targets = self._targets()
         if row < 0 or row >= len(targets):
             raise RuntimeError("Сначала выбери рабочий поток.")
-        return targets[row]
+        target = dict(targets[row])
+        target["stream_candidates"] = [
+            {
+                "id": str(record.get("id") or ""),
+                "legacy_ids": list(record.get("legacy_ids") or []),
+                "repository": str(record.get("repository") or "").strip(),
+                "branch": str(record.get("branch") or "").strip(),
+            }
+            for record in self._records()
+        ]
+        return target
 
     def _preview_cleanup(self) -> None:
         if self._maintenance_busy:
@@ -914,72 +973,88 @@ class StreamsPage(QWidget):
 
     def _on_cleanup_preview_ready(self, preview: dict) -> None:
         if preview.get("error"):
-            self._set_maintenance_busy(False, "Не удалось подготовить очистку.")
-            QMessageBox.warning(self, "Очистка не выполнена", preview["error"])
+            self._set_maintenance_busy(False, "Не удалось подготовить очистку потока.")
+            QMessageBox.warning(self, "Очистка потока не выполнена", preview["error"])
             return
         self._set_maintenance_busy(False)
-        keep = preview["keep_plan"]
-        history = preview["history_plan"]
-        if not keep["paths"]:
-            self.status.setText("Нет файлов завершённых заданий для очистки.")
-            QMessageBox.information(
-                self, "Очистка завершённых данных",
-                "В выбранном хранилище нет файлов результатов, относящихся к завершённым заданиям. "
-                "Входящие и выполняемые задания не затронуты.",
+        plan = preview.get("plan") or {}
+        if plan.get("active_job_ids"):
+            active = ", ".join(plan["active_job_ids"])
+            QMessageBox.warning(
+                self, "Поток ещё выполняет задания",
+                "Нельзя безопасно очищать поток, пока в нём выполняются задания:\n"
+                f"{active}\n\nДождись завершения этих заданий и повтори очистку.",
             )
             return
-        repository = preview["target"]["repository"]
-        branch = preview["branch"]
+        if not plan.get("paths"):
+            self.status.setText("Выбранный поток уже находится в исходном состоянии.")
+            QMessageBox.information(
+                self, "Очистка потока",
+                "В выбранном потоке нет накопленных файлов для удаления. "
+                "Инструкции и служебная структура сохранены.",
+            )
+            return
+
+        repository = str(preview["target"].get("repository") or "")
+        branch = str(preview.get("branch") or "main")
+        shared = bool(preview.get("shared_repository"))
         text = (
+            f"Поток: {preview['target'].get('name') or preview['target'].get('id')}\n"
             f"Хранилище: {repository} / {branch}\n"
-            f"Завершённых заданий: {keep['jobs_count']}\n"
-            f"Файлов результатов и входных данных: {keep['files_count']}\n"
-            f"Объём выбранных файлов: {self._format_size(keep['total_bytes'])}\n\n"
-            f"При сохранении истории будет удалено {keep['files_count']} файлов на {self._format_size(keep['total_bytes'])}. "
-            f"При удалении также истории — {history['files_count']} файлов на {self._format_size(history['total_bytes'])}.\n\n"
-            "Входящие и выполняемые задания, настройки, инструкции и файлы других потоков не удаляются. "
-            "Старые версии файлов останутся в истории Git, поэтому общий размер хранилища может не уменьшиться."
+            f"Файлов будет удалено: {plan['files_count']}\n"
+            f"Объём текущих файлов: {self._format_size(plan['total_bytes'])}\n\n"
+            "Будут удалены задания, результаты, входные файлы, артефакты и остальные накопленные файлы выбранного потока.\n"
+            "Сохранятся инструкции, служебные папки и их маркеры, метаданные Cloud Agent и исходный README.\n"
         )
-        box = QMessageBox(self)
-        box.setWindowTitle("Подтверждение очистки")
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setText(text)
-        keep_button = box.addButton("Очистить, сохранить историю", QMessageBox.ButtonRole.AcceptRole)
-        history_button = box.addButton("Очистить вместе с историей", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(keep_button)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked not in (keep_button, history_button):
+        if shared:
+            other_ids = [
+                value for value in (preview.get("shared_stream_ids") or [])
+                if str(value).casefold() != str(preview["target"].get("id") or "").casefold()
+            ]
+            text += (
+                "\nВНИМАНИЕ: ветка используется несколькими потоками. "
+                "Будут удалены только файлы заданий с ID выбранного потока"
+                + (f"; другие потоки: {', '.join(other_ids)}." if other_ids else ".")
+                + " Файлы, принадлежность которых нельзя надёжно определить, останутся нетронутыми.\n"
+            )
+        text += (
+            "\nФайлы исчезнут из текущего состояния ветки, но история Git сохранится. "
+            "Поэтому общий размер репозитория в GitHub может не уменьшиться."
+        )
+        answer = QMessageBox.question(
+            self,
+            "Подтверждение полной очистки потока",
+            text + "\n\nПродолжить?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
             return
-        include_history = clicked == history_button
-        selected_plan = history if include_history else keep
-        if not selected_plan["paths"]:
-            QMessageBox.information(self, "Очистка", "Нет файлов для удаления.")
-            return
-        self._set_maintenance_busy(True, "Удаляю выбранные файлы одним защищённым изменением…")
-        self._cleanup_apply_thread = StreamCleanupApplyThread(preview, include_history, self)
+
+        self._set_maintenance_busy(True, "Очищаю выбранный поток и сохраняю служебную структуру…")
+        self._cleanup_apply_thread = StreamCleanupApplyThread(preview, self)
         self._cleanup_apply_thread.cleanup_done.connect(self._on_cleanup_applied)
         self._cleanup_apply_thread.start()
 
     def _on_cleanup_applied(self, result: dict) -> None:
         self._set_maintenance_busy(False)
         if not result.get("ok"):
-            QMessageBox.warning(self, "Очистка не выполнена", str(result.get("error") or "Неизвестная ошибка"))
+            QMessageBox.warning(self, "Очистка потока не выполнена", str(result.get("error") or "Неизвестная ошибка"))
             return
         plan = result["plan"]
         self._storage_results.pop(str(result.get("stream_id") or ""), None)
         self.refresh()
         self.status.setText(
-            f"Очистка завершена: удалено файлов — {plan['files_count']}, "
-            f"объём — {self._format_size(plan['total_bytes'])}. История Git не удаляется."
+            f"Поток очищен: удалено файлов — {plan['files_count']}, "
+            f"объём — {self._format_size(plan['total_bytes'])}. Инструкции и служебная структура сохранены."
         )
         QMessageBox.information(
             self, "Очистка завершена",
             f"Удалено файлов: {plan['files_count']}\n"
-            f"Обработано завершённых заданий: {plan['jobs_count']}\n"
-            f"Объём: {self._format_size(plan['total_bytes'])}\n\n"
-            "Изменение опубликовано в выбранной ветке. Более старые версии остаются в истории хранилища.",
+            f"Обработано заданий: {plan['jobs_count']}\n"
+            f"Объём удалённых текущих файлов: {self._format_size(plan['total_bytes'])}\n\n"
+            "Инструкции, служебные папки и настройки потока сохранены. "
+            "Старая история Git не удалялась.",
         )
 
     def _copy_selected(self) -> None:
