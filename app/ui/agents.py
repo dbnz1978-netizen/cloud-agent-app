@@ -424,10 +424,13 @@ class AgentsPage(QWidget):
         self.import_button.setToolTip("Импортировать агента из файла .cagent")
         self.import_button.setAccessibleName("Импорт агента")
         self.import_button.clicked.connect(self._import)
-        for button in (self.add_button, self.edit_button, self.toggle_button, self.open_code_button, self.copy_button):
+        for button in (self.add_button, self.edit_button, self.toggle_button):
             button.setMinimumHeight(38)
             primary_actions.addWidget(button)
         primary_actions.addStretch(1)
+        for button in (self.open_code_button, self.copy_button):
+            button.setMinimumHeight(38)
+            secondary_actions.addWidget(button)
         secondary_actions.addStretch(1)
         for button in (self.remove_button, self.export_button, self.import_button):
             button.setIconSize(QSize(18, 18))
