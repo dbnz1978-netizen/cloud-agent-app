@@ -25,9 +25,7 @@ from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.instruction_publisher import publish_instructions_to_streams, select_best_instruction_bundle
 from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository, sync_workspace_to_streams
 from app.cloud_agent.runtime_manager import ensure_runtime
-from app.core.config import (
-    ConfigStore, normalize_poll_seconds,
-)
+from app.core.config import ConfigStore
 from app.core.paths import APP_ROOT, CONTROL_PATH, LOG_PATH, SANDBOX_ROOT, VAULT_PATH
 from app.core.statistics import AgentStatistics
 from app.core.process_lifecycle import ChildProcessSupervisor, create_process_supervisor
@@ -36,10 +34,9 @@ from app.core.secret_store import (
     unlock_automatic_vault, lock_vault,
 )
 from app.core.speech import SpeechNotifier
-from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
 from app.ui.help import help_icon
-from app.ui.streams import StreamsPage, PollIntervalSlider
+from app.ui.streams import StreamsPage
 from app.ui.agents import AgentsPage
 from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine
 from app.updater.client import UpdateClient, UpdateError
@@ -547,10 +544,6 @@ class MainWindow(QMainWindow):
         self._update_download_busy = False
         self._restart_poll_timer: QTimer | None = None
         self._restart_poll_attempts = 0
-        self.poll_interval_save_timer = QTimer(self)
-        self.poll_interval_save_timer.setSingleShot(True)
-        self.poll_interval_save_timer.setInterval(650)
-        self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)
         self.statistics = AgentStatistics()
         self.setWindowTitle("Cloud Agent")
         screen = QApplication.primaryScreen()
@@ -817,8 +810,8 @@ class MainWindow(QMainWindow):
         cards.setSpacing(14)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         self.github_card = self._card(
-            "Подключение", "Активно",
-            f"{cloud_cfg.get('repository') or 'Не настроено'}",
+            "Потоки", "Настройка в разделе «Потоки»",
+            f"{cloud_cfg.get('repository') or 'Рабочее хранилище не задано'}",
             icon_name="status-active.svg",
         )
         self.sandbox_card = self._card(
@@ -1612,177 +1605,6 @@ class MainWindow(QMainWindow):
         message = "Получение заданий приостановлено." if self._paused else "Получение заданий возобновлено."
         self.status_label.setText(message)
         self.sidebar_status.setText("На паузе" if self._paused else "Работает")
-
-    def _set_sync_busy(self, busy: bool, message: str = "") -> None:
-        self._sync_busy = busy
-        if busy and hasattr(self, "poll_interval_save_timer"):
-            self.poll_interval_save_timer.stop()
-        for button_name in ("sync_button", "sync_page_button"):
-            button = getattr(self, button_name, None)
-            if button is not None:
-                button.setEnabled(not busy)
-        if hasattr(self, "sync_tray_action"):
-            self.sync_tray_action.setEnabled(not busy)
-        if hasattr(self, "github_save_button"):
-            self.github_save_button.setEnabled(not busy and not self._github_busy)
-        if hasattr(self, "poll_interval_input"):
-            self.poll_interval_input.setEnabled(not busy and not self._github_busy)
-        if hasattr(self, "sync_progress"):
-            self.sync_progress.setVisible(busy)
-            if busy:
-                self.sync_progress.setRange(0, 0)
-                self.sync_progress.setTextVisible(False)
-        if hasattr(self, "sync_status_label") and message:
-            self.sync_status_label.setText(message)
-        self._refresh_global_operation()
-
-    def _on_sync_progress(self, phase: str, current: int, total: int, detail: str) -> None:
-        current = max(0, int(current))
-        total = max(0, int(total))
-        if total > 0:
-            value = min(1000, int(current * 1000 / total))
-            percent = min(100, int(current * 100 / total))
-            self.sync_progress.setRange(0, 1000)
-            self.sync_progress.setValue(value)
-            self.sync_progress.setTextVisible(True)
-            self.sync_progress.setFormat(f"{percent}% · {current}/{total}")
-        else:
-            self.sync_progress.setRange(0, 0)
-            self.sync_progress.setTextVisible(False)
-        label = f"{phase}: {detail}" if detail else str(phase)
-        self.sync_status_label.setText(label)
-        self._refresh_global_operation()
-
-    def _finish_sync(self, message: str = "Проверка завершена.") -> None:
-        self._set_sync_busy(False, message)
-        self.sync_progress.setRange(0, 0)
-        self.sync_progress.setTextVisible(False)
-        if hasattr(self, "sync_button"):
-            self.sync_button.setEnabled(True)
-        if hasattr(self, "sync_page_button"):
-            self.sync_page_button.setEnabled(True)
-        if hasattr(self, "sync_tray_action"):
-            self.sync_tray_action.setEnabled(True)
-        self._sync_preview_thread = None
-        self._sync_apply_thread = None
-        if hasattr(self, "sync_button"):
-            self.sync_button.setText("Синхронизировать комплект")
-        if hasattr(self, "sync_page_button"):
-            self.sync_page_button.setText("Проверить и синхронизировать")
-        if self._instructions_publish_pending:
-            self._publish_cached_instructions()
-
-    def sync_repository_package(self) -> None:
-        if self._sync_busy or self._github_busy:
-            return
-        cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        token_enc = str(cloud_cfg.get("token_enc") or "")
-        if not token_enc:
-            QMessageBox.warning(self, "Нет токена доступа", "Сначала открой раздел «Подключение» и сохрани параметры.")
-            self._navigate(1)
-            return
-        try:
-            token = unprotect_secret(token_enc)
-            repository = str(cloud_cfg.get("repository") or APP_REPOSITORY)
-            branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH)
-        except Exception as exc:
-            QMessageBox.critical(self, "Не удалось прочитать подключение", str(exc))
-            return
-
-        self._set_sync_busy(True, "Подключение к рабочему хранилищу и анализ файлов комплекта…")
-        self.sync_button.setText("Проверяем…")
-        self.sync_page_button.setText("Проверяем…")
-        self._sync_preview_thread = RepositorySyncPreviewThread(token, repository, branch, self)
-        self._sync_preview_thread.progress.connect(self._on_sync_progress)
-        self._sync_preview_thread.finished.connect(self._on_sync_preview_finished)
-        self._sync_preview_thread.start()
-
-    def _on_sync_preview_finished(self) -> None:
-        worker = self._sync_preview_thread
-        if worker is None:
-            return
-        if worker.error_message:
-            self._on_sync_failed(worker.error_message)
-            return
-        self._on_sync_preview_ready(worker.plan, worker.identity or {})
-
-    def _on_sync_preview_ready(self, plan, identity: dict) -> None:
-        if not self._sync_busy:
-            return
-        self._set_sync_busy(True, "Анализ завершён. Подготовка безопасного плана изменений…")
-        try:
-            decisions = resolve_repository_sync_plan(plan, self, allow_delete_prompt=True)
-            if decisions.get("cancelled"):
-                self._finish_sync("Синхронизация отменена. Репозиторий не изменён.")
-                return
-            cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-            token = unprotect_secret(str(cloud_cfg.get("token_enc") or ""))
-            repository = str(cloud_cfg.get("repository") or APP_REPOSITORY)
-            branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH)
-            self._set_sync_busy(True, "Публикация изменений в рабочее хранилище. Не закрывай приложение…")
-            self._sync_apply_thread = RepositorySyncApplyThread(
-                token, repository, branch, plan, decisions, self
-            )
-            self._sync_apply_thread.progress.connect(self._on_sync_progress)
-            self._sync_apply_thread.finished.connect(self._on_sync_apply_finished)
-            self._sync_apply_thread.start()
-        except Exception as exc:
-            self._on_sync_failed(f"{type(exc).__name__}: {exc}")
-
-    def _on_sync_apply_finished(self) -> None:
-        worker = self._sync_apply_thread
-        if worker is None:
-            return
-        if worker.error_message:
-            self._on_sync_failed(worker.error_message)
-            return
-        self._on_sync_applied(worker.result or {})
-
-    def _on_sync_applied(self, result: dict) -> None:
-        message = (
-            f"Репозиторий: {self.config.snapshot().get('cloud_agent', {}).get('repository')}\n"
-            f"Записано файлов: {len(result.get('written') or [])}\n"
-            f"Локальных резервных копий: {len(result.get('backed_up_remote') or [])}\n"
-            f"Удалено файлов: {len(result.get('deleted') or [])}\n"
-            f"Принято одинаковых файлов: {len(result.get('adopted') or [])}\n"
-            f"Неразрешённые конфликты: {len(result.get('unresolved_conflicts') or [])}\n"
-            f"Ожидают удаления: {len(result.get('pending_deletions') or [])}"
-        )
-        self._finish_sync("Синхронизация завершена.")
-        self.sync_button.setText("Синхронизировать комплект")
-        self.sync_page_button.setText("Проверить и синхронизировать")
-        QMessageBox.information(self, "Синхронизация завершена", message)
-
-    def _on_sync_failed(self, message: str) -> None:
-        logging.error("Repository package sync failed: %s", message)
-        self._finish_sync("Синхронизация не выполнена. Проверь подключение и журнал.")
-        self.sync_button.setText("Синхронизировать комплект")
-        self.sync_page_button.setText("Проверить и синхронизировать")
-        QMessageBox.critical(self, "Ошибка синхронизации", message)
-
-    def _toggle_github_secrets_visibility(self, visible: bool) -> None:
-        mode = QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
-        self.github_token_input.setEchoMode(mode)
-        self.github_host_key_input.setEchoMode(mode)
-
-    def _set_github_busy(self, busy: bool, message: str = "") -> None:
-        self._github_busy = busy
-        if busy and hasattr(self, "poll_interval_save_timer"):
-            self.poll_interval_save_timer.stop()
-        self.github_save_button.setEnabled(not busy)
-        self.github_progress.setVisible(busy)
-        self.poll_interval_save_timer.stop()
-        for field_name in ("github_repository_input", "github_branch_input", "github_token_input", "github_host_key_input", "github_show_token"):
-            field = getattr(self, field_name, None)
-            if field is not None:
-                field.setEnabled(not busy)
-        if hasattr(self, "poll_interval_input"):
-            self.poll_interval_input.setEnabled(not busy and not self._sync_busy)
-        if message:
-            self.github_status_label.setText(message)
-        self._refresh_global_operation()
-        if not busy and getattr(self, "_instructions_publish_pending", False):
-            self._publish_cached_instructions()
 
     def _refresh_global_operation(self) -> None:
         busy = (
