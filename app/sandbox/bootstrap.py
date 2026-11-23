@@ -83,3 +83,16 @@ def save_key(config_path: Path, key: str, domain: str) -> None:
             pass
     if previous_reference and previous_reference != reference:
         delete_secret_reference(previous_reference)
+
+
+def clear_saved_updater_key(config_path: Path) -> None:
+    """Remove only the optional updater-key reference while preserving handler settings."""
+    path = Path(config_path)
+    payload = _load_local_hosting_config(path)
+    previous_reference = str(payload.pop("updater_key_ref", "") or "")
+    payload.pop("updater_key", None)
+    payload.pop("updater_domain", None)
+    payload.pop("updater_url", None)
+    _write_local_hosting_config(path, payload)
+    if previous_reference:
+        delete_secret_reference(previous_reference)

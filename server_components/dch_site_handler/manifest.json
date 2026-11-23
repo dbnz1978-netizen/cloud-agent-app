@@ -1,0 +1,21 @@
+{
+  "schema": "dch-site-handler-package/v1",
+  "component": "DCH Site Handler",
+  "handler_version": "2.2.0",
+  "updater_version": "1.0.0",
+  "api_version": 2,
+  "files": {
+    "dch-updater.php": {
+      "path": "updater/dch-updater.php",
+      "sha256": "6add14e3de58f52ee345a2222b0fc1815e9f63d46fc23db00b866cdb7638496e"
+    },
+    "handler.php": {
+      "path": "handler/handler.php",
+      "sha256": "8d281b82e9b0d54fd9998847e2754afaf430541a7d55a18165622f0586b4fa20"
+    },
+    "handler_security.php": {
+      "path": "handler/handler_security.php",
+      "sha256": "c8d26209bf43a286895b7d289fbf80c777345d4a6d16d3fbd5557795c04154d0"
+    }
+  }
+}

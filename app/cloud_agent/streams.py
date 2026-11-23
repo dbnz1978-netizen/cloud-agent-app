@@ -82,6 +82,7 @@ def normalize_stream_records(cloud_cfg: dict) -> list[dict]:
             "repository": repository, "branch": branch,
             "token_enc": str(item.get("token_enc") or "").strip(),
             "handler_key_enc": str(item.get("handler_key_enc") or "").strip(),
+            "updater_key_enc": str(item.get("updater_key_enc") or "").strip(),
             "enabled": bool(item.get("enabled", True)),
         })
     return result
