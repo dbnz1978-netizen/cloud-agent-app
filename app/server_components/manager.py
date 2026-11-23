@@ -223,6 +223,7 @@ class ServerComponentsSynchronizer:
             status_response = client.call({"op": "status"})
             current_status = status_response
             matched, differences = self._files_match(current_status, bundle)
+            changed_files = list(differences)
             if not matched:
                 files_payload = {}
                 for file_name, content in bundle["files"].items():
@@ -253,7 +254,7 @@ class ServerComponentsSynchronizer:
                 "handler_version": bundle["handler_version"],
                 "updater_version": bundle["updater_version"],
                 "api_check": api_check,
-                "changed_files": differences if changed else [],
+                "changed_files": changed_files if changed else [],
                 "backup_id": backup_id,
                 "files": file_status,
                 "message": (
