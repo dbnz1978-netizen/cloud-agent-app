@@ -170,7 +170,7 @@ def publish_instruction_bundle(
     if isinstance(previous_manifest, dict):
         for item in previous_manifest.get("documents", []):
             if isinstance(item, dict):
-                relative = str(item.get("path") or "").strip()
+                relative = str(item.get("path") or item.get("filename") or "").strip()
                 expected_hash = str(item.get("sha256") or "").lower()
                 if relative and len(expected_hash) == 64:
                     previous_documents[f"{INSTRUCTIONS_DIRECTORY}/{relative}"] = expected_hash

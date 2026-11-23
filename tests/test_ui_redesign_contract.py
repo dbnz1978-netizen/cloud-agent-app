@@ -278,15 +278,17 @@ def test_larger_navigation_and_theme_svg_assets_are_packaged():
     assert "PySide6.QtSvg" in spec
 
 
-def test_poll_interval_slider_has_theme_aware_readout_and_endpoints():
+def test_poll_interval_control_is_removed_and_runtime_is_fixed_at_five_seconds():
     root = Path(__file__).resolve().parents[1]
-    theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
-    assert "QLabel#PollIntervalValue" in theme
-    assert "{p['accent_soft']}" in theme
-    assert "QLabel#PollIntervalEndpoint" in theme
-    assert 'minimum_label = QLabel("5 секунд")' in streams
-    assert 'maximum_label = QLabel("1 час")' in streams
+    agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
+    config = (root / "app" / "core" / "config.py").read_text(encoding="utf-8")
+    assert "PollIntervalSlider" not in streams
+    assert "poll_interval_input" not in streams
+    assert "worker_slider" not in streams
+    assert "risk_ack_input" not in streams
+    assert "self.poll_seconds = 5" in agent
+    assert 'cloud["poll_seconds"] = 5' in config
 
 
 def test_poll_slider_mapping_is_monotonic_and_reaches_both_limits():
@@ -884,7 +886,7 @@ def test_stream_parameters_button_is_persistently_red_in_both_themes():
         assert "background: #A61F2A" in pressed
 
 
-def test_updater_php_download_is_available_on_overview_and_streams_and_integrity_checked():
+def test_updater_php_download_remains_on_overview_and_integrity_checked():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
@@ -899,11 +901,10 @@ def test_updater_php_download_is_available_on_overview_and_streams_and_integrity
     assert "QSaveFile" in main and "QFileDialog.getSaveFileName" in main
     assert "hashlib.sha256(contents).hexdigest()" in main
     assert 'self.updater_download_button = QPushButton("Скачать updater.php")' in main
-    assert "downloadUpdaterRequested.connect(self._download_site_updater)" in main
-    assert "downloadUpdaterRequested = Signal()" in streams
+    assert "downloadUpdaterRequested.connect(self._download_site_updater)" not in main
+    assert "downloadUpdaterRequested" not in streams
     assert 'self.download_updater_button = QPushButton("Скачать updater.php")' not in streams
     assert 'self.updater_download_button = QPushButton("Скачать updater.php")' in main
-    assert "self.downloadUpdaterRequested.emit" in streams
 
 
 def test_overview_status_cards_use_larger_semantic_icons():

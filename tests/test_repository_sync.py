@@ -173,7 +173,7 @@ def test_take_remote_makes_backup_before_replacing_local_package(tmp_path):
     assert backups[0].read_bytes() == base
 
 
-def test_local_deletion_requires_explicit_confirmation(tmp_path):
+def test_local_deletion_does_not_delete_preexisting_remote_file(tmp_path):
     base = b"prompt\n"
     gh = FakeGitHub({"prompts/old.md": base})
     package = make_package(tmp_path / "package", {"prompts/old.md": base})
@@ -182,13 +182,10 @@ def test_local_deletion_requires_explicit_confirmation(tmp_path):
     (package / "prompts/old.md").unlink()
 
     plan = sync.preview()
-    assert plan.pending_deletes == ["prompts/old.md"]
-    sync.apply(plan, allow_deletes=False)
-    assert gh.files["prompts/old.md"] == base
-
-    plan = sync.preview()
+    assert plan.pending_deletes == []
+    assert plan.conflicts[0]["reason"] == "preserved_remote_file_changed"
     sync.apply(plan, allow_deletes=True)
-    assert "prompts/old.md" not in gh.files
+    assert gh.files["prompts/old.md"] == base
     assert "prompts/old.md" not in json.loads(gh.files[MANIFEST_PATH])["managed_files"]
 
 

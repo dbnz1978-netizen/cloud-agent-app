@@ -99,20 +99,31 @@ def normalize_stream_records(cloud_cfg: dict) -> list[dict]:
         repository = repo_override or legacy_repository
         branch_override = validate_branch(item.get("branch"), allow_empty=True)
         branch = branch_override or (legacy_branch if repository and repository == legacy_repository else "")
-        token_enc = str(item.get("token_enc") or "").strip() or legacy_token
-        result.append({
-            **item,
+        individual_token_enc = str(item.get("token_enc") or "").strip()
+        token_enc = individual_token_enc or legacy_token
+        raw_aliases = item.get("legacy_ids")
+        legacy_ids = (
+            [str(value) for value in raw_aliases if str(value).strip()]
+            if isinstance(raw_aliases, (list, tuple, set)) else []
+        )
+        record = {
             "id": stream_id,
-            "legacy_ids": list(item.get("legacy_ids") or []),
+            "legacy_ids": legacy_ids,
             "name": name,
             "site_url": site_url,
             "site_hostname": hostname,
             "repository": repository,
             "branch": branch,
             "token_enc": token_enc,
+            "token_source": "individual" if individual_token_enc else ("primary" if legacy_token else ""),
             "site_key_enc": str(item.get("site_key_enc") or "").strip(),
             "enabled": bool(item.get("enabled", True)),
-        })
+        }
+        # Retain only explicit app-owned repository metadata needed by safe deletion.
+        for metadata_key in ("created_by_app", "repository_id", "repository_owner"):
+            if metadata_key in item:
+                record[metadata_key] = item[metadata_key]
+        result.append(record)
     return result
 
 
@@ -173,7 +184,7 @@ def resolve_runtime_streams(
             "repository": repository,
             "branch": branch,
             "token": token,
-            "token_source": "individual" if record.get("token_enc") else ("legacy" if token else ""),
+            "token_source": str(record.get("token_source") or ("individual" if record.get("token_enc") else ("primary" if token else ""))),
             "credential_error": token_error,
             "handler_config_error": handler_error,
             "project_domain": project_domain,

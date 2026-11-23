@@ -93,7 +93,7 @@ def test_existing_config_without_speech_settings_receives_defaults(tmp_path):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"cloud_agent": {"poll_seconds": 17}}), encoding="utf-8")
     loaded = ConfigStore(path).snapshot()
-    assert loaded["cloud_agent"]["poll_seconds"] == 17
+    assert loaded["cloud_agent"]["poll_seconds"] == 5
     assert loaded["speech"]["enabled"] is True
     assert loaded["speech"]["receive"] is True
     assert loaded["speech"]["send"] is True

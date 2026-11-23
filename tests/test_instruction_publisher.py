@@ -85,7 +85,7 @@ def test_instruction_publisher_preserves_existing_unmanaged_instruction_files(tm
     gh = FakeGitHub({old_path: old, queue_file: b'{"job_id":"keep"}'})
     backup_root = tmp_path / "backups"
 
-    with pytest.raises(GitHubError, match="не принадлежит подтверждённой установке"):
+    with pytest.raises(GitHubError, match="уже существует или изменён пользователем"):
         publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle"), backup_root)
 
     assert gh.files[old_path] == old
@@ -109,7 +109,7 @@ def test_instruction_publisher_does_not_adopt_identical_existing_document_withou
     old_data = document.read_bytes()
     gh = FakeGitHub({relative: old_data, "index.php": b"<?php echo 'site';"})
 
-    with pytest.raises(GitHubError, match="не принадлежит подтверждённой установке"):
+    with pytest.raises(GitHubError, match="уже существует или изменён пользователем"):
         publish_instruction_bundle(gh, bundle, tmp_path / "backups")
 
     assert gh.files[relative] == old_data

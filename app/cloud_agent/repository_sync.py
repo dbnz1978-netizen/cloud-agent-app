@@ -451,7 +451,7 @@ class RepositorySynchronizer:
                 plan.unchanged.append(path)
             else:
                 plan.conflicts.append({
-                    "path": path, "reason": "ignored_pair_changed",
+                    "path": path, "reason": "preserved_remote_file_changed",
                     "local_sha256": None, "remote_sha256": remote_hash_value,
                     "base_sha256": None,
                 })
