@@ -55,6 +55,35 @@ def test_manifest_rejects_unsafe_package_file_paths():
         parse_manifest(document)
 
 
+def test_startup_update_launcher_uses_manifest_version_field(monkeypatch, tmp_path):
+    from app import main as main_module
+
+    manifest = parse_manifest(_manifest_document())
+    launches = []
+    monkeypatch.setattr(main_module, "APP_ROOT", tmp_path)
+    monkeypatch.setattr(main_module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(
+        main_module.subprocess,
+        "Popen",
+        lambda command, **kwargs: launches.append((command, kwargs)),
+    )
+
+    payload = {
+        "helper_path": tmp_path / "CloudAgentUpdater.exe",
+        "package_path": tmp_path / "CloudAgent_Windows_x64.zip",
+        "package_asset": manifest.packages["windows-x64"],
+        "manifest": manifest,
+    }
+    main_module._launch_startup_update(payload, app_pid=4321)
+
+    assert len(launches) == 1
+    command, options = launches[0]
+    version_index = command.index("--version") + 1
+    assert command[version_index] == manifest.version
+    assert command[command.index("--parent-pid") + 1] == "4321"
+    assert options["cwd"] == str(tmp_path)
+
+
 def test_update_client_check_works_with_only_a_saved_repository_token():
     client = UpdateClient(token="github_pat_test_read_only")
     client.fetch_manifest_document = Mock(return_value=_manifest_document())
