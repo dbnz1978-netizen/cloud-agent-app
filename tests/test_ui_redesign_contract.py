@@ -650,3 +650,81 @@ def test_agent_secret_table_is_bounded_and_the_remove_glyph_has_no_outline():
     assert "QPushButton#AgentSecretRemoveButton" in stylesheet("light")
     assert "border: 0" in stylesheet("light").split("QPushButton#AgentSecretRemoveButton", 1)[1].split("QPushButton#AgentSecretAddButton", 1)[0]
     dialog.close()
+
+
+def test_help_controls_are_18px_and_show_the_same_hint_on_click_and_hover():
+    root = Path(__file__).resolve().parents[1]
+    help_source = (root / "app" / "ui" / "help.py").read_text(encoding="utf-8")
+    theme_source = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+    assert "button.setFixedSize(18, 18)" in help_source
+    assert "button.setToolTip(help_text)" in help_source
+    assert "button.clicked.connect(" in help_source
+    assert "QToolTip.showText(" in help_source
+    assert "min-width: 18px" in theme_source
+    assert "max-width: 18px" in theme_source
+    assert "padding: 0; margin: 0;" in theme_source
+
+
+def test_global_activity_line_is_always_reserved_at_the_top_of_the_application():
+    root = Path(__file__).resolve().parents[1]
+    main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    progress_source = (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
+    shell_start = main_source.index('shell = QWidget(self)')
+    shell_end = main_source.index('self.tray = QSystemTrayIcon', shell_start)
+    shell = main_source[shell_start:shell_end]
+    assert "self.activity_line = TopActivityLine(self.theme)" in shell
+    assert shell.index("shell_layout.addWidget(self.activity_line)") < shell.index("content_layout.addWidget(sidebar)")
+    assert "self.setFixedHeight(3)" in progress_source
+    top_line = progress_source[progress_source.index("class TopActivityLine"):progress_source.index("class ActivityDot")]
+    assert "self.hide()" not in top_line
+    assert "self.show()" not in top_line
+    assert 'self._track_color if self._active else self._background_color' in top_line
+
+
+def test_all_main_pages_and_agent_editor_can_scroll_without_clipping():
+    root = Path(__file__).resolve().parents[1]
+    main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    agents_source = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
+    assert "def _scrollable_page(widget: QWidget, parent=None) -> QScrollArea:" in main_source
+    assert "QScrollBar:vertical" in (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+    assert main_source.count("self.pages.addWidget(_scrollable_page(page, self.pages))") == 5
+    assert "self.pages.addWidget(_scrollable_page(self.streams_page, self.pages))" in main_source
+    assert "self.pages.addWidget(_scrollable_page(self.agents_page, self.pages))" in main_source
+    assert "root.addWidget(scroll, 1)" in agents_source
+    assert "body_layout.addWidget(secrets_group)" in agents_source
+
+
+def test_stream_and_update_token_background_work_are_in_global_activity_state():
+    root = Path(__file__).resolve().parents[1]
+    main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    streams_source = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    for state in ("self._workspace_sync_busy", "self._streams_maintenance_busy", "self._update_token_check_busy"):
+        assert state in main_source[main_source.index("def _refresh_global_operation"):main_source.index("def _save_github_connection")]
+    assert "busyChanged = Signal(bool)" in streams_source
+    assert "self.busyChanged.emit(busy)" in streams_source
+    assert "self.streams_page.busyChanged.connect(self._on_streams_busy_changed)" in main_source
+
+
+def test_agent_action_toolbar_uses_icon_only_delete_import_export_and_wrapped_rows():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
+    assert 'self.remove_button = QPushButton()' in source
+    assert "SP_TrashIcon" in source
+    assert "SP_DialogSaveButton" in source
+    assert "SP_DialogOpenButton" in source
+    assert "primary_actions = QHBoxLayout()" in source
+    assert "secondary_actions = QHBoxLayout()" in source
+    assert 'self.open_code_button = QPushButton("Код")' in source
+    assert 'self.copy_button = QPushButton("Инструкция")' in source
+
+
+def test_voice_events_use_full_width_rows_inside_scrollable_pages():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    start = source.index('events_group = QGroupBox("Какие события озвучивать")')
+    end = source.index('card_layout.addWidget(events_group)', start)
+    events = source[start:end]
+    assert "events_layout = QVBoxLayout(events_group)" in events
+    assert "events_layout.addWidget(control)" in events
+    assert "events_layout = QGridLayout(events_group)" not in events
+    assert "self.tabs.addTab(_scrollable_page(voice_page, self.tabs), \"Голос\")" in source
