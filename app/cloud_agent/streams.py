@@ -81,8 +81,7 @@ def normalize_stream_records(cloud_cfg: dict) -> list[dict]:
             "id": stream_id, "name": name, "site_url": site_url, "site_hostname": hostname,
             "repository": repository, "branch": branch,
             "token_enc": str(item.get("token_enc") or "").strip(),
-            # Migrate old records to one key. Prefer updater_key_enc because
-            # it is the credential created by the current bootstrap updater.
+            # Only the explicitly entered canonical host key is used.
             "site_key_enc": str(item.get("site_key_enc") or "").strip(),
             "enabled": bool(item.get("enabled", True)),
         })
