@@ -23,7 +23,7 @@ from app.sandbox.bootstrap import read_saved_key, extract_domain
 from app.server_components.manager import ServerComponentsSynchronizer
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
-from app.core.secret_store import protect_secret, unprotect_secret
+from app.core.secret_store import protect_secret, unprotect_secret, delete_secret_reference
 from app.ui.help import help_icon
 
 
@@ -1179,9 +1179,17 @@ class StreamsPage(QWidget):
         dialog = self._dialog(records[row - 1])
         if dialog.exec() == QDialog.DialogCode.Accepted:
             updated = dict(records[row - 1])
+            legacy_key_refs = [
+                str(updated.pop(field, "") or "").strip()
+                for field in ("handler_key_enc", "updater_key_enc")
+            ]
             updated.update(dialog.stream_data)
             updated.pop('create_repository', None)
             updated.pop('repository_name', None)
+            canonical_ref = str(updated.get("site_key_enc") or "")
+            for legacy_ref in legacy_key_refs:
+                if legacy_ref and legacy_ref != canonical_ref:
+                    delete_secret_reference(legacy_ref)
             records[row - 1] = updated
             try:
                 self._save_records(records)
