@@ -20,15 +20,17 @@ from PySide6.QtWidgets import (
 )
 
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
+from app.cloud_agent.streams import migrate_legacy_stream_records
 from app.cloud_agent.agent import CloudAgent, configure_logging
 from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.instruction_publisher import publish_instructions_to_streams, select_best_instruction_bundle
 from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository, sync_workspace_to_streams
 from app.cloud_agent.runtime_manager import ensure_runtime
-from app.core.config import ConfigStore, normalize_poll_seconds
+from app.core.config import ConfigStore
 from app.core.paths import APP_ROOT, CONTROL_PATH, LOG_PATH, SANDBOX_ROOT, VAULT_PATH
 from app.core.statistics import AgentStatistics
 from app.core.process_lifecycle import ChildProcessSupervisor, create_process_supervisor
+from app.sandbox.bootstrap import read_saved_key
 from app.core.secret_store import (
     protect_secret, unprotect_secret, configure_default_vault,
     unlock_automatic_vault, lock_vault,
@@ -798,19 +800,22 @@ class MainWindow(QMainWindow):
         cards = QHBoxLayout()
         cards.setSpacing(14)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
+        configured_streams = [
+            item for item in (cloud_cfg.get("streams") or [])
+            if isinstance(item, dict) and item.get("enabled", True)
+        ]
         self.github_card = self._card(
             "Потоки", "Настройка в разделе «Потоки»",
-            f"{cloud_cfg.get('repository') or 'Рабочее хранилище не задано'}",
+            f"Подключено потоков: {len(configured_streams)}",
             icon_name="status-active.svg",
         )
         self.sandbox_card = self._card(
             "Локальное выполнение", "Готово", "Задания и работа с файлами",
             icon_name="status-ready.svg",
         )
-        poll_seconds = normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15))
         self.queue_card = self._card(
             "Очередь заданий", "Ожидание",
-            f"Получение заданий каждые {poll_seconds} секунд",
+            "Получение заданий каждые 5 секунд",
             icon_name="status-waiting.svg",
         )
         for card in (self.github_card, self.sandbox_card, self.queue_card):
@@ -869,7 +874,6 @@ class MainWindow(QMainWindow):
         self.streams_page.syncRequested.connect(self._start_workspace_sync)
         self.streams_page.busyChanged.connect(self._on_streams_busy_changed)
         self.streams_page.retryInstructionsRequested.connect(self._retry_instruction_publication)
-        self.streams_page.workerSettingsChanged.connect(self._on_stream_worker_settings_changed)
         self.streams_page.downloadUpdaterRequested.connect(self._download_site_updater)
         self.pages.addWidget(_scrollable_page(self.streams_page, self.pages))
 
@@ -890,10 +894,6 @@ class MainWindow(QMainWindow):
         if hasattr(self, "streams_page"):
             self.streams_page.set_instruction_publication_pending()
         self._publish_cached_instructions()
-
-    def _on_stream_worker_settings_changed(self) -> None:
-        self._request_agent_restart()
-        self.status_label.setText("Общие параметры работы потоков сохранены.")
 
     def _build_voice_page(self) -> None:
         page = QWidget()
@@ -1396,15 +1396,9 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1800, self._start_workspace_sync)
             return
         cloud_cfg = self.config.snapshot().get('cloud_agent', {})
-        try:
-            token_enc = str(cloud_cfg.get('token_enc') or '')
-            primary_token = unprotect_secret(token_enc).strip() if token_enc else ''
-        except Exception as exc:
-            logging.warning('Could not read primary token for workspace sync: %s', exc)
-            primary_token = ''
         self._workspace_sync_busy = True
         self._refresh_global_operation()
-        worker = WorkspaceSyncThread(cloud_cfg, primary_token, self)
+        worker = WorkspaceSyncThread(cloud_cfg, "", self)
         worker.synced.connect(self._on_workspace_sync_succeeded)
         worker.failed.connect(self._on_workspace_sync_failed)
         worker.finished.connect(self._on_workspace_sync_finished)
@@ -1432,12 +1426,18 @@ class MainWindow(QMainWindow):
 
     def _refresh_connection_summary(self) -> None:
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        repository = str(cloud_cfg.get("repository") or APP_REPOSITORY)
-        branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH)
+        streams = [
+            item for item in (cloud_cfg.get("streams") or [])
+            if isinstance(item, dict) and item.get("enabled", True)
+        ]
+        first = streams[0] if streams else {}
+        repository = str(first.get("repository") or "Нет подключённых репозиториев")
+        branch = str(first.get("branch") or "ветка по умолчанию")
+        summary = f"Потоков: {len(streams)}" + (f" · {repository} / {branch}" if streams else "")
         if hasattr(self, "repo_label"):
-            self.repo_label.setText(f"{repository} / {branch}")
+            self.repo_label.setText(summary)
         if hasattr(self, "github_card"):
-            self.github_card.detail_label.setText(f"{repository} / {branch}")
+            self.github_card.detail_label.setText(summary)
 
     def _navigate(self, index: int) -> None:
         if index < 0 or index >= self.pages.count():
@@ -1478,9 +1478,14 @@ class MainWindow(QMainWindow):
         if self.agent_thread and self.agent_thread.isRunning():
             return
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        token_enc = str(cloud_cfg.get("token_enc") or "").strip()
-        repository = str(cloud_cfg.get("repository") or "").strip()
-        if not token_enc or not repository:
+        configured_streams = [
+            item for item in (cloud_cfg.get("streams") or [])
+            if isinstance(item, dict)
+            and item.get("enabled", True)
+            and str(item.get("repository") or "").strip()
+            and str(item.get("token_enc") or "").strip()
+        ]
+        if not configured_streams:
             self.status_label.setText(
                 "Добавь GitHub Token и рабочее хранилище в разделе «Потоки», чтобы запустить получение заданий."
             )
@@ -2438,6 +2443,30 @@ def main() -> int:
         config = ConfigStore()
         if not _unlock_portable_vault(config):
             return 0
+
+        # One-time migration: turn the former primary connection into an ordinary
+        # stream while keeping legacy global fields for rollback/diagnostics.
+        try:
+            cloud_config = config.snapshot().get("cloud_agent", {})
+            legacy_hosting = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
+            migrated_streams = migrate_legacy_stream_records(cloud_config, legacy_hosting)
+            config.save({
+                "cloud_agent": {
+                    "streams": migrated_streams,
+                    "poll_seconds": 5,
+                },
+                "sandbox": {"risk_acknowledged": True},
+            })
+        except Exception as exc:
+            logging.exception("Could not migrate legacy primary stream settings")
+            QMessageBox.critical(
+                None, "Не удалось перенести настройки потоков",
+                "Старые настройки GitHub не были автоматически преобразованы. "
+                "Приложение остановлено, чтобы не запустить обработчик с неполной конфигурацией.\n\n"
+                + str(exc),
+            )
+            return 1
+
         QApplication.instance().setStyleSheet(stylesheet(str(config.snapshot().get("appearance", {}).get("theme") or "light")))
         speech = SpeechNotifier(config, process_supervisor=process_supervisor)
 
