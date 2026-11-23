@@ -1799,6 +1799,7 @@ class MainWindow(QMainWindow):
             return
 
         self._instructions_sync_busy = True
+        self._refresh_global_operation()
         if hasattr(self, "instructions_check_button"):
             self.instructions_check_button.setEnabled(False)
         if hasattr(self, "instructions_progress"):
