@@ -19,11 +19,15 @@ from app.cloud_agent.streams import build_stream_chat_context, site_hostname, va
 from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.repository_sync import RepositorySynchronizer
 from app.core.paths import APP_ROOT, SANDBOX_ROOT
-from app.sandbox.bootstrap import read_saved_key, extract_domain
+from app.sandbox.bootstrap import read_saved_key, extract_domain, save_key, clear_saved_key
 from app.server_components.manager import ServerComponentsSynchronizer
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
-from app.core.secret_store import protect_secret, unprotect_secret, delete_secret_reference
+from app.core.config import (
+    POLL_SLIDER_STEPS, format_poll_seconds, normalize_poll_seconds,
+    poll_seconds_to_slider_position, poll_slider_position_to_seconds,
+)
+from app.core.secret_store import protect_secret, unprotect_secret
 from app.ui.help import help_icon
 
 
@@ -279,87 +283,191 @@ class ServerComponentsSyncThread(QThread):
             self.completed.emit({"ok": False, "error": f"{type(exc).__name__}: {exc}", "results": []})
 
 
+class StreamPrimaryVerifyThread(QThread):
+    completed = Signal(object)
+
+    def __init__(self, token: str, repository: str, branch: str, parent=None):
+        super().__init__(parent)
+        self.token = str(token)
+        self.repository = str(repository)
+        self.branch = str(branch or "")
+
+    def run(self) -> None:
+        client = None
+        try:
+            client = GitHubClient(self.token, self.repository, self.branch or "main")
+            identity = client.verify()
+            if identity.get("private") is not True or not identity.get("can_write"):
+                raise RuntimeError("Нужен приватный репозиторий и разрешение Contents: Read and write.")
+            actual_branch = self.branch or str(identity.get("default_branch") or "main")
+            self.completed.emit({"ok": True, "branch": actual_branch})
+        except Exception as exc:
+            self.completed.emit({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            if client is not None:
+                client.close()
+
+
+class PollIntervalSlider(QWidget):
+    valueChanged = Signal(int)
+    sliderPressed = Signal()
+    sliderReleased = Signal()
+
+    MIN_SECONDS = 5
+    MAX_SECONDS = 3600
+    MAX_POSITION = POLL_SLIDER_STEPS
+
+    def __init__(self, seconds: int = 15, parent=None):
+        super().__init__(parent)
+        self.setObjectName("PollIntervalControl")
+        self.setToolTip("Интервал опроса рабочих хранилищ: от 5 секунд до 1 часа.")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(2, 5, 2, 5)
+        layout.setSpacing(2)
+        value_row = QHBoxLayout()
+        value_row.setContentsMargins(0, 0, 0, 0)
+        value_row.addStretch(1)
+        self.value_label = QLabel(format_poll_seconds(seconds))
+        self.value_label.setObjectName("PollIntervalValue")
+        value_row.addWidget(self.value_label)
+        layout.addLayout(value_row)
+        self.slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.slider.setObjectName("PollIntervalSlider")
+        self.slider.setRange(0, self.MAX_POSITION)
+        self.slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.slider.setTickInterval(50)
+        self.slider.setMinimumHeight(46)
+        self.slider.setTracking(True)
+        layout.addWidget(self.slider)
+        endpoint_row = QHBoxLayout()
+        endpoint_row.setContentsMargins(1, 0, 1, 0)
+        minimum_label = QLabel("5 секунд")
+        minimum_label.setObjectName("PollIntervalEndpoint")
+        maximum_label = QLabel("1 час")
+        maximum_label.setObjectName("PollIntervalEndpoint")
+        endpoint_row.addWidget(minimum_label)
+        endpoint_row.addStretch(1)
+        endpoint_row.addWidget(maximum_label)
+        layout.addLayout(endpoint_row)
+        self.slider.valueChanged.connect(self._on_position_changed)
+        self.slider.sliderPressed.connect(self.sliderPressed)
+        self.slider.sliderReleased.connect(self.sliderReleased)
+        self.setValue(seconds)
+
+    def _on_position_changed(self, position: int) -> None:
+        seconds = poll_slider_position_to_seconds(position, self.MAX_POSITION)
+        self.value_label.setText(format_poll_seconds(seconds))
+        self.valueChanged.emit(seconds)
+
+    def value(self) -> int:
+        return poll_slider_position_to_seconds(self.slider.value(), self.MAX_POSITION)
+
+    def setValue(self, seconds: int) -> None:
+        self.slider.setValue(poll_seconds_to_slider_position(seconds, self.MAX_POSITION))
+        self.value_label.setText(format_poll_seconds(self.value()))
+
+    def isSliderDown(self) -> bool:
+        return self.slider.isSliderDown()
+
+
 class StreamEditDialog(QDialog):
-    def __init__(self, primary_repository: str, primary_branch: str, stream: dict | None = None, parent=None):
+    def __init__(
+        self, primary_repository: str, primary_branch: str,
+        stream: dict | None = None, parent=None, *,
+        primary: bool = False, primary_token_available: bool = False,
+    ):
         super().__init__(parent)
         self.stream = dict(stream or {})
-        self.setWindowTitle("Изменение рабочего потока" if stream else "Добавление рабочего потока")
+        self.primary = bool(primary)
+        self.primary_token_available = bool(primary_token_available)
+        self.setWindowTitle(
+            "Настройки основного потока" if self.primary
+            else ("Изменение рабочего потока" if stream else "Добавление рабочего потока")
+        )
         self.setMinimumWidth(620)
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
         intro = QLabel(
-            "Поток связывает задания ИИ-ассистента с отдельным сайтом и рабочим хранилищем. "
-            "Пустой репозиторий использует основной репозиторий, пустая ветка — ветку по умолчанию."
+            "Укажи доступ к приватному GitHub-хранилищу. Адрес сайта и ключ хостинга необязательны: "
+            "поток может работать только с очередью заданий."
         )
         intro.setWordWrap(True)
         root.addWidget(intro)
 
-        group = QGroupBox("Параметры потока")
+        group = QGroupBox("Основные параметры")
         form = QFormLayout(group)
         form.setContentsMargins(15, 16, 15, 16)
-        self.name_input = QLineEdit(str(self.stream.get("name") or ""))
+        self.name_input = QLineEdit("Основной поток" if self.primary else str(self.stream.get("name") or ""))
         self.name_input.setPlaceholderText("Например: Сайт строительной компании")
-        form.addRow("Название", self.name_input)
+        if self.primary:
+            self.name_input.setReadOnly(True)
+        form.addRow("Название потока", self.name_input)
         self.site_input = QLineEdit(str(self.stream.get("site_url") or ""))
-        self.site_input.setPlaceholderText("https://example.ru")
+        self.site_input.setPlaceholderText("Необязательно — https://example.ru")
         form.addRow("Адрес сайта", self.site_input)
         self.repository_input = QLineEdit(str(self.stream.get("repository") or ""))
-        self.repository_input.setPlaceholderText(f"Пусто — {primary_repository}")
+        self.repository_input.setPlaceholderText(f"например: {primary_repository}")
         form.addRow("Рабочее хранилище", self.repository_input)
         self.create_repository_input = QCheckBox("Создать новый приватный репозиторий GitHub автоматически")
-        self.create_repository_input.setVisible(stream is None)
+        self.create_repository_input.setVisible(not self.primary and stream is None)
         self.create_repository_input.toggled.connect(self._toggle_repository_creation)
         form.addRow("", self.create_repository_input)
         self.branch_input = QLineEdit(str(self.stream.get("branch") or ""))
-        self.branch_input.setPlaceholderText(f"Пусто — основная ветка ({primary_branch})")
+        self.branch_input.setPlaceholderText(f"Пусто — ветка по умолчанию ({primary_branch})")
         form.addRow("Ветка", self.branch_input)
         root.addWidget(group)
 
         access = QGroupBox("Доступы")
         access_form = QFormLayout(access)
         access_form.setContentsMargins(15, 16, 15, 16)
-        self.inherit_token = QCheckBox("Использовать основной токен подключения к облаку")
-        self.inherit_token.setChecked(not bool(self.stream.get("token_enc")))
-        access_form.addRow("Токен доступа", self.inherit_token)
-        self.token_input = QLineEdit()
+        if not self.primary:
+            self.inherit_token = QCheckBox("Использовать основной GitHub Token")
+            self.inherit_token.setChecked(self.primary_token_available and not bool(self.stream.get("token_enc")))
+            self.inherit_token.setEnabled(self.primary_token_available)
+            access_form.addRow("Доступ к очереди", self.inherit_token)
+        self.token_input = QLineEdit(str(self.stream.get("token") or ""))
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.token_input.setPlaceholderText("Необязательно — персональный токен доступа")
-        if self.stream.get("token_enc"):
+        self.token_input.setPlaceholderText(
+            "GitHub Token" if self.primary or not self.primary_token_available
+            else "Необязательно — индивидуальный токен"
+        )
+        if not self.primary and self.stream.get("token_enc"):
             try:
                 self.token_input.setText(unprotect_secret(self.stream["token_enc"]))
             except Exception:
-                pass
-        self.token_input.setEnabled(not self.inherit_token.isChecked())
-        self.inherit_token.toggled.connect(lambda enabled: self.token_input.setEnabled(not enabled))
-        access_form.addRow("Индивидуальный токен", self.token_input)
-        self.site_key_input = QLineEdit()
+                self.token_input.clear()
+        self.token_input.setEnabled(self.primary or not self.inherit_token.isChecked())
+        if not self.primary:
+            self.inherit_token.toggled.connect(lambda enabled: self.token_input.setEnabled(not enabled))
+        access_form.addRow("GitHub Token" if self.primary else "Индивидуальный Token", self.token_input)
+
+        self.site_key_input = QLineEdit(str(self.stream.get("site_key") or ""))
         self.site_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.site_key_input.setPlaceholderText("Единый ключ хостинга, полученный на странице updater.php")
-        legacy_key_enc = (
-            self.stream.get("site_key_enc")
-            or self.stream.get("updater_key_enc")
-            or self.stream.get("handler_key_enc")
-        )
-        if legacy_key_enc:
+        self.site_key_input.setPlaceholderText("Необязательно — единый ключ из updater.php")
+        key_enc = str(self.stream.get("site_key_enc") or "")
+        if key_enc and not self.site_key_input.text():
             try:
-                self.site_key_input.setText(unprotect_secret(legacy_key_enc))
+                self.site_key_input.setText(unprotect_secret(key_enc))
             except Exception:
-                pass
+                self.site_key_input.clear()
         access_form.addRow("Ключ хостинга", self.site_key_input)
-        self.enabled_input = QCheckBox("Поток включён")
-        self.enabled_input.setChecked(bool(self.stream.get("enabled", True)))
-        access_form.addRow("Состояние", self.enabled_input)
+        if not self.primary:
+            self.enabled_input = QCheckBox("Поток включён")
+            self.enabled_input.setChecked(bool(self.stream.get("enabled", True)))
+            access_form.addRow("Состояние", self.enabled_input)
         root.addWidget(access)
 
-        stream_id = self.stream.get("id") or ("stream_" + uuid.uuid4().hex[:10])
+        stream_id = "main" if self.primary else (
+            self.stream.get("id") or ("stream_" + uuid.uuid4().hex[:10])
+        )
         self.id_label = QLabel(f"ID потока: {stream_id}")
         self.id_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.id_label.setObjectName("PageSubtitle")
         root.addWidget(self.id_label)
         note = QLabel(
-            "Для каждого сайта используется один ключ хостинга. Если ключ не указан, "
-            "для этого же домена может применяться ключ из основной вкладки «Подключение»."
+            "Сайт и ключ хостинга можно не указывать. Если заполнить только ключ, адрес сайта будет определён автоматически. "
+            "Если заполнены оба поля, домен ключа должен совпадать с адресом сайта."
         )
         note.setWordWrap(True)
         note.setObjectName("PageSubtitle")
@@ -372,49 +480,83 @@ class StreamEditDialog(QDialog):
         root.addWidget(buttons)
 
     def _toggle_repository_creation(self, enabled: bool) -> None:
-        self.repository_input.setPlaceholderText('Например: my-site-workspace' if enabled else 'Пусто — основной репозиторий')
+        self.repository_input.setPlaceholderText(
+            "Например: my-site-workspace" if enabled else f"Пусто — {self.stream.get('repository') or 'основной репозиторий'}"
+        )
         self.branch_input.setEnabled(not enabled)
-        if enabled: self.branch_input.clear()
+        if enabled:
+            self.branch_input.clear()
 
     def _validate_and_accept(self) -> None:
-        name = self.name_input.text().strip()
+        name = "Основной поток" if self.primary else self.name_input.text().strip()
         if not name or len(name) > 100:
             QMessageBox.warning(self, "Название потока", "Укажи название длиной до 100 символов.")
             return
         try:
-            site_domain = site_hostname(self.site_input.text())
-            create_repository = bool(self.create_repository_input.isChecked())
-            repository_name = self.repository_input.text().strip() if create_repository else ''
-            if create_repository and not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', repository_name):
-                raise ValueError('Укажи имя нового репозитория: латинские буквы, цифры, точка, дефис или подчёркивание.')
-            repository = '' if create_repository else validate_repository(self.repository_input.text(), allow_empty=True)
-            branch = '' if create_repository else validate_branch(self.branch_input.text(), allow_empty=True)
-            stream_id = validate_stream_id(self.stream.get("id") or self.id_label.text().split(": ", 1)[-1])
+            site_url = self.site_input.text().strip()
+            site_domain = site_hostname(site_url)
+            create_repository = bool(self.create_repository_input.isChecked()) if not self.primary else False
+            repository_name = self.repository_input.text().strip() if create_repository else ""
+            if create_repository and not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", repository_name):
+                raise ValueError("Укажи имя нового репозитория: латинские буквы, цифры, точка, дефис или подчёркивание.")
+            repository = validate_repository(
+                self.repository_input.text(), allow_empty=not self.primary and not create_repository
+            ) if not create_repository else ""
+            branch = validate_branch(self.branch_input.text(), allow_empty=True) if not create_repository else ""
+            stream_id = "main" if self.primary else validate_stream_id(
+                self.stream.get("id") or self.id_label.text().split(": ", 1)[-1]
+            )
         except ValueError as exc:
             QMessageBox.warning(self, "Проверь параметры потока", str(exc))
             return
-        token = "" if self.inherit_token.isChecked() else self.token_input.text().strip()
-        if token and len(token) < 20:
-            QMessageBox.warning(self, "Токен доступа", "Индивидуальный токен слишком короткий.")
-            return
+
+        token = self.token_input.text().strip()
+        if self.primary:
+            if len(token) < 20:
+                QMessageBox.warning(self, "GitHub Token", "Укажи действующий GitHub Token длиной не менее 20 символов.")
+                return
+            if not repository:
+                QMessageBox.warning(self, "Рабочее хранилище", "Укажи приватный репозиторий в формате владелец/проект.")
+                return
+        else:
+            inherited = self.inherit_token.isChecked()
+            if not inherited and token and len(token) < 20:
+                QMessageBox.warning(self, "GitHub Token", "Индивидуальный GitHub Token слишком короткий.")
+                return
+            if not inherited and not token and not self.primary_token_available:
+                QMessageBox.warning(self, "GitHub Token", "Укажи индивидуальный GitHub Token или сначала настрой основной поток.")
+                return
+
         site_key = self.site_key_input.text().strip()
         try:
             if site_key:
                 key_domain = extract_domain(site_key)
-                if not site_domain or key_domain != site_domain:
-                    raise ValueError("Ключ хостинга должен относиться к домену, указанному в поле «Адрес сайта».")
+                if site_domain and key_domain != site_domain:
+                    raise ValueError("Ключ хостинга относится к домену, отличающемуся от адреса сайта.")
+                if not site_domain:
+                    site_url = f"https://{key_domain}"
+                    site_domain = key_domain
         except ValueError as exc:
-            QMessageBox.warning(self, "Проверь ключи сайта", str(exc))
+            QMessageBox.warning(self, "Проверь ключ хостинга", str(exc))
             return
-        self.stream_data = {
-            "id": stream_id, "name": name, "site_url": self.site_input.text().strip(),
-            "repository": repository, "branch": branch,
-            "token_enc": protect_secret(token) if token else "",
-            "site_key_enc": protect_secret(site_key) if site_key else "",
-            "enabled": self.enabled_input.isChecked(),
-            "create_repository": create_repository,
-            "repository_name": repository_name,
-        }
+
+        if self.primary:
+            self.stream_data = {
+                "id": "main", "name": name, "site_url": site_url,
+                "repository": repository, "branch": branch,
+                "token": token, "site_key": site_key,
+            }
+        else:
+            inherited = self.inherit_token.isChecked()
+            self.stream_data = {
+                "id": stream_id, "name": name, "site_url": site_url,
+                "repository": repository, "branch": branch,
+                "token_enc": protect_secret(token) if token and not inherited else "",
+                "site_key_enc": protect_secret(site_key) if site_key else "",
+                "enabled": self.enabled_input.isChecked(),
+                "create_repository": create_repository,
+                "repository_name": repository_name,
+            }
         self.accept()
 
 
