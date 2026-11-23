@@ -1187,14 +1187,17 @@ class StreamsPage(QWidget):
             updated.pop('create_repository', None)
             updated.pop('repository_name', None)
             canonical_ref = str(updated.get("site_key_enc") or "")
-            for legacy_ref in legacy_key_refs:
-                if legacy_ref and legacy_ref != canonical_ref:
-                    delete_secret_reference(legacy_ref)
             records[row - 1] = updated
             try:
                 self._save_records(records)
             except Exception as exc:
                 QMessageBox.critical(self, "Не удалось сохранить поток", str(exc))
+                return
+            # Remove legacy vault entries only after the new record was saved,
+            # so a failed config write never leaves a dangling secret reference.
+            for legacy_ref in legacy_key_refs:
+                if legacy_ref and legacy_ref != canonical_ref:
+                    delete_secret_reference(legacy_ref)
 
     def _remove(self) -> None:
         row = self.list_widget.currentRow()
