@@ -640,7 +640,7 @@ def test_stream_page_action_rows_have_breathing_room_and_pixel_scroll_modes():
     page = StreamsPage(ConfigStub())
     assert page.list_widget.minimumHeight() == 190
     assert page.list_widget.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
-    assert page.list_widget.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    assert page.list_widget.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
     assert page.action_panel.layout().contentsMargins().top() >= 6
     assert page.action_panel.layout().spacing() >= 8
     assert page.copy_button.minimumHeight() >= 36
@@ -652,7 +652,7 @@ def test_agent_secret_table_is_bounded_and_the_remove_glyph_has_no_outline():
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QPushButton
     from app.ui.agents import AgentEditDialog
 
     app = QApplication.instance() or QApplication([])
@@ -672,15 +672,17 @@ def test_agent_secret_table_is_bounded_and_the_remove_glyph_has_no_outline():
     }
     dialog = AgentEditDialog({}, profile)
     table = dialog.secrets_table
-    remove_button = table.cellWidget(0, 3)
-    assert table.maximumHeight() == 236
+    remove_cell = table.cellWidget(0, 3)
+    remove_button = remove_cell.findChild(QPushButton, "AgentSecretRemoveButton")
+    assert table.maximumHeight() == 300
     assert table.verticalScrollBarPolicy().name == "ScrollBarAsNeeded"
     assert table.horizontalScrollBarPolicy().name == "ScrollBarAsNeeded"
     assert table.columnWidth(0) == 142
     assert table.columnWidth(1) == 154
-    assert table.columnWidth(3) == 32
+    assert table.columnWidth(3) == 36
+    assert table.rowHeight(0) == 54
     assert remove_button is not None and remove_button.isFlat()
-    assert remove_button.width() == 28
+    assert remove_button.width() == 26
     assert "QPushButton#AgentSecretRemoveButton" in stylesheet("light")
     assert "border: 0" in stylesheet("light").split("QPushButton#AgentSecretRemoveButton", 1)[1].split("QPushButton#AgentSecretAddButton", 1)[0]
     dialog.close()
@@ -758,9 +760,9 @@ def test_voice_events_use_full_width_rows_inside_scrollable_pages():
     start = source.index('events_group = QGroupBox("Какие события озвучивать")')
     end = source.index('card_layout.addWidget(events_group)', start)
     events = source[start:end]
-    assert "events_layout = QVBoxLayout(events_group)" in events
-    assert "events_layout.addWidget(control)" in events
-    assert "events_layout = QGridLayout(events_group)" not in events
+    assert "events_layout = QGridLayout(events_group)" in events
+    assert "events_layout.addWidget(control, index if index < 4 else index - 4, 0 if index < 4 else 1)" in events
+    assert "events_layout = QVBoxLayout(events_group)" not in events
     assert "self.pages.addWidget(_scrollable_page(page, self.pages))" in source
 
 
