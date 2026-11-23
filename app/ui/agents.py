@@ -362,7 +362,12 @@ class AgentsPage(QWidget):
         self.list_widget.currentRowChanged.connect(self._update_actions)
         root.addWidget(self.list_widget, 1)
 
-        actions = QHBoxLayout()
+        actions = QVBoxLayout()
+        actions.setSpacing(6)
+        primary_actions = QHBoxLayout()
+        primary_actions.setSpacing(6)
+        secondary_actions = QHBoxLayout()
+        secondary_actions.setSpacing(6)
         self.add_button = QPushButton("Добавить агента")
         self.add_button.setProperty("primary", True)
         self.add_button.clicked.connect(self._add)
@@ -396,12 +401,16 @@ class AgentsPage(QWidget):
         self.import_button.setToolTip("Импортировать агента из файла .cagent")
         self.import_button.setAccessibleName("Импорт агента")
         self.import_button.clicked.connect(self._import)
-        for button in (self.add_button, self.edit_button, self.toggle_button, self.remove_button, self.open_code_button, self.copy_button):
+        for button in (self.add_button, self.edit_button, self.toggle_button, self.open_code_button, self.copy_button):
             button.setMinimumHeight(38)
-            actions.addWidget(button)
-        actions.addStretch(1)
-        actions.addWidget(self.export_button)
-        actions.addWidget(self.import_button)
+            primary_actions.addWidget(button)
+        primary_actions.addStretch(1)
+        secondary_actions.addStretch(1)
+        for button in (self.remove_button, self.export_button, self.import_button):
+            button.setIconSize(QSize(18, 18))
+            secondary_actions.addWidget(button)
+        actions.addLayout(primary_actions)
+        actions.addLayout(secondary_actions)
         root.addLayout(actions)
 
         self.status = QLabel()
