@@ -1495,6 +1495,8 @@ class MainWindow(QMainWindow):
         self._request_agent_restart()
         self.status_label.setText("Настройки потоков сохранены. Перезапускаю обработчик очередей…")
         self._publish_cached_instructions()
+        if hasattr(self, "streams_page"):
+            QTimer.singleShot(1800, lambda: self.streams_page._sync_server_components(silent=True))
 
     def _retry_instruction_publication(self) -> None:
         if hasattr(self, "streams_page"):

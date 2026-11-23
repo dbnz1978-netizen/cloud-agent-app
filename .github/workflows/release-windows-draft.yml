@@ -11,6 +11,7 @@ on:
       - 'CloudAgentUpdater.spec'
       - 'build.bat'
       - 'app/**'
+      - 'server_components/**'
       - 'sandbox/**'
       - 'scripts/**'
       # Keep release validation in sync with UI and application regression tests.
@@ -120,6 +121,13 @@ jobs:
           CI: '1'
           CLOUD_AGENT_BUILD_OUTPUT_DIR: ${{ github.workspace }}\dist\CloudAgent_Portable
         run: build.bat
+
+      - name: Verify bundled DCH server components
+        if: steps.guard.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          $componentRoot = Join-Path $env:GITHUB_WORKSPACE 'dist/CloudAgent_Portable/_internal/server_components/dch_site_handler'
+          python scripts/validate_server_component_bundle.py --root $componentRoot
 
       - name: Package source, EXE and checksums
         if: steps.guard.outputs.skip != 'true'

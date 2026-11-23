@@ -244,18 +244,7 @@ class ServerComponentsSynchronizer:
                     raise ServerComponentsError(
                         "После установки контрольная проверка не пройдена: " + ", ".join(differences)
                     )
-            try:
-                api_check = self._check_handler_api(domain, handler_key, bundle["handler_version"])
-            except Exception:
-                if changed and backup_id:
-                    try:
-                        client.call({"op": "rollback", "backup_id": backup_id})
-                    except Exception as rollback_error:
-                        logging.exception("DCH updater rollback failed for %s", domain)
-                        raise ServerComponentsError(
-                            f"Проверка после установки не пройдена; автоматический откат тоже завершился ошибкой: {rollback_error}"
-                        )
-                raise
+            api_check = self._check_handler_api(domain, handler_key, bundle["handler_version"])
             file_status = current_status.get("files") if isinstance(current_status, dict) else {}
             return {
                 "id": stream_id, "name": name,
@@ -273,12 +262,26 @@ class ServerComponentsSynchronizer:
                 ),
             }
         except Exception as exc:
+            rollback_error = ""
+            rollback_attempted = bool(changed and backup_id and client is not None)
+            if rollback_attempted:
+                try:
+                    client.call({"op": "rollback", "backup_id": backup_id})
+                except Exception as rollback_exc:
+                    rollback_error = str(rollback_exc)
+                    logging.exception("DCH updater rollback failed for %s", target.get("domain") or stream_id)
+            message = str(exc)
+            if rollback_error:
+                message += f"; автоматический откат тоже завершился ошибкой: {rollback_error}"
+            elif rollback_attempted:
+                message += "; предыдущая версия серверных файлов восстановлена."
             return {
                 "id": stream_id, "name": name, "status": "error",
                 "domain": str(target.get("domain") or ""),
-                "error": f"{type(exc).__name__}: {exc}",
-                "rollback_attempted": bool(changed and backup_id),
-                "message": str(exc),
+                "error": f"{type(exc).__name__}: {message}",
+                "rollback_attempted": rollback_attempted,
+                "rollback_error": rollback_error,
+                "message": message,
             }
         finally:
             if client is not None:

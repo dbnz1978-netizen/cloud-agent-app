@@ -10,6 +10,30 @@ sandbox_files = (
 datas = [(f"sandbox/{name}", "sandbox") for name in sandbox_files]
 # Loaded from disk relative to app.sandbox.controller.__file__ by the shared-service launcher.
 datas += [("app/sandbox/shared_service.py", "app/sandbox")]
+# Ship the exact PHP package which the runtime synchronizer installs on hosting.
+dch_component_files = (
+    "manifest.json",
+    "VERSION",
+    "README_RU.md",
+    "handler/handler.php",
+    "handler/handler_security.php",
+    "handler/allowed_site_paths.example.json",
+    "handler/README_handler_storage.txt",
+    "updater/dch-updater.php",
+    "docs/API_V2_RU.md",
+    "docs/INSTALL_HOSTING_RU.md",
+    "docs/API_V2_CONTRACT_RU.md",
+    "docs/DB_SAFE_OPERATIONS_RU.md",
+    "database/install_idempotency.sql",
+)
+dch_component_root = "server_components/dch_site_handler"
+datas += [
+    (
+        f"{dch_component_root}/{name}",
+        f"{dch_component_root}/{name.rpartition('/')[0]}".rstrip("/"),
+    )
+    for name in dch_component_files
+]
 icon_names = ("overview.svg", "agents.svg", "streams.svg", "sync.svg", "instructions.svg", "instructions-white.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg", "update.svg")
 datas += [(f"app/ui/icons/{name}", "app/ui/icons") for name in icon_names]
 datas += [("VERSION", ".")]

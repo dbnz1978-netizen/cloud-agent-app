@@ -37,6 +37,47 @@ try {
     @rmdir($firstRoot);
 }
 
+$previousPrivateDir = getenv('DCH_HANDLER_PRIVATE_DIR');
+$storageBase = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-site-' . bin2hex(random_bytes(8));
+$externalStore = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-external-' . bin2hex(random_bytes(8));
+mkdir($storageBase, 0700, true);
+putenv('DCH_HANDLER_PRIVATE_DIR=' . $externalStore);
+try {
+    $resolvedExternal = dchu_private_directory($storageBase);
+    dchu_test($resolvedExternal === realpath($externalStore), 'updater did not use the existing external private-store convention');
+    $externalMode = fileperms($resolvedExternal);
+    dchu_test(($externalMode & 0077) === 0, 'external private storage permissions are too broad');
+} finally {
+    putenv('DCH_HANDLER_PRIVATE_DIR');
+    foreach (glob($externalStore . DIRECTORY_SEPARATOR . '.*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    @rmdir($externalStore);
+    @rmdir($storageBase);
+    if (is_string($previousPrivateDir) && $previousPrivateDir !== '') {
+        putenv('DCH_HANDLER_PRIVATE_DIR=' . $previousPrivateDir);
+    }
+}
+
+$internalBase = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-internal-site-' . bin2hex(random_bytes(8));
+mkdir($internalBase, 0700, true);
+$realBase = realpath($internalBase);
+$internalStore = $realBase . DIRECTORY_SEPARATOR . '.deepseekchat-private-' . substr(hash('sha256', $realBase), 0, 16);
+mkdir($internalStore, 0700, true);
+$internalMarker = "DCH_PRIVATE_HTTP_BLOCK_V1\n" . hash('sha256', $internalStore . "\n" . $realBase) . "\n";
+file_put_contents($internalStore . DIRECTORY_SEPARATOR . '.handler-private-http-verified', $internalMarker);
+file_put_contents($internalStore . DIRECTORY_SEPARATOR . '.htaccess', "Require all denied\nDeny from all\n");
+@chmod($internalStore, 0700);
+@chmod($internalStore . DIRECTORY_SEPARATOR . '.handler-private-http-verified', 0600);
+@chmod($internalStore . DIRECTORY_SEPARATOR . '.htaccess', 0600);
+try {
+    $resolvedInternal = dchu_private_directory($internalBase);
+    dchu_test($resolvedInternal === realpath($internalStore), 'updater did not reuse an already verified internal private store');
+} finally {
+    foreach (glob($internalStore . DIRECTORY_SEPARATOR . '*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    foreach (glob($internalStore . DIRECTORY_SEPARATOR . '.*') ?: [] as $file) { if (is_file($file)) { unlink($file); } }
+    @rmdir($internalStore);
+    @rmdir($internalBase);
+}
+
 $packageRoot = dirname(__DIR__);
 $webRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-deploy-' . bin2hex(random_bytes(8));
 $privateRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dchu-private-' . bin2hex(random_bytes(8));

@@ -351,7 +351,7 @@ class StreamEditDialog(QDialog):
             QMessageBox.warning(self, "Название потока", "Укажи название длиной до 100 символов.")
             return
         try:
-            site_hostname(self.site_input.text())
+            site_domain = site_hostname(self.site_input.text())
             create_repository = bool(self.create_repository_input.isChecked())
             repository_name = self.repository_input.text().strip() if create_repository else ''
             if create_repository and not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', repository_name):
@@ -367,12 +367,22 @@ class StreamEditDialog(QDialog):
             QMessageBox.warning(self, "Токен доступа", "Индивидуальный токен слишком короткий.")
             return
         handler_key = self.handler_input.text().strip()
+        updater_key = self.updater_input.text().strip()
+        try:
+            for label, candidate in (("Ключ обработчика", handler_key), ("Ключ DCH Updater", updater_key)):
+                if candidate:
+                    candidate_domain = extract_domain(candidate)
+                    if not site_domain or candidate_domain != site_domain:
+                        raise ValueError(f"{label} должен относиться к домену, указанному в поле «Адрес сайта».")
+        except ValueError as exc:
+            QMessageBox.warning(self, "Проверь ключи сайта", str(exc))
+            return
         self.stream_data = {
             "id": stream_id, "name": name, "site_url": self.site_input.text().strip(),
             "repository": repository, "branch": branch,
             "token_enc": protect_secret(token) if token else "",
             "handler_key_enc": protect_secret(handler_key) if handler_key else "",
-            "updater_key_enc": protect_secret(self.updater_input.text().strip()) if self.updater_input.text().strip() else "",
+            "updater_key_enc": protect_secret(updater_key) if updater_key else "",
             "enabled": self.enabled_input.isChecked(),
             "create_repository": create_repository,
             "repository_name": repository_name,
@@ -901,11 +911,7 @@ class StreamsPage(QWidget):
             f"Серверные компоненты: обновлено — {updated}, уже актуальны — {current}, "
             f"требуют настройки — {setup}, ошибок — {errors}."
         )
-        details = summary + ("
-
-" + "
-".join(lines) if lines else "
-Нет подключённых сайтов.")
+        details = summary + ("\n\n" + "\n".join(lines) if lines else "\nНет подключённых сайтов.")
         self.server_components_status.setText(summary)
         self.status.setText(summary)
         logging.info("DCH server components check: %s", details.replace("\n", " | "))

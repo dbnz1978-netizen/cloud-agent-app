@@ -101,6 +101,211 @@ function dchu_validate_key(string $key): string
     return $domain;
 }
 
+function dchu_verify_internal_private_http_block(string $baseDir, string $privateDir): void
+{
+    if (!dchu_is_https()) {
+        throw new RuntimeException('Для проверки внутреннего хранилища требуется HTTPS.');
+    }
+    $domain = dchu_domain_from_host();
+    $ip = gethostbyname($domain);
+    if (!is_string($ip) || $ip === $domain
+        || filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+        throw new RuntimeException('Не удалось определить публичный IPv4-адрес сайта для проверки закрытого хранилища.');
+    }
+    $base = realpath($baseDir);
+    $realDir = realpath($privateDir);
+    if ($base === false || $realDir === false
+        || !str_starts_with(rtrim($realDir, DIRECTORY_SEPARATOR), rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)
+        || $realDir === $base) {
+        throw new RuntimeException('Внутреннее хранилище находится вне ожидаемого каталога сайта.');
+    }
+    $relative = str_replace(DIRECTORY_SEPARATOR, '/', ltrim(substr($realDir, strlen($base)), DIRECTORY_SEPARATOR));
+    if ($relative === '' || strpos($relative, '..') !== false) {
+        throw new RuntimeException('Не удалось сформировать путь проверки внутреннего хранилища.');
+    }
+    $scriptName = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_NAME'] ?? '/dch-updater.php'));
+    $scriptDir = dirname($scriptName);
+    $scriptPrefix = ($scriptDir === '.' || $scriptDir === '/' || $scriptDir === '\\')
+        ? '' : '/' . trim($scriptDir, '/');
+    $extensions = ['key', 'log', 'bak', 'tmp', 'php'];
+    $probeFiles = [];
+    try {
+        foreach ($extensions as $extension) {
+            $name = 'dchu-access-probe-' . bin2hex(random_bytes(10)) . '.' . $extension;
+            $path = $realDir . DIRECTORY_SEPARATOR . $name;
+            $token = 'DCH_UPDATER_PRIVATE_PROBE_' . bin2hex(random_bytes(24));
+            $body = $extension === 'php'
+                ? "<?php header('Content-Type: text/plain'); echo '" . $token . "'; exit;\n"
+                : $token;
+            if (@file_put_contents($path, $body, LOCK_EX) === false || !@chmod($path, 0644)) {
+                @unlink($path);
+                throw new RuntimeException('Не удалось создать проверочный файл .' . $extension . ' во внутреннем хранилище.');
+            }
+            $probeFiles[] = ['path' => $path, 'name' => $name, 'token' => $token];
+        }
+        foreach ($probeFiles as $probe) {
+            $segments = array_merge(
+                array_filter(explode('/', trim($scriptPrefix, '/')), static fn($v) => $v !== ''),
+                explode('/', $relative),
+                [$probe['name']]
+            );
+            $requestPath = '/' . implode('/', array_map('rawurlencode', $segments));
+            $status = 0;
+            $body = '';
+            if (function_exists('curl_init')) {
+                $ch = curl_init('https://' . $domain . $requestPath);
+                if ($ch === false) {
+                    throw new RuntimeException('Не удалось инициализировать HTTPS-проверку закрытого хранилища.');
+                }
+                curl_setopt_array($ch, [
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_FOLLOWLOCATION => false,
+                    CURLOPT_MAXREDIRS => 0,
+                    CURLOPT_CONNECTTIMEOUT => 6,
+                    CURLOPT_TIMEOUT => 8,
+                    CURLOPT_SSL_VERIFYPEER => true,
+                    CURLOPT_SSL_VERIFYHOST => 2,
+                    CURLOPT_RESOLVE => [$domain . ':443:' . $ip],
+                    CURLOPT_PROXY => '',
+                    CURLOPT_HTTPHEADER => ['Cache-Control: no-cache', 'Accept: text/plain'],
+                    CURLOPT_USERAGENT => 'DCH-Updater-Private-Storage-Check/1.0',
+                    CURLOPT_MAXFILESIZE => 8192,
+                ]);
+                $responseBody = curl_exec($ch);
+                $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $curlError = curl_error($ch);
+                curl_close($ch);
+                if (!is_string($responseBody) || $status === 0 || strlen($responseBody) > 8192) {
+                    throw new RuntimeException('Не удалось проверить HTTP-защиту внутреннего хранилища: ' . ($curlError ?: 'пустой или слишком большой ответ') . '.');
+                }
+                $body = $responseBody;
+            } elseif (function_exists('stream_socket_client')) {
+                $context = stream_context_create(['ssl' => [
+                    'verify_peer' => true, 'verify_peer_name' => true,
+                    'peer_name' => $domain, 'SNI_enabled' => true,
+                    'SNI_server_name' => $domain, 'allow_self_signed' => false,
+                ]]);
+                $errno = 0;
+                $errstr = '';
+                $socket = @stream_socket_client('tls://' . $ip . ':443', $errno, $errstr, 6, STREAM_CLIENT_CONNECT, $context);
+                if (!is_resource($socket)) {
+                    throw new RuntimeException('Не удалось подключиться для HTTPS-проверки закрытого хранилища: ' . ($errstr ?: 'соединение недоступно'));
+                }
+                try {
+                    stream_set_timeout($socket, 8);
+                    $request = "GET {$requestPath} HTTP/1.1\r\n"
+                        . "Host: {$domain}\r\nUser-Agent: DCH-Updater-Private-Storage-Check/1.0\r\n"
+                        . "Accept: text/plain\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                    if (@fwrite($socket, $request) === false) {
+                        throw new RuntimeException('Не удалось отправить HTTPS-проверку закрытого хранилища.');
+                    }
+                    $response = '';
+                    while (!feof($socket) && strlen($response) <= 8192) {
+                        $part = @fread($socket, 2048);
+                        if ($part === false || $part === '') {
+                            $meta = stream_get_meta_data($socket);
+                            if (!empty($meta['timed_out'])) {
+                                throw new RuntimeException('Истекло время HTTPS-проверки закрытого хранилища.');
+                            }
+                            break;
+                        }
+                        $response .= $part;
+                    }
+                    if (!preg_match('/\AHTTP\/\d(?:\.\d)?\s+(\d{3})\b/', $response, $match)) {
+                        throw new RuntimeException('Веб-сервер не вернул корректный HTTP-статус при проверке хранилища.');
+                    }
+                    $status = (int) $match[1];
+                    $separator = strpos($response, "\r\n\r\n");
+                    $body = $separator === false ? '' : substr($response, $separator + 4);
+                } finally {
+                    @fclose($socket);
+                }
+            } else {
+                throw new RuntimeException('Хостинг отключил cURL и stream_socket_client; нельзя проверить HTTP-защиту внутреннего хранилища.');
+            }
+            if (($status !== 403 && $status !== 404) || str_contains($body, $probe['token'])) {
+                throw new RuntimeException('Веб-сервер не подтвердил блокировку внутреннего хранилища для файла .' . pathinfo($probe['name'], PATHINFO_EXTENSION) . ' (HTTP ' . $status . ').');
+            }
+        }
+    } finally {
+        foreach ($probeFiles as $probe) {
+            if (is_file($probe['path']) && !is_link($probe['path'])) {
+                @unlink($probe['path']);
+            }
+        }
+    }
+}
+
+function dchu_prepare_internal_private_directory(string $baseDir, string $base): string
+{
+    $name = '.deepseekchat-private-' . substr(hash('sha256', $base), 0, 16);
+    $directory = $base . DIRECTORY_SEPARATOR . $name;
+    if (is_link($directory)) {
+        throw new RuntimeException('Внутреннее закрытое хранилище является символической ссылкой.');
+    }
+    if (!is_dir($directory) && !@mkdir($directory, 0700, true) && !is_dir($directory)) {
+        throw new RuntimeException('Не удалось создать закрытое хранилище внутри сайта.');
+    }
+    if (!@chmod($directory, 0700)) {
+        throw new RuntimeException('Не удалось установить права 0700 для внутреннего хранилища.');
+    }
+    $real = realpath($directory);
+    $mode = $real !== false ? @fileperms($real) : false;
+    if ($real === false || $real === $base || $mode === false || (($mode & 0077) !== 0)
+        || !str_starts_with(rtrim($real, DIRECTORY_SEPARATOR), rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
+        throw new RuntimeException('Внутреннее хранилище не имеет безопасных прав или расположения.');
+    }
+    $htaccess = $real . DIRECTORY_SEPARATOR . '.htaccess';
+    if (is_link($htaccess)) {
+        throw new RuntimeException('Файл .htaccess внутреннего хранилища является символической ссылкой.');
+    }
+    $rules = is_file($htaccess) ? (string) @file_get_contents($htaccess) : '';
+    if (!str_contains($rules, 'Require all denied') || !str_contains($rules, 'Deny from all')) {
+        $rules = rtrim($rules) . "\n\n# DCH private storage: deny all HTTP access\nRequire all denied\nDeny from all\n";
+        $tmp = @tempnam($real, '.dchu-deny-');
+        if ($tmp === false || @file_put_contents($tmp, $rules, LOCK_EX) === false
+            || !@chmod($tmp, 0600) || !@rename($tmp, $htaccess)) {
+            if (is_string($tmp) && is_file($tmp)) { @unlink($tmp); }
+            throw new RuntimeException('Не удалось записать правила запрета Apache для внутреннего хранилища.');
+        }
+    }
+    $index = $real . DIRECTORY_SEPARATOR . 'index.php';
+    if (is_link($index)) {
+        throw new RuntimeException('Индексный файл внутреннего хранилища является символической ссылкой.');
+    }
+    if (!is_file($index)) {
+        if (@file_put_contents($index, "<?php http_response_code(404); header('Cache-Control: no-store'); exit;\n", LOCK_EX) === false) {
+            throw new RuntimeException('Не удалось создать защитный индекс внутреннего хранилища.');
+        }
+    }
+    @chmod($index, 0600);
+    $webConfig = $real . DIRECTORY_SEPARATOR . 'web.config';
+    if (is_link($webConfig)) {
+        throw new RuntimeException('Файл web.config внутреннего хранилища является символической ссылкой.');
+    }
+    if (!is_file($webConfig)) {
+        $xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration><system.webServer><security><authorization><remove users=\"*\" roles=\"\" verbs=\"\" /><add accessType=\"Deny\" users=\"*\" /></authorization></security></system.webServer></configuration>\n";
+        if (@file_put_contents($webConfig, $xml, LOCK_EX) === false) {
+            throw new RuntimeException('Не удалось создать правила запрета IIS для внутреннего хранилища.');
+        }
+        @chmod($webConfig, 0644);
+    }
+    $marker = $real . DIRECTORY_SEPARATOR . '.handler-private-http-verified';
+    $expected = "DCH_PRIVATE_HTTP_BLOCK_V1\n" . hash('sha256', $real . "\n" . $base) . "\n";
+    $verified = !is_link($marker) && is_file($marker)
+        && hash_equals($expected, (string) @file_get_contents($marker));
+    if (!$verified) {
+        dchu_verify_internal_private_http_block($baseDir, $real);
+        $tmp = @tempnam($real, '.dchu-verify-');
+        if ($tmp === false || @file_put_contents($tmp, $expected, LOCK_EX) === false
+            || !@chmod($tmp, 0600) || !@rename($tmp, $marker)) {
+            if (is_string($tmp) && is_file($tmp)) { @unlink($tmp); }
+            throw new RuntimeException('Не удалось сохранить отметку проверки HTTP-защиты внутреннего хранилища.');
+        }
+    }
+    return $real;
+}
+
 function dchu_private_directory(string $baseDir): string
 {
     $base = realpath($baseDir);
@@ -108,67 +313,57 @@ function dchu_private_directory(string $baseDir): string
         throw new RuntimeException('Не удалось определить корневой каталог сайта.');
     }
     $suffix = substr(hash('sha256', $base), 0, 16);
+    $internal = $base . DIRECTORY_SEPARATOR . '.deepseekchat-private-' . $suffix;
+    $internalEstablished = is_dir($internal) && !is_link($internal)
+        && (is_file($internal . DIRECTORY_SEPARATOR . 'handler_api.key')
+            || is_file($internal . DIRECTORY_SEPARATOR . '.handler-key-bootstrap.used')
+            || is_file($internal . DIRECTORY_SEPARATOR . '.handler-private-http-verified'));
+    if ($internalEstablished) {
+        return dchu_prepare_internal_private_directory($baseDir, $base);
+    }
+
     $configured = trim((string) getenv('DCH_HANDLER_PRIVATE_DIR'));
     $external = $configured !== '' ? $configured
         : dirname($base) . DIRECTORY_SEPARATOR . '.deepseekchat-handler-' . $suffix;
-    $external = rtrim($external, DIRECTORY_SEPARATOR);
-    $inside = static function (string $candidate, string $root): bool {
-        $candidate = rtrim($candidate, DIRECTORY_SEPARATOR);
-        $root = rtrim($root, DIRECTORY_SEPARATOR);
-        return $candidate === $root || str_starts_with($candidate, $root . DIRECTORY_SEPARATOR);
-    };
-    $isAbsolute = $external !== '' && ($external[0] === DIRECTORY_SEPARATOR
-        || preg_match('/^[A-Za-z]:[\\\\\/]/', $external));
-    if ($isAbsolute && !$inside($external, $base)) {
+    $isAbsolute = $external !== '' && (
+        $external[0] === DIRECTORY_SEPARATOR
+        || (DIRECTORY_SEPARATOR === '\\' && preg_match('/^[A-Za-z]:[\\\\\/]/', $external))
+    );
+    if (!$isAbsolute) {
+        $external = dirname($base) . DIRECTORY_SEPARATOR . '.deepseekchat-handler-' . $suffix;
+    }
+    try {
+        if (is_link($external)) {
+            throw new RuntimeException('Внешнее закрытое хранилище является символической ссылкой.');
+        }
         if (!is_dir($external) && !@mkdir($external, 0700, true) && !is_dir($external)) {
-            $external = '';
+            throw new RuntimeException('Хостинг не разрешает создать внешнее закрытое хранилище.');
         }
-        if ($external !== '' && !is_link($external)) {
-            $real = realpath($external);
-            if ($real !== false && !$inside($real, $base) && is_writable($real) && is_readable($real)) {
-                @chmod($real, 0700);
-                $probe = $real . DIRECTORY_SEPARATOR . '.dchu-write-' . bin2hex(random_bytes(6));
-                if (@file_put_contents($probe, "ok\n", LOCK_EX) !== false) {
-                    @chmod($probe, 0600);
-                    @unlink($probe);
-                    return $real;
-                }
-            }
+        if (!@chmod($external, 0700)) {
+            throw new RuntimeException('Не удалось установить права 0700 для внешнего хранилища.');
         }
-    }
-
-    // Match the established DCH fallback directory and keep it outside ordinary
-    // Site Files API access. The existing handler uses the same directory name.
-    $internal = $base . DIRECTORY_SEPARATOR . '.deepseekchat-private-' . $suffix;
-    if (is_link($internal)) {
-        throw new RuntimeException('Внутреннее закрытое хранилище является символической ссылкой.');
-    }
-    if (!is_dir($internal) && !@mkdir($internal, 0700, true) && !is_dir($internal)) {
-        throw new RuntimeException('Не удалось создать закрытое хранилище обновлятора.');
-    }
-    @chmod($internal, 0700);
-    $deny = $internal . DIRECTORY_SEPARATOR . '.htaccess';
-    $denyText = "Require all denied\nDeny from all\n";
-    if (!is_file($deny) || !str_contains((string) @file_get_contents($deny), 'Require all denied')) {
-        $tmp = @tempnam($internal, '.deny-');
-        if ($tmp === false || @file_put_contents($tmp, $denyText, LOCK_EX) === false
-            || !@chmod($tmp, 0600) || !@rename($tmp, $deny)) {
-            if (is_string($tmp) && is_file($tmp)) { @unlink($tmp); }
-            throw new RuntimeException('Не удалось закрыть внутреннее хранилище от HTTP-доступа.');
+        $realExternal = realpath($external);
+        $mode = $realExternal !== false ? @fileperms($realExternal) : false;
+        if ($realExternal === false || $mode === false || (($mode & 0077) !== 0)
+            || $realExternal === $base
+            || str_starts_with(rtrim($realExternal, DIRECTORY_SEPARATOR), rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)
+            || is_link($external)) {
+            throw new RuntimeException('Внешнее хранилище должно быть закрытым и находиться за пределами корня сайта.');
         }
+        $probe = $realExternal . DIRECTORY_SEPARATOR . '.dchu-write-' . bin2hex(random_bytes(8));
+        $probeContent = bin2hex(random_bytes(24));
+        if (@file_put_contents($probe, $probeContent . "\n", LOCK_EX) === false
+            || !@chmod($probe, 0600)
+            || !hash_equals($probeContent, trim((string) @file_get_contents($probe)))) {
+            @unlink($probe);
+            throw new RuntimeException('Не удалось проверить запись во внешнее закрытое хранилище.');
+        }
+        @unlink($probe);
+        return $realExternal;
+    } catch (Throwable $externalError) {
+        error_log('[DCH_UPDATER_PRIVATE_STORE_EXTERNAL] ' . $externalError->getMessage());
     }
-    $index = $internal . DIRECTORY_SEPARATOR . 'index.php';
-    if (!is_file($index) && @file_put_contents($index, "<?php http_response_code(404); exit;\n", LOCK_EX) === false) {
-        throw new RuntimeException('Не удалось подготовить index.php внутреннего хранилища.');
-    }
-    @chmod($index, 0600);
-    $probe = $internal . DIRECTORY_SEPARATOR . '.dchu-write-' . bin2hex(random_bytes(6));
-    if (@file_put_contents($probe, "ok\n", LOCK_EX) === false) {
-        throw new RuntimeException('Внутреннее хранилище недоступно для записи.');
-    }
-    @chmod($probe, 0600);
-    @unlink($probe);
-    return $internal;
+    return dchu_prepare_internal_private_directory($baseDir, $base);
 }
 
 function dchu_create_first_key(string $privateDir, string $domain): array

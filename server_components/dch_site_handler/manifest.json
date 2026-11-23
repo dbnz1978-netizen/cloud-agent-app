@@ -7,7 +7,7 @@
   "files": {
     "dch-updater.php": {
       "path": "updater/dch-updater.php",
-      "sha256": "6add14e3de58f52ee345a2222b0fc1815e9f63d46fc23db00b866cdb7638496e"
+      "sha256": "1d0b1b3bceff338228f26c217538194bcb193d18b8a25f327190054b8386d61b"
     },
     "handler.php": {
       "path": "handler/handler.php",

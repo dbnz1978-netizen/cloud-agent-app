@@ -50,25 +50,17 @@ def read_saved_key(config_path: Path) -> tuple[str, str] | None:
     return None
 
 
-def save_key(config_path: Path, key: str, domain: str) -> None:
-    """Store only a vault reference in the hosting config; never write the key itself."""
-    path = Path(config_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    previous_reference = ""
+def _load_local_hosting_config(path: Path) -> dict:
     try:
-        old = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(old, dict):
-            previous_reference = str(old.get("api_key_ref") or "")
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else {}
     except (OSError, ValueError, TypeError):
-        pass
+        return {}
 
-    reference = protect_secret(key, label=f"Ключ обработчика хостинга: {domain}")
-    payload = {
-        "schema_version": 2,
-        "api_key_ref": reference,
-        "domain": domain,
-        "url": f"https://{domain}/handler.php",
-    }
+
+def _write_local_hosting_config(path: Path, payload: dict) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".sbx-config-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -81,12 +73,67 @@ def save_key(config_path: Path, key: str, domain: str) -> None:
             os.unlink(temporary)
         except FileNotFoundError:
             pass
+
+
+def read_saved_updater_key(config_path: Path) -> tuple[str, str] | None:
+    """Read the independent DCH Updater key from the protected local hosting config."""
+    try:
+        data = _load_local_hosting_config(Path(config_path))
+        reference = str(data.get("updater_key_ref") or "").strip()
+        key = unprotect_secret(reference) if reference else str(data.get("updater_key") or "").strip()
+        if not key:
+            return None
+        domain = extract_domain(key)
+        saved_domain = str(data.get("updater_domain") or "").strip().lower()
+        if saved_domain and saved_domain != domain:
+            raise ValueError("Домен ключа обновлятора не совпадает с сохранённым доменом.")
+        return key, domain
+    except (OSError, ValueError, TypeError, AttributeError, VaultError):
+        return None
+
+
+def save_key(config_path: Path, key: str, domain: str) -> None:
+    """Store the existing handler key and preserve the independent updater key."""
+    path = Path(config_path)
+    old = _load_local_hosting_config(path)
+    previous_reference = str(old.get("api_key_ref") or "")
+    reference = protect_secret(key, label=f"Ключ обработчика хостинга: {domain}")
+    payload = dict(old)
+    payload.update({
+        "schema_version": 2,
+        "api_key_ref": reference,
+        "domain": domain,
+        "url": f"https://{domain}/handler.php",
+    })
+    _write_local_hosting_config(path, payload)
+    if previous_reference and previous_reference != reference:
+        delete_secret_reference(previous_reference)
+
+
+def save_updater_key(config_path: Path, key: str, domain: str) -> None:
+    """Store DCH Updater's independent key without changing the handler API key."""
+    path = Path(config_path)
+    key_domain = extract_domain(key)
+    expected_domain = str(domain or "").strip().lower()
+    if key_domain != expected_domain:
+        raise ValueError("Домен ключа обновлятора не совпадает с доменом основного сайта.")
+    old = _load_local_hosting_config(path)
+    previous_reference = str(old.get("updater_key_ref") or "")
+    reference = protect_secret(key, label=f"Ключ обновлятора DCH: {domain}")
+    payload = dict(old)
+    payload.update({
+        "schema_version": 2,
+        "updater_key_ref": reference,
+        "updater_domain": key_domain,
+        "updater_url": f"https://{key_domain}/dch-updater.php",
+    })
+    _write_local_hosting_config(path, payload)
     if previous_reference and previous_reference != reference:
         delete_secret_reference(previous_reference)
 
 
 def clear_saved_updater_key(config_path: Path) -> None:
-    """Remove only the optional updater-key reference while preserving handler settings."""
+    """Remove only the optional updater key while preserving handler settings."""
     path = Path(config_path)
     payload = _load_local_hosting_config(path)
     previous_reference = str(payload.pop("updater_key_ref", "") or "")

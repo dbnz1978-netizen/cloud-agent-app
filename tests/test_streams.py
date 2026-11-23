@@ -383,3 +383,20 @@ def test_additional_site_without_any_handler_key_is_explicitly_blocked():
     )
     assert stream["handler_config"] == {}
     assert "не настроен" in stream["handler_config_error"]
+
+
+def test_stream_normalization_preserves_independent_updater_key():
+    encoded = base64.b64encode(b"updater.example").decode("ascii")
+    updater_key = f"{'d' * 64}.{encoded}.{'e' * 64}"
+    config = _cloud_config([{
+        "id": "site_updater",
+        "name": "Обновляемый сайт",
+        "site_url": "https://updater.example",
+        "updater_key_enc": protect_secret(updater_key),
+    }])
+    record = next(
+        item for item in normalize_stream_records(config)
+        if item["id"] == "site_updater"
+    )
+    assert record["updater_key_enc"]
+    assert record["updater_key_enc"] != updater_key
