@@ -179,6 +179,8 @@ jobs:
 
       - name: Upload build artifacts
         if: steps.guard.outputs.skip != 'true'
+        # Release assets are uploaded directly from dist below; this Actions artifact is optional.
+        continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
           name: CloudAgent-${{ steps.meta.outputs.tag }}-Windows

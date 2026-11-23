@@ -71,3 +71,11 @@ def test_source_package_script_excludes_portable_vault_and_user_data():
     assert '"data/"' in script
     assert '"portable.mode"' in script
     assert '"files/"' in script
+
+def test_workflow_artifact_storage_quota_cannot_block_ci_or_stable_release():
+    root = Path(__file__).resolve().parents[1]
+    ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    release = (root / ".github" / "workflows" / "release-windows-draft.yml").read_text(encoding="utf-8")
+
+    assert "      - name: Upload portable test build\n        # This CI-only convenience artifact must not block validation when GitHub storage is full.\n        continue-on-error: true" in ci
+    assert "      - name: Upload build artifacts\n        if: steps.guard.outputs.skip != 'true'\n        # Release assets are uploaded directly from dist below; this Actions artifact is optional.\n        continue-on-error: true" in release
