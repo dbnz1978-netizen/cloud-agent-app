@@ -799,25 +799,27 @@ def test_stream_page_does_not_allow_copy_until_all_instructions_are_verified():
     page.close()
 
 
-def test_hosted_component_updater_has_separate_keys_and_manual_recovery_action():
+def test_hosted_component_updater_uses_one_key_and_a_wrapping_setup_instruction():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
-    for item in (
-        "self.host_updater_key = QLineEdit()",
-        "self.github_updater_key_input = QLineEdit()",
-        "save_updater_key(",
-        "read_saved_updater_key(",
-    ):
-        assert item in main
-    for item in (
-        "self.updater_input = QLineEdit()",
-        "updater_key_enc",
-        "Проверить / обновить обработчики",
-        "ServerComponentsSyncThread",
-        "QTimer.singleShot(5200",
-    ):
-        assert item in streams
+    bootstrap = (root / "app" / "sandbox" / "bootstrap.py").read_text(encoding="utf-8")
+    manager = (root / "app" / "server_components" / "manager.py").read_text(encoding="utf-8")
+
+    assert 'form.addRow("Ключ хостинга", self.host_key)' in main
+    assert "HostingSetupHelpDialog" in main
+    assert "Инструкция первоначальной настройки хостинга" in main
+    assert "self.host_updater_key" not in main
+    assert "read_saved_updater_key" not in main
+    assert "class HostingSetupHelpDialog" in streams
+    assert "setWordWrap(True)" in streams.split("class HostingSetupHelpDialog", 1)[1].split("class StreamStorageCheckThread", 1)[0]
+    assert "self.site_key_input = QLineEdit()" in streams
+    assert "site_key_enc" in streams
+    assert "self.updater_input" not in streams
+    assert 'target.get("hosting_key")' in manager
+    assert 'self._check_handler_api(domain, hosting_key' in manager
+    assert "site_key_ref" in bootstrap
+    assert "updater_key_ref" in bootstrap  # read-only legacy migration fallback
 
 
 def test_overview_progress_indicator_and_status_text_are_horizontally_responsive():
