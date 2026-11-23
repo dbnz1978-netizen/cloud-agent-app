@@ -17,7 +17,7 @@ from typing import Callable
 
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.github_client import GitHubClient, GitHubError
-from app.cloud_agent.streams import resolve_runtime_streams, route_stream
+from app.cloud_agent.streams import resolve_runtime_streams, route_job_stream
 from app.core.config import ConfigStore
 from app.cloud_agent.resources import MAX_EXECUTOR_WORKERS, calculate_auto_worker_limit
 from app.core.agents import resolve_agent_for_job, normalize_agent_records, validate_agent_public_text
@@ -1048,21 +1048,16 @@ class CloudAgent:
                             selected_stream = poll_stream
                             route_error = exc
                         else:
-                            if not isinstance(queue_job, dict):
-                                selected_stream = poll_stream
-                                route_error = ValueError("JSON задания должен быть объектом.")
-                            else:
-                                requested_id = queue_job.get("stream_id")
-                                try:
-                                    selected_stream = route_stream(source_streams, requested_id)
-                                    route_error = None
-                                except ValueError as exc:
-                                    # Ambiguous or foreign routing is not a terminal failure.
-                                    # Keep the original inbox file untouched for manual correction.
-                                    self._status(
-                                        f"Задание {filename[:-5]} оставлено в очереди {source_key[0]}: {exc}"
-                                    )
-                                    continue
+                            try:
+                                selected_stream = route_job_stream(source_streams, queue_job)
+                                route_error = None
+                            except ValueError as exc:
+                                # Ambiguous or foreign routing is not a terminal failure.
+                                # Keep the original inbox file untouched for manual correction.
+                                self._status(
+                                    f"Задание {filename[:-5]} оставлено в очереди {source_key[0]}: {exc}"
+                                )
+                                continue
                         stream_id = str(selected_stream["id"])
                         if stream_id in active_stream_ids:
                             continue
