@@ -18,6 +18,7 @@ from app.core.paths import APP_ROOT
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
 from app.core.secret_store import protect_secret, unprotect_secret
+from app.ui.help import help_icon
 
 
 class StreamRepositoryCreateThread(QThread):
@@ -351,6 +352,7 @@ class StreamEditDialog(QDialog):
 class StreamsPage(QWidget):
     streamsChanged = Signal()
     syncRequested = Signal()
+    busyChanged = Signal(bool)
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -393,10 +395,7 @@ class StreamsPage(QWidget):
         intro_title.setObjectName('CardTitle')
         intro_row.addWidget(intro_title)
         intro_row.addStretch(1)
-        help_button = QPushButton('?')
-        help_button.setObjectName('HelpIcon')
-        help_button.setFixedSize(28, 28)
-        help_button.setToolTip('У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: если он не задан, используется основной токен подключения. Токен обновления Cloud Agent отделён.')
+        help_button = help_icon('У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: если он не задан, используется основной токен подключения. Токен обновления приложения отделён от токенов потоков.', self)
         intro_row.addWidget(help_button)
         root.addLayout(intro_row)
         self.token_help_button = QPushButton('ⓘ Инструкция получения GitHub-токена')
@@ -578,7 +577,9 @@ class StreamsPage(QWidget):
         return targets
 
     def _set_maintenance_busy(self, busy: bool, message: str = "") -> None:
-        self._maintenance_busy = bool(busy)
+        busy = bool(busy)
+        self._maintenance_busy = busy
+        self.busyChanged.emit(busy)
         self.storage_button.setEnabled(not busy)
         self.cleanup_button.setEnabled(not busy and self.list_widget.currentRow() >= 0)
         self.sync_button.setEnabled(not busy)
