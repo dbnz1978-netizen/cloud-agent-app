@@ -34,11 +34,7 @@ def extract_domain(api_key: str) -> str:
 
 
 def read_saved_key(config_path: Path) -> tuple[str, str] | None:
-    """Read the single hosting credential, migrating legacy references in priority order.
-
-    The old updater key is preferred over the old handler key because it is
-    the credential minted by updater.php and already authorizes provisioning.
-    """
+    """Read only the manually configured canonical hosting credential."""
     try:
         data = _load_local_hosting_config(Path(config_path))
         reference = str(data.get("site_key_ref") or "").strip()
