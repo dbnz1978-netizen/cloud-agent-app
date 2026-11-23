@@ -12,21 +12,17 @@ from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox,
     QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
-    QSlider, QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget,
 )
 
 from app.cloud_agent.streams import build_stream_chat_context, site_hostname, validate_branch, validate_repository, validate_stream_id
 from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.repository_sync import RepositorySynchronizer
 from app.core.paths import APP_ROOT, SANDBOX_ROOT
-from app.sandbox.bootstrap import read_saved_key, extract_domain, save_key, clear_saved_key
+from app.sandbox.bootstrap import extract_domain
 from app.server_components.manager import ServerComponentsSynchronizer
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
-from app.core.config import (
-    POLL_SLIDER_STEPS, format_poll_seconds, normalize_poll_seconds,
-    poll_seconds_to_slider_position, poll_slider_position_to_seconds,
-)
 from app.core.secret_store import protect_secret, unprotect_secret
 from app.ui.help import help_icon
 
@@ -521,7 +517,6 @@ class StreamsPage(QWidget):
     busyChanged = Signal(bool)
     downloadUpdaterRequested = Signal()
     retryInstructionsRequested = Signal()
-    workerSettingsChanged = Signal()
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -538,66 +533,6 @@ class StreamsPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
-
-        defaults = self.config.snapshot().get("cloud_agent", {})
-        pool_group = QGroupBox("Общие параметры работы потоков")
-        pool_layout = QVBoxLayout(pool_group)
-        pool_layout.setContentsMargins(16, 14, 16, 14)
-        pool_layout.setSpacing(8)
-
-        poll_row = QHBoxLayout()
-        poll_row.addWidget(QLabel("Интервал опроса очередей"))
-        self.poll_interval_input = PollIntervalSlider(
-            normalize_poll_seconds(defaults.get("poll_seconds", 15)), self
-        )
-        poll_row.addWidget(self.poll_interval_input, 1)
-        pool_layout.addLayout(poll_row)
-        self.poll_interval_save_timer = QTimer(self)
-        self.poll_interval_save_timer.setSingleShot(True)
-        self.poll_interval_save_timer.setInterval(650)
-        self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)
-        self.poll_interval_input.valueChanged.connect(lambda _value: self.poll_interval_save_timer.start())
-        self.poll_interval_input.sliderPressed.connect(self.poll_interval_save_timer.stop)
-        self.poll_interval_input.sliderReleased.connect(lambda: self.poll_interval_save_timer.start(200))
-
-        self.worker_slider = QSlider(Qt.Orientation.Horizontal)
-        self.worker_slider.setRange(1, 8)
-        try:
-            workers = max(1, min(8, int(defaults.get("max_concurrent_jobs", 2))))
-        except (TypeError, ValueError):
-            workers = 2
-        self.worker_slider.setValue(workers)
-        worker_row = QHBoxLayout()
-        worker_row.addWidget(QLabel("Максимум одновременно выполняемых заданий"))
-        self.worker_value = QLabel(str(workers))
-        self.worker_value.setMinimumWidth(24)
-        worker_row.addWidget(self.worker_slider, 1)
-        worker_row.addWidget(self.worker_value)
-        pool_layout.addLayout(worker_row)
-        self.worker_slider.valueChanged.connect(lambda value: self.worker_value.setText(str(value)))
-        self.worker_save_button = QPushButton("Сохранить")
-        self.worker_save_button.clicked.connect(self._save_workers)
-        pool_layout.addWidget(self.worker_save_button, 0, Qt.AlignmentFlag.AlignRight)
-        root.addWidget(pool_group)
-
-        security_group = QGroupBox("Безопасность выполнения")
-        security_layout = QVBoxLayout(security_group)
-        security_layout.setContentsMargins(16, 12, 16, 12)
-        security_note = QLabel(
-            "Сценарии из рабочего хранилища выполняются с правами текущей учётной записи Windows "
-            "и могут обращаться к доступным файлам и сети."
-        )
-        security_note.setWordWrap(True)
-        security_layout.addWidget(security_note)
-        self.risk_ack_input = QCheckBox(
-            "Я понимаю риск и разрешаю выполнение заданий из подключённых хранилищ."
-        )
-        self.risk_ack_input.setChecked(
-            bool(self.config.snapshot().get("sandbox", {}).get("risk_acknowledged", False))
-        )
-        self.risk_ack_input.toggled.connect(self._save_risk_acknowledgement)
-        security_layout.addWidget(self.risk_ack_input)
-        root.addWidget(security_group)
 
         intro_row = QHBoxLayout()
         intro_title = QLabel('Рабочие потоки')
