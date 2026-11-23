@@ -307,10 +307,26 @@ def _normalise_handler_config(value: object) -> dict:
         parsed = urllib.parse.urlsplit(url)
     except ValueError as exc:
         raise ValueError("Некорректный домен или адрес обработчика сессии.") from exc
-    expected_url = f"https://{expected_domain}/handler.php"
-    if key_domain != expected_domain or url != expected_url or parsed.scheme != "https":
+    # v1.17 routes all new hosting credentials through the namespaced
+    # handler. Keep the exact legacy root path for older installations, but
+    # reject every other path, host, port, scheme, query or fragment.
+    allowed_urls = {
+        f"https://{expected_domain}/handler.php",
+        f"https://{expected_domain}/cloud-agent/handler.php",
+    }
+    if (
+        key_domain != expected_domain
+        or url not in allowed_urls
+        or parsed.scheme != "https"
+        or parsed.hostname != expected_domain
+        or parsed.username
+        or parsed.password
+        or parsed.port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
+    ):
         raise ValueError("Домен и URL обработчика не совпадают с доменом внутри ключа.")
-    return {"api_key": key, "domain": expected_domain, "url": expected_url}
+    return {"api_key": key, "domain": expected_domain, "url": url}
 
 
 class JobManager:
