@@ -214,6 +214,22 @@ class StreamCleanupPreviewThread(QThread):
                 }]
             shared_repository = len({str(item.get("id") or "").casefold() for item in same_branch_streams}) > 1
             ownership = read_stream_job_owners(client, entries)
+            selected_owner_ids = {
+                str(self.target.get("id") or "").casefold(),
+                *(str(value or "").casefold() for value in (self.target.get("legacy_ids") or [])),
+            }
+            remote_owner_ids = {
+                owner for owner in ownership.values()
+                if owner and owner not in {"__unknown__", "__conflict__"}
+            }
+            # A second stream_id found in the branch is proof that the branch is
+            # shared, even when the other stream is not currently in local settings.
+            if remote_owner_ids - selected_owner_ids:
+                shared_repository = True
+            shared_stream_ids = list(dict.fromkeys(
+                [str(item.get("id") or "") for item in same_branch_streams]
+                + sorted(remote_owner_ids)
+            ))
             managed_paths = read_stream_managed_paths(client, entries)
             plan = build_stream_cleanup_plan(
                 entries,
@@ -230,9 +246,7 @@ class StreamCleanupPreviewThread(QThread):
                 "job_stream_ids": ownership,
                 "managed_paths": sorted(managed_paths),
                 "shared_repository": shared_repository,
-                "shared_stream_ids": [
-                    str(item.get("id") or "") for item in same_branch_streams
-                ],
+                "shared_stream_ids": shared_stream_ids,
                 "plan": plan,
                 "error": "",
             })
@@ -971,9 +985,9 @@ class StreamsPage(QWidget):
         try:
             target = self._selected_target()
         except Exception as exc:
-            QMessageBox.warning(self, "Очистка завершённых данных", str(exc))
+            QMessageBox.warning(self, "Очистка потока", str(exc))
             return
-        self._set_maintenance_busy(True, f"Анализирую завершённые задания в {target['repository']}…")
+        self._set_maintenance_busy(True, f"Анализирую содержимое потока в {target['repository']}…")
         self._cleanup_preview_thread = StreamCleanupPreviewThread(target, self)
         self._cleanup_preview_thread.preview_ready.connect(self._on_cleanup_preview_ready)
         self._cleanup_preview_thread.start()
