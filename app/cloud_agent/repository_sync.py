@@ -119,43 +119,71 @@ class SyncPlan:
 
 
 def sync_workspace_to_streams(cloud_config: dict, primary_token: str, package_root: Path, backup_root: Path) -> dict[str, Any]:
-    """Sync managed bootstrap files to non-runtime streams without deleting stale paths."""
+    """Sync managed Cloud Agent files to every distinct configured stream repository."""
     from app.cloud_agent.repository_locks import repository_write_lock
     from app.cloud_agent.streams import resolve_runtime_streams
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
     streams = resolve_runtime_streams(cloud_config, primary_token)
-    # The primary stream is a live task queue, even when its repository name
-    # differs from the built-in default. Never treat it as a template target.
-    runtime_repositories = {str(item.get('repository') or '').casefold() for item in streams if str(item.get('id') or '') == 'main'}
     for stream in streams:
-        repository = str(stream.get('repository') or '').strip()
-        branch = str(stream.get('branch') or '').strip()
-        if not repository or str(stream.get('id') or '') == 'main' or repository.casefold() in runtime_repositories or is_protected_runtime_repository(repository): continue
-        key = f'{repository.casefold()}@{branch.casefold()}'
-        if key in seen: continue
+        repository = str(stream.get("repository") or "").strip()
+        branch = str(stream.get("branch") or "").strip()
+        if not repository or is_protected_runtime_repository(repository):
+            continue
+        key = f"{repository.casefold()}@{branch.casefold()}"
+        if key in seen:
+            continue
         seen.add(key)
         client = None
         try:
-            if stream.get('credential_error'): raise GitHubError(str(stream['credential_error']))
-            token = str(stream.get('token') or '').strip()
-            if not token: raise GitHubError('No GitHub token is configured for this stream')
-            client = GitHubClient(token, repository, branch or 'main')
+            if stream.get("credential_error"):
+                raise GitHubError(str(stream["credential_error"]))
+            token = str(stream.get("token") or "").strip()
+            if not token:
+                raise GitHubError("No GitHub Token is configured for this stream")
+            client = GitHubClient(token, repository, branch or "main")
             identity = client.verify()
-            if identity.get('private') is not True: raise GitHubError('Workspace repositories must be private')
-            if not identity.get('can_write'): raise GitHubError('The stream token needs Contents: Read and write')
-            if not branch: client.branch = str(identity.get('default_branch') or 'main')
+            if identity.get("private") is not True:
+                raise GitHubError("Workspace repositories must be private")
+            if not identity.get("can_write"):
+                raise GitHubError("The stream token needs Contents: Read and write")
+            if not branch:
+                client.branch = str(identity.get("default_branch") or "main")
             sync = RepositorySynchronizer(client, package_root, backup_root)
             with repository_write_lock(repository, client.branch):
                 plan = sync.preview()
                 applied = sync.apply(plan, allow_deletes=False)
-            conflicts = list(applied.get('unresolved_conflicts') or [])
-            results.append({'repository': repository, 'branch': client.branch, 'status': 'conflicts' if conflicts else ('published' if applied.get('commit') else 'current'), 'written': list(applied.get('written') or []), 'backed_up': list(applied.get('backed_up_remote') or []), 'conflicts': conflicts, 'pending_deletions': list(applied.get('pending_deletions') or []), 'commit': applied.get('commit')})
+            conflicts = list(applied.get("unresolved_conflicts") or [])
+            results.append({
+                "stream_id": str(stream.get("id") or ""),
+                "repository": repository,
+                "branch": client.branch,
+                "status": "conflicts" if conflicts else ("published" if applied.get("commit") else "current"),
+                "written": list(applied.get("written") or []),
+                "backed_up": list(applied.get("backed_up_remote") or []),
+                "preserved": list(applied.get("preserved_remote") or []),
+                "conflicts": conflicts,
+                "pending_deletions": list(applied.get("pending_deletions") or []),
+                "commit": applied.get("commit"),
+            })
         except Exception as exc:
-            results.append({'repository': repository, 'branch': branch, 'status': 'error', 'error': f'{type(exc).__name__}: {exc}'})
+            results.append({
+                "stream_id": str(stream.get("id") or ""),
+                "repository": repository,
+                "branch": branch,
+                "status": "error",
+                "error": f"{type(exc).__name__}: {exc}",
+            })
         finally:
-            if client is not None: client.close()
-    return {'total': len(results), 'published': sum(1 for item in results if item['status'] in {'published', 'current'}), 'failed': sum(1 for item in results if item['status'] == 'error'), 'conflicts': sum(1 for item in results if item['status'] == 'conflicts'), 'results': results}
+            if client is not None:
+                client.close()
+    return {
+        "total": len(results),
+        "published": sum(1 for item in results if item["status"] in {"published", "current"}),
+        "failed": sum(1 for item in results if item["status"] == "error"),
+        "conflicts": sum(1 for item in results if item["status"] == "conflicts"),
+        "results": results,
+    }
 
 
 class RepositorySynchronizer:
@@ -368,24 +396,13 @@ class RepositorySynchronizer:
                     plan.managed_files[path] = local_hash
                     plan.unchanged.append(path)
                     continue
-                if ignored_pair.get("local_sha256") == local_hash and ignored_pair.get("remote_sha256") == remote_hash_value:
-                    plan.unchanged.append(path)
-                    continue
-                # The user previously chose to keep the remote version. A later
-                # local edit is an explicit new publication intent: local wins,
-                # while the previously kept remote bytes are backed up first.
-                if ignored_pair.get("local_sha256") != local_hash:
-                    plan.ignored_files.pop(path, None)
-                    plan.writes[path] = local_data
-                    plan.managed_files[path] = local_hash
-                    if plan.remote_data.get(path) is not None and plan.remote_data[path] != local_data:
-                        plan.backup_remote_paths.append(path)
-                    continue
-                plan.conflicts.append({
-                    "path": path, "reason": "ignored_pair_changed",
-                    "local_sha256": local_hash, "remote_sha256": remote_hash_value,
-                    "base_sha256": None,
-                })
+                # A user-owned path stays user-owned even after local package updates.
+                # Changes to the local template never turn it into an implicit write.
+                plan.ignored_files[path] = {
+                    "local_sha256": local_hash,
+                    "remote_sha256": remote_hash_value,
+                }
+                plan.unchanged.append(path)
                 continue
             if base_hash is None:
                 if remote_hash_value is None:
@@ -395,13 +412,13 @@ class RepositorySynchronizer:
                     plan.managed_files[path] = local_hash
                     plan.adopted.append(path)
                 else:
-                    # bootstrap/package is the source of truth for managed paths.
-                    # On first adoption, preserve the pre-existing GitHub file
-                    # locally, then publish the local package version.
-                    plan.writes[path] = local_data
-                    plan.managed_files[path] = local_hash
-                    if plan.remote_data.get(path) is not None:
-                        plan.backup_remote_paths.append(path)
+                    # No manifest proves Cloud Agent owns this existing remote path.
+                    # Preserve its exact contents and remember that it is user-owned.
+                    plan.ignored_files[path] = {
+                        "local_sha256": local_hash,
+                        "remote_sha256": remote_hash_value,
+                    }
+                    plan.unchanged.append(path)
                 continue
 
             if remote_hash_value is None:
@@ -636,6 +653,7 @@ class RepositorySynchronizer:
             "deleted": delete_paths,
             "adopted": sorted(plan.adopted),
             "backed_up_remote": backed_up_remote,
+            "preserved_remote": sorted(plan.ignored_files),
             "unresolved_conflicts": unresolved,
             "pending_deletions": [] if allow_deletes else sorted(plan.pending_deletes),
             "backup_root": str(self.backup_root),
