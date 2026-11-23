@@ -343,17 +343,6 @@ class RepositorySyncApplyThread(QThread):
                 client.close()
 
 
-class CredentialsCheckThread(QThread):
-    """Check stored credentials while the startup spinner remains responsive."""
-    def __init__(self, config: ConfigStore, parent=None):
-        super().__init__(parent)
-        self.config = config
-        self.ready = False
-
-    def run(self) -> None:
-        self.ready = _credentials_ready(self.config)
-
-
 class UpdateCheckThread(QThread):
     checked = Signal(object)
     failed = Signal(str)
@@ -2195,31 +2184,6 @@ def ensure_runtime_with_progress(app: QApplication) -> None:
         progress.setValue(100)
     finally:
         progress.close()
-
-
-def _credentials_ready(config: ConfigStore) -> bool:
-    host = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-    encrypted = str(config.snapshot().get("cloud_agent", {}).get("token_enc") or "")
-    if not host or not encrypted:
-        return False
-    try:
-        token = unprotect_secret(encrypted)
-        cloud_cfg = config.snapshot().get("cloud_agent", {})
-        client = GitHubClient(
-            token, str(cloud_cfg.get("repository") or APP_REPOSITORY),
-            str(cloud_cfg.get("branch") or DEFAULT_BRANCH),
-        )
-        try:
-            identity = client.verify()
-            head_sha, _tree = client.get_recursive_tree()
-            return bool(identity.get("private") and identity.get("can_write") and head_sha)
-        finally:
-            client.close()
-    except Exception:
-        logging.warning("Saved credentials could not be verified", exc_info=True)
-        return False
-
-
 
 
 def _startup_update_progress(app: QApplication, worker: QThread, title: str, label: str,
