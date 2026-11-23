@@ -1,31 +1,31 @@
 {
   "channel": "stable",
-  "latest_version": "1.16.0",
+  "latest_version": "1.17.0",
   "minimum_updater_version": "1.0.0",
-  "minimum_version": "1.16.0",
+  "minimum_version": "1.17.0",
   "packages": {
     "python": {
-      "asset_id": 783415108,
-      "filename": "CloudAgent_Python_Source_v1.16.0.zip",
-      "sha256": "2207fd180f03ea1be3d6c1f12c4bcfa10856aec4fa044637de9f33211f17f70f",
-      "size_bytes": 736901
+      "asset_id": 783767472,
+      "filename": "CloudAgent_Python_Source_v1.17.0.zip",
+      "sha256": "6edb97b18402313deabe87447855a3ea17aed1bfedec4e291dd0ee269aefcf29",
+      "size_bytes": 740222
     },
     "updater": {
-      "asset_id": 783415106,
+      "asset_id": 783767467,
       "filename": "CloudAgentUpdater.exe",
-      "sha256": "d47f6b6d0fd9b3bc8012ca32c9385123201c56ce468451085516b37a642a3731",
-      "size_bytes": 12205487
+      "sha256": "2ad4fa989f8ff52dcb4c355110fabf143d907708aa53e30038608f95d92df6ff",
+      "size_bytes": 12207881
     },
     "windows-x64": {
-      "asset_id": 783415100,
-      "filename": "CloudAgent_Windows_x64_v1.16.0.zip",
-      "sha256": "78570a39cb3eb1234857dcfe27a8cdf1e81184a0cbf4b9b528a492a05aed8a89",
-      "size_bytes": 71406396
+      "asset_id": 783767465,
+      "filename": "CloudAgent_Windows_x64_v1.17.0.zip",
+      "sha256": "4fcd419d94b6dc115b94ae04e0b8d038fbd1a637add1248cc4696c43b6588473",
+      "size_bytes": 71409802
     }
   },
   "product": "CloudAgent",
-  "published_at": "2026-11-23T15:15:18Z",
-  "release_notes": "## What's Changed\n* Add updater.php download and polish button styling (v1.16.0) by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/28\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.15.0...v1.16.0",
-  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.16.0",
+  "published_at": "2026-11-23T16:55:42Z",
+  "release_notes": "## What's Changed\n* v1.17.0: единый ключ хостинга и исправление инструкции подключения by @dbnz1978-netizen in https://github.com/dbnz1978-netizen/cloud-agent-app/pull/29\n\n\n**Full Changelog**: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.16.0...v1.17.0",
+  "release_url": "https://github.com/dbnz1978-netizen/cloud-agent-app/releases/tag/v1.17.0",
   "schema": "cloud-agent-update-manifest/v2"
 }
