@@ -48,7 +48,7 @@ def test_build_manifest_rejects_a_draft_release():
     release["draft"] = True
 
     with pytest.raises(ValueError, match="published stable"):
-        build_manifest(release, checksum_text)
+        build_manifest(release, checksum_text, "Тестовые заметки.")
 
 
 def test_build_manifest_rejects_missing_release_assets():
@@ -56,7 +56,7 @@ def test_build_manifest_rejects_missing_release_assets():
     release["assets"] = release["assets"][:-1]
 
     with pytest.raises(ValueError, match="missing required assets"):
-        build_manifest(release, checksum_text)
+        build_manifest(release, checksum_text, "Тестовые заметки.")
 
 
 def test_build_manifest_rejects_missing_or_invalid_checksum():
@@ -71,7 +71,7 @@ def test_build_manifest_rejects_invalid_tag():
     release["tag_name"] = "latest"
 
     with pytest.raises(ValueError, match="stable vX.Y.Z"):
-        build_manifest(release, checksum_text)
+        build_manifest(release, checksum_text, "Тестовые заметки.")
 
 
 
@@ -79,7 +79,7 @@ def test_build_manifest_can_set_a_lower_minimum_supported_version(monkeypatch):
     release, checksum_text = _release()
     monkeypatch.setenv("CLOUD_AGENT_MINIMUM_VERSION", "1.2.0")
 
-    manifest = build_manifest(release, checksum_text)
+    manifest = build_manifest(release, checksum_text, "Тестовые заметки.")
 
     assert manifest["latest_version"] == "1.3.1"
     assert manifest["minimum_version"] == "1.2.0"
@@ -90,7 +90,7 @@ def test_build_manifest_rejects_minimum_version_newer_than_release(monkeypatch):
     monkeypatch.setenv("CLOUD_AGENT_MINIMUM_VERSION", "1.4.0")
 
     with pytest.raises(ValueError, match="cannot be newer"):
-        build_manifest(release, checksum_text)
+        build_manifest(release, checksum_text, "Тестовые заметки.")
 
 
 def test_build_manifest_does_not_copy_github_attribution_or_private_links():
