@@ -275,12 +275,12 @@ def test_larger_navigation_and_theme_svg_assets_are_packaged():
 def test_poll_interval_slider_has_theme_aware_readout_and_endpoints():
     root = Path(__file__).resolve().parents[1]
     theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
-    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
     assert "QLabel#PollIntervalValue" in theme
     assert "{p['accent_soft']}" in theme
     assert "QLabel#PollIntervalEndpoint" in theme
-    assert 'minimum_label = QLabel("5 секунд")' in main
-    assert 'maximum_label = QLabel("1 час")' in main
+    assert 'minimum_label = QLabel("5 секунд")' in streams
+    assert 'maximum_label = QLabel("1 час")' in streams
 
 
 def test_poll_slider_mapping_is_monotonic_and_reaches_both_limits():
@@ -833,7 +833,7 @@ def test_overview_progress_indicator_and_status_text_are_horizontally_responsive
 
     fading_label = progress_source.split("class FadingLabel", 1)[1].split("class ProgressIndicator", 1)[0]
     progress_indicator = progress_source.split("class ProgressIndicator", 1)[1]
-    overview = main_source.split("def _build_overview_page", 1)[1].split("def _build_github_page", 1)[0]
+    overview = main_source.split("def _build_overview_page", 1)[1].split("def _build_streams_page", 1)[0]
 
     assert "def minimumSizeHint(self) -> QSize" in fading_label
     assert "def sizeHint(self) -> QSize" in fading_label
