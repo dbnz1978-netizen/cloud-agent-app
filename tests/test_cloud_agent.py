@@ -470,3 +470,26 @@ def test_poll_interval_normalizer_handles_malformed_config_values():
     assert normalize_poll_seconds(15) == 15
     assert normalize_poll_seconds(3600) == 3600
     assert normalize_poll_seconds(4000) == 3600
+
+
+
+def test_removed_stream_controls_are_migrated_out_of_existing_config(tmp_path):
+    path = tmp_path / "legacy-config.json"
+    path.write_text(json.dumps({
+        "cloud_agent": {
+            "poll_seconds": 45,
+            "poll_min_seconds": 5,
+            "poll_max_seconds": 3600,
+            "max_concurrent_jobs": 8,
+        },
+        "sandbox": {"risk_acknowledged": False},
+    }), encoding="utf-8")
+
+    store = ConfigStore(path)
+    snapshot = store.snapshot()
+
+    assert snapshot["cloud_agent"]["poll_seconds"] == 5
+    assert "poll_min_seconds" not in snapshot["cloud_agent"]
+    assert "poll_max_seconds" not in snapshot["cloud_agent"]
+    assert "max_concurrent_jobs" not in snapshot["cloud_agent"]
+    assert snapshot["sandbox"]["risk_acknowledged"] is True
