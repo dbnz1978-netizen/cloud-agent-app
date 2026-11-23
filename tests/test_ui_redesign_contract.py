@@ -30,7 +30,7 @@ def test_main_window_keeps_core_actions_and_adds_navigation_theme_toggle():
     source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
     required = [
         "class MainWindow(QMainWindow):", "QStackedWidget", "QButtonGroup",
-        "def toggle_theme", "def sync_repository_package", "def toggle_pause",
+        "def toggle_theme", "def toggle_pause", "self._build_streams_page()",
         "def open_settings", "def open_log", "def shutdown_agent",
         "self.nav_group.idClicked.connect(self._navigate)",
         "self.theme_button.clicked.connect(self.toggle_theme)",
@@ -747,7 +747,7 @@ def test_voice_events_use_full_width_rows_inside_scrollable_pages():
     assert "events_layout = QVBoxLayout(events_group)" in events
     assert "events_layout.addWidget(control)" in events
     assert "events_layout = QGridLayout(events_group)" not in events
-    assert "self.tabs.addTab(_scrollable_page(voice_page, self.tabs), \"Голос\")" in source
+    assert "self.pages.addWidget(_scrollable_page(page, self.pages))" in source
 
 
 
