@@ -2972,7 +2972,7 @@ def _launch_startup_update(payload: dict, app_pid: int) -> None:
         "--archive", str(package_path),
         "--target", str(APP_ROOT),
         "--sha256", str(package_asset.sha256),
-        "--version", str(result.latest_version),
+        "--version", str(result.version),
         "--parent-pid", str(app_pid),
         "--restart-mode", mode,
     ]

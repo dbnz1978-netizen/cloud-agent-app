@@ -144,6 +144,8 @@ jobs:
           "$hash  CloudAgent_Windows_x64_CI.zip" | Set-Content -LiteralPath $checksums -Encoding ascii
           Get-Item -LiteralPath $archive | Select-Object Name, Length
       - name: Upload portable test build
+        # This CI-only convenience artifact must not block validation when GitHub storage is full.
+        continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
           name: CloudAgent-Windows-x64-${{ github.sha }}
@@ -151,4 +153,4 @@ jobs:
             dist/CloudAgent_Windows_x64_CI.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
