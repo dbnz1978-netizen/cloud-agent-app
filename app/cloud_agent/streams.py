@@ -13,8 +13,8 @@ _BRANCH_FORBIDDEN = set(" ~^:?*[\\")
 
 def validate_stream_id(value: object) -> str:
     value = str(value or "").strip().lower()
-    if not STREAM_ID_RE.fullmatch(value) or value == "main":
-        raise ValueError("ID потока должен содержать 1–48 символов; ID main зарезервирован.")
+    if not STREAM_ID_RE.fullmatch(value):
+        raise ValueError("ID потока должен содержать 1–48 символов: латинские буквы, цифры, точку, дефис или подчёркивание.")
     return value
 
 
@@ -54,13 +54,35 @@ def site_hostname(value: object) -> str:
 
 
 def normalize_stream_records(cloud_cfg: dict) -> list[dict]:
-    primary_repo = validate_repository(cloud_cfg.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
-    primary_branch = validate_branch(cloud_cfg.get("branch") or "main", allow_empty=False)
+    """Validate independent stream records, with a read-only bridge for legacy root settings."""
+    legacy_repository = str(cloud_cfg.get("repository") or "").strip()
+    legacy_branch = str(cloud_cfg.get("branch") or "main").strip() or "main"
+    legacy_token = str(cloud_cfg.get("token_enc") or "").strip()
+    legacy_site_url = str(cloud_cfg.get("main_site_url") or "").strip()
     raw_streams = cloud_cfg.get("streams") or []
     if not isinstance(raw_streams, list):
         raise ValueError("Список потоков должен быть массивом.")
+
     result: list[dict] = []
-    seen = {"main"}
+    seen: set[str] = set()
+    has_legacy_stream = any(
+        isinstance(item, dict) and str(item.get("id") or "").strip().lower() == "main"
+        for item in raw_streams
+    )
+    has_default_stream = any(
+        isinstance(item, dict) and str(item.get("id") or "").strip().lower() == "default"
+        for item in raw_streams
+    )
+    if legacy_repository and legacy_token and not has_legacy_stream:
+        legacy_id = "legacy_main" if has_default_stream else "default"
+        result.append({
+            "id": legacy_id, "legacy_ids": ["main"],
+            "name": "Рабочий поток", "site_url": legacy_site_url,
+            "repository": legacy_repository, "branch": legacy_branch,
+            "token_enc": legacy_token, "site_key_enc": "", "enabled": True,
+        })
+        seen.add(legacy_id)
+
     for index, item in enumerate(raw_streams, 1):
         if not isinstance(item, dict):
             raise ValueError(f"Параметры потока №{index} имеют неверный формат.")
@@ -74,65 +96,66 @@ def normalize_stream_records(cloud_cfg: dict) -> list[dict]:
         site_url = str(item.get("site_url") or "").strip()
         hostname = site_hostname(site_url)
         repo_override = validate_repository(item.get("repository"), allow_empty=True)
-        repository = repo_override or primary_repo
+        repository = repo_override or legacy_repository
         branch_override = validate_branch(item.get("branch"), allow_empty=True)
-        branch = branch_override or (primary_branch if repository == primary_repo else "")
+        branch = branch_override or (legacy_branch if repository and repository == legacy_repository else "")
+        token_enc = str(item.get("token_enc") or "").strip() or legacy_token
         result.append({
-            "id": stream_id, "name": name, "site_url": site_url, "site_hostname": hostname,
-            "repository": repository, "branch": branch,
-            "token_enc": str(item.get("token_enc") or "").strip(),
-            # Only the explicitly entered canonical host key is used.
+            **item,
+            "id": stream_id,
+            "legacy_ids": list(item.get("legacy_ids") or []),
+            "name": name,
+            "site_url": site_url,
+            "site_hostname": hostname,
+            "repository": repository,
+            "branch": branch,
+            "token_enc": token_enc,
             "site_key_enc": str(item.get("site_key_enc") or "").strip(),
             "enabled": bool(item.get("enabled", True)),
         })
     return result
 
 
-def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
-                            main_handler: tuple[str, str] | None = None) -> list[dict]:
-    primary_repo = validate_repository(cloud_cfg.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
-    primary_branch = validate_branch(cloud_cfg.get("branch") or "main", allow_empty=False)
+def resolve_runtime_streams(
+    cloud_cfg: dict,
+    primary_token: str = "",
+    main_handler: tuple[str, str] | None = None,
+) -> list[dict]:
+    """Resolve all independent streams. Legacy root credentials are migration-only fallbacks."""
     main_key, main_domain = main_handler or ("", "")
-    result = [{
-        "id": "main", "name": "Основной поток",
-        "site_url": str(cloud_cfg.get("main_site_url") or (
-            f"https://{main_domain}" if main_domain else ""
-        )).strip(),
-        "site_hostname": str(main_domain or site_hostname(cloud_cfg.get("main_site_url")) or "").lower(),
-        "repository": primary_repo, "branch": primary_branch,
-        "token": str(primary_token or "").strip(), "token_source": "primary",
-        "project_domain": str(main_domain or site_hostname(cloud_cfg.get("main_site_url")) or "").lower(),
-        "handler_config": (
-            {"api_key": main_key, "domain": main_domain, "url": f"https://{main_domain}/cloud-agent/handler.php"}
-            if main_key and main_domain else {}
-        ),
-        "enabled": True,
-    }]
-    for record in normalize_stream_records(cloud_cfg):
+    records = normalize_stream_records(cloud_cfg)
+    result: list[dict] = []
+    for record in records:
         token_error = ""
         try:
             token = (
                 unprotect_secret(record["token_enc"]).strip()
-                if record["token_enc"] else str(primary_token or "").strip()
+                if record.get("token_enc")
+                else str(primary_token or "").strip()
             )
         except Exception:
             token = ""
-            token_error = "Не удалось расшифровать индивидуальный GitHub Token этого потока."
+            token_error = "Не удалось расшифровать GitHub Token этого потока."
+        if not token and not token_error:
+            token_error = "Для этого потока не задан GitHub Token."
+
         handler_error = ""
         key = ""
         domain = ""
         try:
-            if record["site_key_enc"]:
+            if record.get("site_key_enc"):
                 key = unprotect_secret(record["site_key_enc"]).strip()
                 if not key:
                     raise ValueError("Единый ключ хостинга пуст.")
                 domain = extract_domain(key)
-                if record["site_hostname"] and domain != record["site_hostname"]:
+                if record.get("site_hostname") and domain != record["site_hostname"]:
                     raise ValueError("Домен ключа хостинга не совпадает с адресом сайта.")
             elif (
-                main_key and main_domain and record["site_hostname"]
+                main_key and main_domain and record.get("site_hostname")
                 and record["site_hostname"] == str(main_domain).lower()
+                and "main" in (record.get("legacy_ids") or [])
             ):
+                # One-time compatibility for an older config before it is migrated.
                 key = main_key
                 domain = str(main_domain).lower()
         except Exception:
@@ -142,16 +165,21 @@ def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
                 "Единый ключ хостинга этого потока не удалось проверить. "
                 "Серверные операции для этого потока отключены."
             )
-        project_domain = domain or record["site_hostname"]
+        project_domain = domain or str(record.get("site_hostname") or "")
+        repository = str(record.get("repository") or "").strip()
+        branch = str(record.get("branch") or "").strip()
         result.append({
             **record,
+            "repository": repository,
+            "branch": branch,
             "token": token,
-            "token_source": "individual" if record["token_enc"] else "primary",
+            "token_source": "individual" if record.get("token_enc") else ("legacy" if token else ""),
             "credential_error": token_error,
             "handler_config_error": handler_error,
             "project_domain": project_domain,
             "handler_config": (
-                {"api_key": key, "domain": domain, "url": f"https://{domain}/cloud-agent/handler.php"} if key else {}
+                {"api_key": key, "domain": domain, "url": f"https://{domain}/cloud-agent/handler.php"}
+                if key else {}
             ),
         })
     return [stream for stream in result if stream.get("enabled", True)]
@@ -161,30 +189,30 @@ def route_stream(streams_in_source: list[dict], requested_stream_id: object) -> 
     requested = str(requested_stream_id or "").strip()
     if requested:
         for stream in streams_in_source:
-            if stream["id"] == requested:
+            aliases = {str(value) for value in (stream.get("legacy_ids") or [])}
+            if stream.get("id") == requested or requested in aliases:
                 return stream
         raise ValueError(f"Поток {requested} не подключён к этому репозиторию и ветке.")
     if len(streams_in_source) == 1:
         return streams_in_source[0]
-    for stream in streams_in_source:
-        if stream["id"] == "main":
-            return stream
-    raise ValueError("Для этого репозитория необходимо указать stream_id в JSON задания.")
+    raise ValueError("Для этой записи необходимо указать stream_id: в репозитории несколько потоков.")
 
 
-
-def build_stream_chat_context(stream: dict, primary_repository: str, primary_branch: str) -> str:
+def build_stream_chat_context(
+    stream: dict,
+    primary_repository: str = "",
+    primary_branch: str = "",
+) -> str:
     """Create safe, copyable workspace routing context without credentials."""
-    stream_id = str(stream.get("id") or "main").strip()
-    name = str(stream.get("name") or ("Основной поток" if stream_id == "main" else stream_id)).strip()
+    stream_id = str(stream.get("id") or "default").strip()
+    name = str(stream.get("name") or stream_id).strip()
     site_url = str(stream.get("site_url") or "").strip()
     repository = str(stream.get("repository") or primary_repository).strip()
-    branch = str(stream.get("branch") or "").strip()
-    if not branch:
-        branch = (
-            primary_branch if repository == primary_repository
-            else "(default branch)"
-        )
+    branch = str(stream.get("branch") or "").strip() or (
+        primary_branch if repository == primary_repository and primary_branch else "(default branch)"
+    )
+    if not repository:
+        raise ValueError("Для потока не указан GitHub-репозиторий.")
     lines = [
         "Актуальные рабочие инструкции и очередь Cloud Agent находятся в одном рабочем хранилище:",
         f"Репозиторий: {repository}",
@@ -209,7 +237,7 @@ def build_stream_chat_context(stream: dict, primary_repository: str, primary_bra
         lines.append(f"Сайт: {site_url}")
     lines.extend([
         "",
-        "Во всех заданиях chat-cloud-job/v2 обязательно указывай stream_id.",
+        "Во всех новых заданиях chat-cloud-job/v2 обязательно указывай stream_id.",
         "Публикуй inbox/<job_id>.json и входные файлы только в указанный репозиторий и ветку.",
         "Статусы running/results/completed и файлы artifacts получай из той же очереди.",
         "Каталог bootstrap/package/CHATGPT_INSTRUCTIONS/ только читай; его обновляет Cloud Agent из проверенного комплекта приложения.",

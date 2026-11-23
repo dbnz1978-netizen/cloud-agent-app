@@ -146,6 +146,35 @@ def publish_instruction_bundle(
     }
 
     head_sha, tree = client.get_recursive_tree()
+    manifest_path = f"{INSTRUCTIONS_DIRECTORY}/manifest.json"
+    previous_manifest = None
+    if manifest_path in tree:
+        try:
+            previous_manifest = json.loads(client.read_bytes(manifest_path, max_bytes=2 * 1024 * 1024).decode("utf-8"))
+        except Exception as exc:
+            raise GitHubError(
+                "В репозитории уже есть каталог инструкций с неизвестным или повреждённым manifest.json. "
+                "Файлы сохранены без изменений; проверь конфликт вручную."
+            ) from exc
+        if (
+            not isinstance(previous_manifest, dict)
+            or previous_manifest.get("schema") != "cloud-agent-instructions/v1"
+            or str(previous_manifest.get("source_repository") or "").casefold() != client.repository.casefold()
+            or str(previous_manifest.get("source_branch") or "").casefold() != client.branch.casefold()
+        ):
+            raise GitHubError(
+                "В репозитории уже есть каталог инструкций, который не подтверждён как управляемый этим потоком. "
+                "Cloud Agent не будет перезаписывать эти файлы."
+            )
+    previous_documents = {}
+    if isinstance(previous_manifest, dict):
+        for item in previous_manifest.get("documents", []):
+            if isinstance(item, dict):
+                relative = str(item.get("path") or "").strip()
+                expected_hash = str(item.get("sha256") or "").lower()
+                if relative and len(expected_hash) == 64:
+                    previous_documents[f"{INSTRUCTIONS_DIRECTORY}/{relative}"] = expected_hash
+
     changed: dict[str, bytes] = {}
     old_versions: dict[str, bytes] = {}
     for path, data in files.items():
@@ -153,9 +182,27 @@ def publish_instruction_bundle(
             changed[path] = data
             continue
         old_data = client.read_bytes(path, max_bytes=2 * 1024 * 1024)
-        if old_data != data:
-            changed[path] = data
-            old_versions[path] = old_data
+        # Existing instruction files may be upgraded only when a valid prior
+        # Cloud Agent manifest proves ownership and the remote bytes still match it.
+        # This check also applies when old and new bytes are identical: equality
+        # does not prove ownership and must not silently adopt a user file.
+        if path == manifest_path:
+            if previous_manifest is None:
+                raise GitHubError(
+                    "Файл manifest.json уже существует и не принадлежит подтверждённой установке Cloud Agent. "
+                    "Перезапись отменена."
+                )
+        else:
+            old_hash = hashlib.sha256(old_data).hexdigest()
+            if previous_documents.get(path) != old_hash:
+                raise GitHubError(
+                    f"Файл {path} уже существует или изменён пользователем. "
+                    "Cloud Agent оставил его без изменений; разреши конфликт вручную."
+                )
+        if old_data == data:
+            continue
+        changed[path] = data
+        old_versions[path] = old_data
 
     backup_files: list[str] = []
     if old_versions:
@@ -200,7 +247,7 @@ def publish_instructions_to_streams(
     cloud_config: dict,
     backup_root: Path,
 ) -> dict:
-    """Publish the validated instruction bundle to the primary and configured stream repositories."""
+    """Publish the validated instruction bundle to every configured stream repository."""
     cloud = dict(cloud_config or {})
     primary_token = ""
     token_enc = str(cloud.get("token_enc") or "").strip()
@@ -219,7 +266,7 @@ def publish_instructions_to_streams(
     for stream in streams:
         repository = str(stream.get("repository") or "").strip()
         requested_branch = str(stream.get("branch") or "").strip()
-        stream_id = str(stream.get("id") or "main")
+        stream_id = str(stream.get("id") or "unknown")
         token = str(stream.get("token") or "").strip()
 
         if stream.get("credential_error"):

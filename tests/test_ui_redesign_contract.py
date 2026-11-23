@@ -46,8 +46,9 @@ def test_connection_configuration_is_only_available_under_streams():
     assert '("Подключение", "sync")' not in main
     assert "class SettingsDialog" not in main
     assert "class StreamEditDialog" in streams
-    assert "class PollIntervalSlider" in streams
-    assert "self._dialog(primary=True)" in streams
+    assert "class PollIntervalSlider" not in streams
+    assert "self._dialog(primary=True)" not in streams
+    assert "class StreamRepositoryVerifyThread(QThread):" in streams
     assert '("Потоки", "streams")' in main
 
 
@@ -76,11 +77,12 @@ def test_github_and_optional_hosting_fields_live_in_stream_editor():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
-    assert "class StreamPrimaryVerifyThread(QThread):" in streams
+    assert "class StreamRepositoryVerifyThread(QThread):" in streams
     assert "self.token_input" in streams
     assert "self.repository_input" in streams
     assert "self.site_input" in streams
     assert "self.site_key_input" in streams
+    assert 'repository = "" if create_repository else validate_repository(self.repository_input.text(), allow_empty=False)' in streams
     assert "Необязательно — https://example.ru" in streams
     assert "Необязательно — единый ключ из updater.php" in streams
     assert "if not site_domain:" in streams
@@ -95,12 +97,13 @@ def test_workspace_sync_runs_in_background_from_streams_page():
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
     assert "class WorkspaceSyncThread(QThread):" in main
-    assert "self.streams_page.syncRequested.connect(self._start_workspace_sync)" in main
+    assert "self.streams_page.syncRequested.connect(self._start_workspace_sync)" not in main
     assert "def _start_workspace_sync(self) -> None:" in main
     assert "worker = WorkspaceSyncThread(cloud_cfg, primary_token, self)" in main
     assert "worker.start()" in main
-    assert "self.sync_button.clicked.connect(self.syncRequested.emit)" in streams
-    assert "Синхронизировать рабочие репозитории" in streams
+    assert "syncRequested" not in streams
+    assert "Синхронизировать рабочие репозитории" not in streams
+    assert "self._start_workspace_sync()" in main
 
 def test_updater_page_uses_app_managed_readonly_credentials_and_mandatory_startup_gate():
     root = Path(__file__).resolve().parents[1]
@@ -161,19 +164,24 @@ def test_long_running_local_jobs_publish_phases_and_show_global_spinner():
     assert "self.operation_banner.setVisible(busy)" not in main_source
 
 
-def test_poll_interval_and_worker_count_are_saved_from_streams_page():
+def test_poll_interval_and_worker_count_are_fixed_and_automatic():
     root = Path(__file__).resolve().parents[1]
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
     agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
-    assert "class PollIntervalSlider(QWidget)" in streams
-    assert "MIN_SECONDS = 5" in streams and "MAX_SECONDS = 3600" in streams
-    assert '"poll_seconds": value' in streams
-    assert 'self.poll_interval_input.valueChanged.connect' in streams
-    assert 'self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)' in streams
-    assert 'self.config.save({"cloud_agent": {"max_concurrent_jobs": self.worker_slider.value()}})' in streams
-    assert "Сохранить интервал получения заданий" not in streams
-    assert "QSpinBox" not in streams
-    assert "normalize_poll_seconds(cloud_cfg.get(\"poll_seconds\", 15))" in agent
+    config = (root / "app" / "core" / "config.py").read_text(encoding="utf-8")
+    resources = (root / "app" / "cloud_agent" / "resources.py").read_text(encoding="utf-8")
+    assert "class PollIntervalSlider" not in streams
+    assert "poll_interval_input" not in streams
+    assert "worker_slider" not in streams
+    assert "risk_ack_input" not in streams
+    assert "max_concurrent_jobs" not in streams
+    assert "self.poll_seconds = 5" in agent
+    assert "self.stop_event.wait(self.poll_seconds)" in agent
+    assert "calculate_auto_worker_limit" in agent
+    assert "MAX_EXECUTOR_WORKERS" in resources
+    assert 'cloud["poll_seconds"] = 5' in config
+    assert 'cloud.pop("max_concurrent_jobs", None)' in config
+    assert 'data.setdefault("sandbox", {})["risk_acknowledged"] = True' in config
 
 
 def test_instructions_are_automatic_but_not_exposed_as_a_navigation_page():
@@ -208,8 +216,8 @@ def test_streams_expose_repository_sizes_and_protected_completed_cleanup():
     locks = (root / "app" / "cloud_agent" / "repository_locks.py").read_text(encoding="utf-8")
     maintenance = (root / "app" / "cloud_agent" / "repository_maintenance.py").read_text(encoding="utf-8")
     agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
-    assert "Обновить размеры хранилищ" in streams
-    assert "Очистить завершённые данные" in streams
+    assert "Обновить размеры хранилищ" not in streams
+    assert "Очистить завершённые данные" not in streams
     assert "build_completed_cleanup_plan" in streams
     assert "expected_head_sha=head" in streams
     assert "repository_write_lock" in streams
@@ -459,7 +467,7 @@ def test_agent_prompt_policy_is_explicit_opt_in_and_uses_live_catalog():
 
 
 
-def test_first_run_opens_without_connection_wizard_or_settings_migration():
+def test_first_run_opens_without_connection_wizard_and_migrates_old_stream_settings():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
@@ -468,6 +476,10 @@ def test_first_run_opens_without_connection_wizard_or_settings_migration():
     assert "_prompt_startup_update_token(app, config) or" not in main
     assert "migrate_legacy_secrets" not in main
     assert "def _unlock_portable_vault" in main
+    config = (root / "app" / "core" / "config.py").read_text(encoding="utf-8")
+    assert "legacy_record_found" in config
+    assert 'cloud["repository"] = ""' in config
+    assert 'cloud["token_enc"] = ""' in config
     assert "GitHub Token" in streams
     assert "Добавить поток" in streams
     assert "def _save_primary_stream" not in streams
@@ -889,7 +901,8 @@ def test_updater_php_download_is_available_on_overview_and_streams_and_integrity
     assert 'self.updater_download_button = QPushButton("Скачать updater.php")' in main
     assert "downloadUpdaterRequested.connect(self._download_site_updater)" in main
     assert "downloadUpdaterRequested = Signal()" in streams
-    assert 'self.download_updater_button = QPushButton("Скачать updater.php")' in streams
+    assert 'self.download_updater_button = QPushButton("Скачать updater.php")' not in streams
+    assert 'self.updater_download_button = QPushButton("Скачать updater.php")' in main
     assert "self.downloadUpdaterRequested.emit" in streams
 
 

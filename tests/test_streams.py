@@ -39,6 +39,134 @@ def _cloud_config(streams=None):
     }
 
 
+
+
+def test_config_migrates_primary_connection_into_an_ordinary_stream(tmp_path, monkeypatch, portable_test_vault):
+    import json
+    import app.core.config as config_module
+
+    sandbox_root = tmp_path / "sandbox"
+    sandbox_root.mkdir()
+    monkeypatch.setattr(config_module, "SANDBOX_ROOT", sandbox_root)
+    domain = "old-site.example"
+    encoded_domain = base64.b64encode(domain.encode()).decode().rstrip("=")
+    hosting_key = f"header.{encoded_domain}.signature"
+    hosting_reference = protect_secret(hosting_key)
+    (sandbox_root / "sbx_config.json").write_text(
+        json.dumps({"site_key_ref": hosting_reference, "domain": domain}),
+        encoding="utf-8",
+    )
+    old_token = protect_secret("github-token-from-old-primary")
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({
+        "cloud_agent": {
+            "repository": "owner/old-primary",
+            "branch": "production",
+            "token_enc": old_token,
+            "main_site_url": f"https://{domain}",
+            "poll_seconds": 120,
+            "streams": [{
+                "id": "site_second",
+                "name": "Второй сайт",
+                "site_url": f"https://{domain}",
+                "repository": "owner/second",
+                "branch": "stable",
+                "enabled": True,
+            }],
+        },
+        "sandbox": {"risk_acknowledged": False},
+    }), encoding="utf-8")
+
+    store = ConfigStore(config_path)
+    cloud = store.snapshot()["cloud_agent"]
+    streams = {item["id"]: item for item in cloud["streams"]}
+
+    assert "default" in streams
+    assert streams["default"]["legacy_ids"] == ["main"]
+    assert streams["default"]["repository"] == "owner/old-primary"
+    assert streams["default"]["branch"] == "production"
+    assert streams["default"]["token_enc"] == old_token
+    assert streams["default"]["site_key_enc"] == hosting_reference
+    assert streams["site_second"]["repository"] == "owner/second"
+    assert streams["site_second"]["token_enc"] == old_token
+    assert streams["site_second"]["site_key_enc"] == hosting_reference
+    assert cloud["repository"] == ""
+    assert cloud["token_enc"] == ""
+    assert cloud["main_site_url"] == ""
+    assert cloud["poll_seconds"] == 5
+    assert store.snapshot()["sandbox"]["risk_acknowledged"] is True
+
+
+
+
+
+
+def test_config_migrates_existing_main_record_and_clears_root_credentials(tmp_path, portable_test_vault):
+    import json
+
+    old_token = protect_secret("old-main-token")
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({
+        "cloud_agent": {
+            "repository": "owner/old-main",
+            "branch": "production",
+            "token_enc": old_token,
+            "main_site_url": "https://legacy.example",
+            "streams": [{
+                "id": "main",
+                "name": "Основной поток",
+                "site_url": "https://legacy.example",
+                "enabled": True,
+            }],
+        },
+    }), encoding="utf-8")
+
+    store = ConfigStore(config_path)
+    cloud = store.snapshot()["cloud_agent"]
+    streams = cloud["streams"]
+
+    assert len(streams) == 1
+    assert streams[0]["id"] == "default"
+    assert streams[0]["legacy_ids"] == ["main"]
+    assert streams[0]["repository"] == "owner/old-main"
+    assert streams[0]["branch"] == "production"
+    assert streams[0]["token_enc"] == old_token
+    assert streams[0]["site_url"] == "https://legacy.example"
+    assert cloud["repository"] == ""
+    assert cloud["token_enc"] == ""
+
+def test_config_migration_keeps_legacy_root_when_default_id_already_exists(tmp_path, portable_test_vault):
+    import json
+
+    old_primary_token = protect_secret("old-primary-token")
+    ordinary_token = protect_secret("ordinary-default-token")
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({
+        "cloud_agent": {
+            "repository": "owner/old-main",
+            "branch": "production",
+            "token_enc": old_primary_token,
+            "streams": [{
+                "id": "default",
+                "name": "Уже существующий обычный поток",
+                "repository": "owner/default-site",
+                "branch": "stable",
+                "token_enc": ordinary_token,
+            }],
+        },
+    }), encoding="utf-8")
+
+    store = ConfigStore(config_path)
+    streams = {item["id"]: item for item in store.snapshot()["cloud_agent"]["streams"]}
+
+    assert streams["legacy_main"]["repository"] == "owner/old-main"
+    assert streams["legacy_main"]["branch"] == "production"
+    assert streams["legacy_main"]["token_enc"] == old_primary_token
+    assert streams["legacy_main"]["legacy_ids"] == ["main"]
+    assert streams["default"]["repository"] == "owner/default-site"
+    assert streams["default"]["branch"] == "stable"
+    assert streams["default"]["token_enc"] == ordinary_token
+
 def test_stream_without_token_inherits_primary_cloud_token():
     config = _cloud_config([{
         "id": "site_shop",
@@ -197,12 +325,15 @@ def test_corrupt_individual_token_does_not_fall_back_to_primary():
     assert stream["credential_error"]
 
 
-def test_legacy_job_without_stream_id_routes_to_main_when_present():
+def test_legacy_main_stream_id_routes_to_the_migrated_ordinary_stream():
     streams = [
-        {"id": "main", "name": "Основной"},
+        {"id": "default", "legacy_ids": ["main"], "name": "Рабочий"},
         {"id": "site_shop", "name": "Магазин"},
     ]
-    assert route_stream(streams, None)["id"] == "main"
+    with pytest.raises(ValueError, match="stream_id"):
+        route_stream(streams, None)
+    assert route_stream(streams, "main")["id"] == "default"
+    assert route_stream(streams, "site_shop")["id"] == "site_shop"
 
 
 def test_single_stream_legacy_job_routes_to_the_only_stream():
@@ -210,7 +341,7 @@ def test_single_stream_legacy_job_routes_to_the_only_stream():
     assert route_stream(streams, "")["id"] == "site_shop"
 
 
-def test_same_repository_requires_stream_id_when_no_main_stream_exists():
+def test_multiple_streams_require_an_explicit_stream_id():
     streams = [
         {"id": "site_shop", "name": "Магазин"},
         {"id": "site_blog", "name": "Блог"},
@@ -225,7 +356,7 @@ def test_stream_id_must_match_repository_group():
         route_stream([{"id": "site_shop"}], "site_other")
 
 
-def test_stream_validation_rejects_duplicates_and_reserved_main_id():
+def test_stream_validation_rejects_duplicates_but_main_is_not_reserved():
     config = _cloud_config([
         {"id": "site_one", "name": "Первый"},
         {"id": "site_one", "name": "Дубликат"},
@@ -233,9 +364,9 @@ def test_stream_validation_rejects_duplicates_and_reserved_main_id():
     with pytest.raises(ValueError, match="повторяется"):
         normalize_stream_records(config)
 
-    config = _cloud_config([{"id": "main", "name": "Нельзя"}])
-    with pytest.raises(ValueError, match="зарезервирован"):
-        normalize_stream_records(config)
+    assert normalize_stream_records({
+        "streams": [{"id": "main", "name": "Обычный поток"}]
+    })[0]["id"] == "main"
 
 
 def test_disabled_stream_is_not_started():
@@ -245,21 +376,23 @@ def test_disabled_stream_is_not_started():
         "enabled": False,
     }])
     streams = resolve_runtime_streams(config, "ghp_" + "p" * 35)
-    assert [item["id"] for item in streams] == ["main"]
+    assert [item["id"] for item in streams] == ["default"]
 
 
-def test_stream_settings_save_does_not_change_update_token(tmp_path):
+def test_stream_settings_save_does_not_change_update_token_or_keep_old_worker_setting(tmp_path):
     store = ConfigStore(tmp_path / "config.json")
     updater_token = protect_secret("updater-token-stays-separate")
     store.save({"updates": {"access_token_enc": updater_token}})
     store.save({"cloud_agent": {
         "streams": [{"id": "site_one", "name": "Сайт 1"}],
         "max_concurrent_jobs": 3,
+        "poll_seconds": 90,
     }})
 
     loaded = store.snapshot()
     assert loaded["updates"]["access_token_enc"] == updater_token
-    assert loaded["cloud_agent"]["max_concurrent_jobs"] == 3
+    assert "max_concurrent_jobs" not in loaded["cloud_agent"]
+    assert loaded["cloud_agent"]["poll_seconds"] == 5
     assert loaded["cloud_agent"]["streams"][0]["id"] == "site_one"
 
 
@@ -390,7 +523,7 @@ def test_additional_site_never_inherits_main_handler_key_for_a_different_domain(
     assert main_key not in str(other["handler_config"])
 
 
-def test_additional_stream_may_reuse_main_handler_only_for_exact_same_domain():
+def test_additional_stream_does_not_inherit_another_streams_hosting_key():
     main_domain = "shared.example"
     encoded = base64.b64encode(main_domain.encode()).decode().rstrip("=")
     main_key = f"header.{encoded}.signature"
@@ -407,8 +540,7 @@ def test_additional_stream_may_reuse_main_handler_only_for_exact_same_domain():
         )
         if item["id"] == "site_same"
     )
-    assert same["handler_config"]["api_key"] == main_key
-    assert same["handler_config"]["domain"] == main_domain
+    assert same["handler_config"] == {}
     assert same["handler_config_error"] == ""
 
 

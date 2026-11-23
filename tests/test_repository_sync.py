@@ -70,7 +70,7 @@ def make_sync(tmp_path, gh, files):
     return RepositorySynchronizer(gh, package, backup), package, backup
 
 
-def test_bootstrap_adds_missing_adopts_identical_and_local_package_wins_collision(tmp_path):
+def test_first_adoption_preserves_existing_files_and_only_manages_new_files(tmp_path):
     local = {
         "README.md": b"local readme\n",
         "templates/START_HERE.md": b"instructions\n",
@@ -79,31 +79,31 @@ def test_bootstrap_adds_missing_adopts_identical_and_local_package_wins_collisio
     remote = {
         "README.md": b"old GitHub readme\n",
         "templates/START_HERE.md": b"instructions\n",
+        "index.php": b"<?php echo 'site data';",
     }
     gh = FakeGitHub(remote)
     sync, _package, backup = make_sync(tmp_path, gh, local)
 
     plan = sync.preview()
     assert plan.additions == ["examples/job.json"]
-    assert plan.updates == ["README.md"]
-    assert plan.conflicts == []
-    assert plan.backup_remote_paths == ["README.md"]
+    assert plan.updates == []
+    assert [item["reason"] for item in plan.conflicts] == ["pre_existing_remote_file"]
+    assert plan.backup_remote_paths == []
     result = sync.apply(plan)
 
-    assert gh.files["README.md"] == b"local readme\n"
+    assert gh.files["README.md"] == b"old GitHub readme\n"
+    assert gh.files["templates/START_HERE.md"] == b"instructions\n"
+    assert gh.files["index.php"] == b"<?php echo 'site data';"
     assert gh.files["examples/job.json"] == b"{}\n"
     manifest = json.loads(gh.files[MANIFEST_PATH])
-    assert manifest["managed_files"] == {
-        "README.md": digest(b"local readme\n"),
-        "templates/START_HERE.md": digest(b"instructions\n"),
-        "examples/job.json": digest(b"{}\n"),
-    }
-    assert result["unresolved_conflicts"] == []
-    assert result["backed_up_remote"] == ["README.md"]
-    assert list(backup.rglob("README.md"))[0].read_bytes() == b"old GitHub readme\n"
+    assert manifest["managed_files"] == {"examples/job.json": digest(b"{}\n")}
+    assert set(manifest["ignored_files"]) == {"README.md", "templates/START_HERE.md"}
+    assert result["unresolved_conflicts"] == ["README.md"]
+    assert result["backed_up_remote"] == []
+    assert list(backup.rglob("README.md")) == []
 
 
-def test_local_change_is_published_when_remote_is_at_baseline(tmp_path):
+def test_local_change_does_not_overwrite_preexisting_identical_remote_file(tmp_path):
     initial = b"v1\n"
     gh = FakeGitHub({"prompts/main.md": initial})
     package = make_package(tmp_path / "package", {"prompts/main.md": initial})
@@ -112,12 +112,10 @@ def test_local_change_is_published_when_remote_is_at_baseline(tmp_path):
     (package / "prompts/main.md").write_bytes(b"v2 local\n")
 
     plan = sync.preview()
-    assert plan.updates == ["prompts/main.md"]
-    sync.apply(plan)
-    assert gh.files["prompts/main.md"] == b"v2 local\n"
-    second = sync.preview()
-    assert second.writes == {}
-    assert second.conflicts == []
+    assert plan.conflicts[0]["reason"] == "preserved_remote_file_changed"
+    result = sync.apply(plan)
+    assert result["unresolved_conflicts"] == ["prompts/main.md"]
+    assert gh.files["prompts/main.md"] == initial
 
 
 def test_remote_only_change_is_reported_and_never_overwritten_by_default(tmp_path):
@@ -130,13 +128,13 @@ def test_remote_only_change_is_reported_and_never_overwritten_by_default(tmp_pat
     gh.head += 1
 
     plan = sync.preview()
-    assert plan.conflicts[0]["reason"] == "remote_only_change"
+    assert plan.conflicts[0]["reason"] == "preserved_remote_file_changed"
     sync.apply(plan)
     assert gh.files["prompts/main.md"] == b"edited on GitHub\n"
     assert (package / "prompts/main.md").read_bytes() == base
 
 
-def test_divergent_changes_publish_local_and_backup_remote_automatically(tmp_path):
+def test_divergent_preexisting_file_changes_are_preserved_as_conflict(tmp_path):
     base = b"base\n"
     gh = FakeGitHub({"prompts/main.md": base})
     package = make_package(tmp_path / "package", {"prompts/main.md": base})
@@ -148,15 +146,12 @@ def test_divergent_changes_publish_local_and_backup_remote_automatically(tmp_pat
     gh.head += 1
 
     plan = sync.preview()
-    assert plan.conflicts == []
-    assert plan.updates == ["prompts/main.md"]
-    assert plan.backup_remote_paths == ["prompts/main.md"]
+    assert plan.conflicts[0]["reason"] == "preserved_remote_file_changed"
     result = sync.apply(plan)
-    assert gh.files["prompts/main.md"] == b"local edit\n"
-    assert result["backed_up_remote"] == ["prompts/main.md"]
-    backups = list(backup_root.rglob("main.md"))
-    assert len(backups) == 1
-    assert backups[0].read_bytes() == b"remote edit\n"
+    assert gh.files["prompts/main.md"] == b"remote edit\n"
+    assert result["unresolved_conflicts"] == ["prompts/main.md"]
+    assert result["backed_up_remote"] == []
+    assert list(backup_root.rglob("main.md")) == []
 
 
 def test_take_remote_makes_backup_before_replacing_local_package(tmp_path):
@@ -170,7 +165,7 @@ def test_take_remote_makes_backup_before_replacing_local_package(tmp_path):
     gh.head += 1
 
     plan = sync.preview()
-    assert plan.conflicts[0]["reason"] == "remote_only_change"
+    assert plan.conflicts[0]["reason"] == "preserved_remote_file_changed"
     sync.apply(plan, conflict_resolutions={"prompts/main.md": "take_remote"})
     assert (package / "prompts/main.md").read_bytes() == b"remote edit\n"
     backups = list(backup_root.rglob("main.md"))
@@ -214,7 +209,7 @@ def test_unmanaged_remote_file_is_never_deleted(tmp_path):
     assert gh.files["user/data.txt"] == b"keep"
 
 
-def test_remote_only_conflict_is_remembered_and_later_local_edit_publishes(tmp_path):
+def test_remote_file_preservation_does_not_yield_to_later_local_changes(tmp_path):
     base = b"base readme\n"
     gh = FakeGitHub({"README.md": base})
     sync, package, backup = make_sync(tmp_path, gh, {"README.md": base})
@@ -224,7 +219,7 @@ def test_remote_only_conflict_is_remembered_and_later_local_edit_publishes(tmp_p
     gh.head += 1
     plan = sync.preview()
     assert len(plan.conflicts) == 1
-    assert plan.conflicts[0]["reason"] == "remote_only_change"
+    assert plan.conflicts[0]["reason"] == "preserved_remote_file_changed"
     result = sync.apply(plan)  # Default is preserve GitHub.
     assert result["unresolved_conflicts"] == ["README.md"]
 
@@ -234,13 +229,11 @@ def test_remote_only_conflict_is_remembered_and_later_local_edit_publishes(tmp_p
 
     (package / "README.md").write_bytes(b"new local edit\n")
     changed = sync.preview()
-    assert changed.conflicts == []
-    assert changed.writes["README.md"] == b"new local edit\n"
-    assert changed.backup_remote_paths == ["README.md"]
-    sync.apply(changed)
-    assert gh.files["README.md"] == b"new local edit\n"
-    backups = list(backup.rglob("README.md"))
-    assert backups and backups[-1].read_bytes() == b"user readme\n"
+    assert changed.conflicts[0]["reason"] == "preserved_remote_file_changed"
+    result = sync.apply(changed)
+    assert result["unresolved_conflicts"] == ["README.md"]
+    assert gh.files["README.md"] == b"user readme\n"
+    assert list(backup.rglob("README.md")) == []
 
 
 def test_take_local_delete_conflict_requires_explicit_confirmation(tmp_path):
@@ -253,7 +246,7 @@ def test_take_local_delete_conflict_requires_explicit_confirmation(tmp_path):
     gh.files["prompts/main.md"] = b"remote edit"
     gh.head += 1
     plan = sync.preview()
-    assert plan.conflicts[0]["reason"] == "local_deleted_remote_changed"
+    assert plan.conflicts[0]["reason"] == "preserved_remote_file_changed"
     with pytest.raises(ValueError, match="Explicit deletion confirmation"):
         sync.apply(plan, conflict_resolutions={"prompts/main.md": "take_local"})
     assert gh.files["prompts/main.md"] == b"remote edit"
@@ -275,11 +268,15 @@ def test_take_remote_delete_conflict_requires_explicit_confirmation(tmp_path):
     gh.files.pop("prompts/main.md")
     gh.head += 1
     plan = sync.preview()
-    assert plan.conflicts == []
-    assert plan.writes["prompts/main.md"] == b"local edit"
-    sync.apply(plan)
-    assert gh.files["prompts/main.md"] == b"local edit"
-    assert (package / "prompts/main.md").read_bytes() == b"local edit"
+    assert plan.conflicts[0]["reason"] == "preserved_remote_file_changed"
+    with pytest.raises(ValueError, match="Explicit local deletion confirmation"):
+        sync.apply(plan, conflict_resolutions={"prompts/main.md": "take_remote"})
+    sync.apply(
+        sync.preview(), allow_conflict_deletes=True,
+        conflict_resolutions={"prompts/main.md": "take_remote"},
+    )
+    assert "prompts/main.md" not in gh.files
+    assert not (package / "prompts/main.md").exists()
 
 
 def test_github_client_initializes_empty_repository_through_contents_api_before_git_data_api():

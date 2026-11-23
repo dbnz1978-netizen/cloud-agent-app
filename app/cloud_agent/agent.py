@@ -18,7 +18,8 @@ from typing import Callable
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.github_client import GitHubClient, GitHubError
 from app.cloud_agent.streams import resolve_runtime_streams, route_stream
-from app.core.config import ConfigStore, normalize_poll_seconds
+from app.core.config import ConfigStore
+from app.cloud_agent.resources import MAX_EXECUTOR_WORKERS, calculate_auto_worker_limit
 from app.core.agents import resolve_agent_for_job, normalize_agent_records, validate_agent_public_text
 from app.core.agent_workspace import agent_script_path, ensure_agent_workspace, build_agent_runner_code
 from app.cloud_agent.agent_catalog import AGENT_CATALOG_PATH, build_agent_catalog, serialize_agent_catalog
@@ -182,27 +183,20 @@ class CloudAgent:
         self.on_status = on_status or (lambda _message: None)
         self.on_progress = on_progress or (lambda _phase, _current, _total, _detail: None)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        self.repository = str(cloud_cfg.get("repository") or APP_REPOSITORY).strip()
-        self.branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH).strip() or DEFAULT_BRANCH
-        token = unprotect_secret(str(cloud_cfg.get("token_enc") or ""))
-        if not token:
-            raise RuntimeError("Не заданы параметры основного подключения. Открой настройки приложения.")
-        self.primary_token = token
-        self.github = GitHubClient(token, self.repository, self.branch)
+        self.repository = ""
+        self.branch = DEFAULT_BRANCH
+        self.primary_token = ""
+        self.github = None
         self._last_agent_catalog_revisions: dict[str, str] = {}
-        self._stream_clients: list[GitHubClient] = [self.github]
+        self._stream_clients: list[GitHubClient] = []
         self.streams: list[dict] = []
-        try:
-            self.max_concurrent_jobs = max(1, min(8, int(cloud_cfg.get("max_concurrent_jobs", 2))))
-        except (TypeError, ValueError, OverflowError):
-            self.max_concurrent_jobs = 2
         self.process_supervisor = process_supervisor
         self.speech = speech
         self.sandbox = SandboxController(
             self.config, on_log=lambda msg: LOG.info("Песочница: %s", msg),
             process_supervisor=process_supervisor,
         )
-        self.poll_seconds = normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15))
+        self.poll_seconds = 5
         self.statistics = statistics or AgentStatistics()
 
     def _status(self, message: str) -> None:
@@ -241,6 +235,8 @@ class CloudAgent:
 
     def _ensure_layout(self, github: GitHubClient | None = None) -> None:
         client = github or self.github
+        if client is None:
+            raise RuntimeError("Для служебной операции не выбран GitHub-репозиторий потока.")
         for folder in ("inbox", "running", "completed", "results", "uploads", "artifacts"):
             marker = f"{folder}/.gitkeep"
             try:
@@ -252,6 +248,8 @@ class CloudAgent:
 
     def _publish(self, path: str, data: dict, github: GitHubClient | None = None) -> None:
         client = github or self.github
+        if client is None:
+            raise RuntimeError("Для публикации результата не выбран GitHub-репозиторий потока.")
         payload = json.dumps(data, ensure_ascii=False, indent=2)
         if len(payload.encode("utf-8")) > MAX_RESULT_BYTES:
             report = data.get("report") if isinstance(data.get("report"), dict) else {}
@@ -270,6 +268,8 @@ class CloudAgent:
 
     def _read_input_files(self, job_id: str, declarations: object, input_dir: Path, github: GitHubClient | None = None) -> list[dict]:
         client = github or self.github
+        if client is None:
+            raise RuntimeError("Для загрузки файлов не выбран GitHub-репозиторий потока.")
         if declarations is None:
             return []
         if not isinstance(declarations, list) or len(declarations) > MAX_OUTPUT_FILES:
@@ -338,8 +338,8 @@ class CloudAgent:
             "CLOUD_AGENT_JOB_ID": job_id,
             "CLOUD_AGENT_INPUT_DIR": str(input_dir.resolve()),
             "CLOUD_AGENT_OUTPUT_DIR": str(output_dir.resolve()),
-            "CLOUD_AGENT_STREAM_ID": str(active_stream.get("id") or "main"),
-            "CLOUD_AGENT_STREAM_NAME": str(active_stream.get("name") or "Основной поток"),
+            "CLOUD_AGENT_STREAM_ID": str(active_stream.get("id") or "unknown"),
+            "CLOUD_AGENT_STREAM_NAME": str(active_stream.get("name") or "Рабочий поток"),
             "CLOUD_AGENT_AGENT_ID": str(active_stream.get("agent_id") or ""),
             "CLOUD_AGENT_AGENT_NAME": str(active_stream.get("agent_name") or ""),
             "CLOUD_AGENT_AGENT_ROLE": str(active_stream.get("agent_role") or ""),
@@ -401,6 +401,8 @@ class CloudAgent:
 
     def _collect_and_upload_outputs(self, job_id: str, output_dir: Path, github: GitHubClient | None = None, secret_values: list[str] | None = None) -> tuple[list[dict], list[str]]:
         client = github or self.github
+        if client is None:
+            raise RuntimeError("Для передачи результатов не выбран GitHub-репозиторий потока.")
         candidates, skipped = _safe_output_files(output_dir)
         blobs: dict[str, bytes] = {}
         metadata: list[dict] = []
@@ -445,10 +447,12 @@ class CloudAgent:
     def _reject_inbox_job(self, filename: str, error: Exception, github: GitHubClient | None = None, stream: dict | None = None) -> None:
         """Publish a terminal failure for jobs rejected before normal processing starts."""
         client = github or self.github
+        if client is None:
+            raise RuntimeError("Для отклонения задания не выбран GitHub-репозиторий потока.")
         active_stream = stream or {
-            "id": "main", "name": "Основной поток",
-            "repository": getattr(self, "repository", APP_REPOSITORY),
-            "branch": getattr(self, "branch", DEFAULT_BRANCH),
+            "id": "legacy", "name": "Рабочий поток",
+            "repository": getattr(client, "repository", ""),
+            "branch": getattr(client, "branch", DEFAULT_BRANCH),
         }
         if not filename.endswith(".json"):
             return
@@ -463,8 +467,8 @@ class CloudAgent:
         result = {
             "schema": "chat-cloud-result/v2",
             "job_id": job_id,
-            "stream_id": str(active_stream.get("id") or "main"),
-            "stream_name": str(active_stream.get("name") or "Основной поток"),
+            "stream_id": str(active_stream.get("id") or "unknown"),
+            "stream_name": str(active_stream.get("name") or "Рабочий поток"),
             "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)),
             "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
             "status": "failed",
@@ -481,7 +485,7 @@ class CloudAgent:
             "result_path": f"results/{job_id}.json",
             "output_files": 0,
             "finished_at": finished_at,
-            "stream_id": str(active_stream.get("id") or "main"),
+            "stream_id": str(active_stream.get("id") or "unknown"),
         }, github=client)
         self.statistics.increment(sent=1, errors=1)
         for folder in ("running", "inbox"):
@@ -498,12 +502,14 @@ class CloudAgent:
 
     def _process_job(self, entry: dict, stream: dict | None = None, github: GitHubClient | None = None) -> None:
         active_stream = stream or {
-            "id": "main", "name": "Основной поток",
-            "repository": getattr(self, "repository", APP_REPOSITORY),
-            "branch": getattr(self, "branch", DEFAULT_BRANCH),
+            "id": "legacy", "name": "Рабочий поток",
+            "repository": getattr(github or self.github, "repository", ""),
+            "branch": getattr(github or self.github, "branch", DEFAULT_BRANCH),
             "project_domain": "", "handler_config": {},
         }
         client = github or self.github
+        if client is None:
+            raise RuntimeError("Для выполнения задания не выбран GitHub-репозиторий потока.")
         filename = str(entry.get("name") or "")
         if not filename.endswith(".json"):
             return
@@ -514,7 +520,9 @@ class CloudAgent:
             raise ValueError("Job JSON is larger than 900 KB")
         job = json.loads(raw)
         requested_stream_id = str(job.get("stream_id") or "").strip() if isinstance(job, dict) else ""
-        if requested_stream_id and requested_stream_id != str(active_stream.get("id") or "main"):
+        active_stream_id = str(active_stream.get("id") or "unknown")
+        legacy_aliases = {str(value) for value in (active_stream.get("legacy_ids") or [])}
+        if requested_stream_id and requested_stream_id not in ({active_stream_id} | legacy_aliases):
             raise ValueError("stream_id в задании не совпадает с выбранным потоком.")
         if not isinstance(job, dict) or job.get("schema") not in {
             "chat-cloud-job/v1", "chat-cloud-job/v2", "chat-cloud-job/v3", "chat-cloud-job/v4"
@@ -584,7 +592,7 @@ class CloudAgent:
                     "Параметры задания не должны содержать значения локальных секретов. "
                     "Передавай только имя секрета и обычные параметры запроса."
                 )
-            stream_id_for_paths = str(active_stream.get("id") or "main")
+            stream_id_for_paths = str(active_stream.get("id") or "unknown")
             local_workspace = JOBS_ROOT / "streams" / stream_id_for_paths / job_id
             safe_agent_stream = {
                 key: active_stream.get(key)
@@ -616,13 +624,13 @@ class CloudAgent:
         client.write_text(running_path, json.dumps({
             "job_id": job_id, "status": "running", "started_at": _utc_now(),
             "source_repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "source_branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)), "source_sha": source_sha,
-            "stream_id": str(active_stream.get("id") or "main"),
+            "stream_id": str(active_stream.get("id") or "unknown"),
             **agent_metadata,
         }, ensure_ascii=False, indent=2), f"Claim Cloud Agent job {job_id}")
         client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
         self.statistics.increment(accepted=1)
 
-        stream_id = str(active_stream.get("id") or "main")
+        stream_id = str(active_stream.get("id") or "unknown")
         workspace = JOBS_ROOT / "streams" / stream_id / job_id
         if workspace.exists():
             shutil.rmtree(workspace, ignore_errors=True)
@@ -686,7 +694,7 @@ class CloudAgent:
                 self._speak("processing_error", "Задание завершилось с ошибкой в песочнице.")
             result = {
                 "schema": "chat-cloud-result/v2", "job_id": job_id,
-                "stream_id": stream_id, "stream_name": str(active_stream.get("name") or "Основной поток"),
+                "stream_id": stream_id, "stream_name": str(active_stream.get("name") or "Рабочий поток"),
                 **agent_metadata,
                 "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
                 "status": result_status, "local_sandbox_job_id": local_job_id,
@@ -714,7 +722,7 @@ class CloudAgent:
                 LOG.exception("Could not upload partial output files for %s", job_id)
             result = {
                 "schema": "chat-cloud-result/v2", "job_id": job_id, "stream_id": stream_id,
-                "stream_name": str(active_stream.get("name") or "Основной поток"),
+                "stream_name": str(active_stream.get("name") or "Рабочий поток"),
                 **agent_metadata,
                 "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
                 "status": "failed",
@@ -762,20 +770,21 @@ class CloudAgent:
     def _prepare_streams(self) -> list[dict]:
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         main_handler = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-        runtime_streams = resolve_runtime_streams(cloud_cfg, self.primary_token, main_handler)
+        runtime_streams = resolve_runtime_streams(cloud_cfg, "", main_handler)
         available: list[dict] = []
         for stream in runtime_streams:
-            client = self.github if stream["id"] == "main" else None
+            client = None
             try:
                 if stream.get("credential_error"):
                     raise RuntimeError(str(stream["credential_error"]))
                 if not str(stream.get("token") or "").strip():
-                    raise RuntimeError("Для этого потока не заданы основные или индивидуальные параметры доступа.")
-                if client is None:
-                    client = GitHubClient(
-                        stream["token"], stream["repository"],
-                        str(stream.get("branch") or DEFAULT_BRANCH),
-                    )
+                    raise RuntimeError("Для этого потока не задан GitHub Token.")
+                if not str(stream.get("repository") or "").strip():
+                    raise RuntimeError("Для этого потока не задан GitHub-репозиторий.")
+                client = GitHubClient(
+                    stream["token"], stream["repository"],
+                    str(stream.get("branch") or DEFAULT_BRANCH),
+                )
                 identity = client.verify()
                 if not identity.get("private"):
                     raise RuntimeError("Репозиторий потока должен быть приватным.")
@@ -783,11 +792,9 @@ class CloudAgent:
                     raise RuntimeError("Токен потока должен иметь Contents: Read and write.")
                 if not stream.get("branch"):
                     stream["branch"] = str(identity.get("default_branch") or DEFAULT_BRANCH)
-                    if client.branch != stream["branch"]:
-                        client.close()
-                        client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
-                        identity = client.verify()
-                    # Persist the resolved default branch so the UI can copy exact queue coordinates.
+                    client.close()
+                    client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
+                    identity = client.verify()
                     configured_streams = list(cloud_cfg.get("streams") or [])
                     updated_streams = []
                     for configured in configured_streams:
@@ -803,14 +810,14 @@ class CloudAgent:
                 stream["client"] = client
                 stream["identity"] = identity
                 available.append(stream)
-                if stream["id"] != "main":
-                    self._stream_clients.append(client)
+                self._stream_clients.append(client)
+                client = None
                 self._status(
                     f"Поток «{stream['name']}» подключён: "
                     f"{stream['repository']} / {stream['branch']}."
                 )
             except Exception as exc:
-                if client is not None and client is not self.github:
+                if client is not None:
                     try:
                         client.close()
                     except Exception:
@@ -821,7 +828,7 @@ class CloudAgent:
                     f"{type(exc).__name__}: {exc}"
                 )
         if not available:
-            raise RuntimeError("Нет ни одного доступного рабочего потока. Проверь параметры доступа, адреса хранилищ и ветки.")
+            raise RuntimeError("Нет ни одного доступного рабочего потока. Добавь поток с приватным GitHub-репозиторием и индивидуальным Token.")
         self.streams = available
         return available
 
@@ -845,18 +852,11 @@ class CloudAgent:
             self._last_agent_catalog_revisions = revisions
 
         streams = list(getattr(self, "streams", []) or [])
-        if not streams:
-            streams = [{
-                "id": "main",
-                "repository": getattr(self, "repository", APP_REPOSITORY),
-                "branch": getattr(self, "branch", DEFAULT_BRANCH),
-                "client": self.github,
-            }]
         seen: set[str] = set()
         changed = False
         published = 0
         for stream in streams:
-            client = stream.get("client") or (self.github if str(stream.get("id") or "") == "main" else None)
+            client = stream.get("client")
             if client is None:
                 continue
             repository = str(stream.get("repository") or getattr(client, "repository", ""))
@@ -876,6 +876,14 @@ class CloudAgent:
                 if current == payload:
                     revisions[key] = revision
                     continue
+                # Do not overwrite a repository file whose ownership has not
+                # been established by Cloud Agent. The user can move it or
+                # resolve the collision explicitly.
+                self._status(
+                    f"Каталог агентов в {repository}/{AGENT_CATALOG_PATH} уже существует и отличается. "
+                    "Файл оставлен без изменений."
+                )
+                continue
             except GitHubError as exc:
                 if "not found" not in str(exc).lower():
                     raise
@@ -944,9 +952,9 @@ class CloudAgent:
             LOG.exception("Could not publish the agent catalog on startup")
             self._status("Не удалось обновить список агентов в рабочем хранилище. Очередь заданий продолжает работать.")
         self.sandbox.start()
+        initial_limit = calculate_auto_worker_limit()
         self._status(
-            f"Cloud Agent подключён: потоков {len(self.streams)}, "
-            f"одновременно выполняется до {self.max_concurrent_jobs} заданий."
+            f"Cloud Agent подключён: потоков {len(self.streams)}, автоматический лимит — до {initial_limit} заданий."
         )
         grouped: dict[tuple[str, str], list[dict]] = {}
         for stream in self.streams:
@@ -959,7 +967,7 @@ class CloudAgent:
         connection_lost: set[tuple[str, str]] = set()
         next_catalog_sync = time.monotonic() + 10.0
         executor = ThreadPoolExecutor(
-            max_workers=self.max_concurrent_jobs, thread_name_prefix="CloudAgentStream"
+            max_workers=MAX_EXECUTOR_WORKERS, thread_name_prefix="CloudAgentStream"
         )
         try:
             while not self._is_stopped():
@@ -981,12 +989,13 @@ class CloudAgent:
                 if self._is_paused():
                     self.stop_event.wait(1)
                     continue
+                worker_limit = calculate_auto_worker_limit()
                 ordered_sources = source_groups[source_cursor:] + source_groups[:source_cursor]
                 source_limit = max(
-                    1, (self.max_concurrent_jobs + max(1, len(source_groups)) - 1) // max(1, len(source_groups))
+                    1, (worker_limit + max(1, len(source_groups)) - 1) // max(1, len(source_groups))
                 )
                 for source_key, source_streams in ordered_sources:
-                    if self._is_stopped() or self._is_paused() or len(active) >= self.max_concurrent_jobs:
+                    if self._is_stopped() or self._is_paused() or len(active) >= worker_limit:
                         break
                     poll_stream = None
                     entries = None
@@ -1017,7 +1026,7 @@ class CloudAgent:
                     for entry in sorted(
                         entries or [], key=lambda item: str(item.get("name") or "").casefold()
                     ):
-                        if (scheduled_from_source >= source_limit or len(active) >= self.max_concurrent_jobs
+                        if (scheduled_from_source >= source_limit or len(active) >= worker_limit
                                 or self._is_stopped() or self._is_paused()):
                             break
                         filename = str(entry.get("name") or "")
@@ -1035,12 +1044,25 @@ class CloudAgent:
                             continue
                         try:
                             queue_job = json.loads(raw)
-                            requested_id = queue_job.get("stream_id") if isinstance(queue_job, dict) else ""
-                            selected_stream = route_stream(source_streams, requested_id)
-                            route_error = None
                         except Exception as exc:
                             selected_stream = poll_stream
                             route_error = exc
+                        else:
+                            if not isinstance(queue_job, dict):
+                                selected_stream = poll_stream
+                                route_error = ValueError("JSON задания должен быть объектом.")
+                            else:
+                                requested_id = queue_job.get("stream_id")
+                                try:
+                                    selected_stream = route_stream(source_streams, requested_id)
+                                    route_error = None
+                                except ValueError as exc:
+                                    # Ambiguous or foreign routing is not a terminal failure.
+                                    # Keep the original inbox file untouched for manual correction.
+                                    self._status(
+                                        f"Задание {filename[:-5]} оставлено в очереди {source_key[0]}: {exc}"
+                                    )
+                                    continue
                         stream_id = str(selected_stream["id"])
                         if stream_id in active_stream_ids:
                             continue
@@ -1056,16 +1078,15 @@ class CloudAgent:
                         scheduled_from_source += 1
                         self._status(
                             f"Задание {filename[:-5]} поставлено в поток «{selected_stream['name']}» "
-                            f"({len(active)}/{self.max_concurrent_jobs} активных)."
+                            f"({len(active)}/{worker_limit} активных, автоматический лимит)."
                         )
                         # Additional streams sharing this queue can use separate workers;
                         # active_stream_ids prevents two jobs from sharing one browser profile.
                 if source_groups:
                     source_cursor = (source_cursor + 1) % len(source_groups)
-                if active:
-                    self.stop_event.wait(min(self.poll_seconds, 1))
-                else:
-                    self.stop_event.wait(self.poll_seconds)
+                # Poll every configured queue on the same fixed five-second cadence,
+                # regardless of whether other stream jobs are still running.
+                self.stop_event.wait(self.poll_seconds)
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
         self._status("Cloud Agent остановлен.")
@@ -1083,7 +1104,7 @@ class CloudAgent:
                     self.process_supervisor.terminate_all(recreate=True)
                 except Exception:
                     LOG.exception("Could not terminate sandbox process tree")
-        for client in list(getattr(self, "_stream_clients", []) or [self.github]):
+        for client in list(getattr(self, "_stream_clients", []) or []):
             try:
                 client.close()
             except Exception:

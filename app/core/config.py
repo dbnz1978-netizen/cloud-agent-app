@@ -7,6 +7,7 @@ from math import exp, log
 from copy import deepcopy
 from pathlib import Path
 from threading import RLock
+import urllib.parse
 
 from .paths import CONFIG_PATH, SANDBOX_ROOT
 
@@ -19,10 +20,7 @@ DEFAULT_CONFIG = {
         "repository": "",
         "branch": "main",
         "token_enc": "",
-        "poll_seconds": 15,
-        "poll_min_seconds": 5,
-        "poll_max_seconds": 3600,
-        "max_concurrent_jobs": 2,
+        "poll_seconds": 5,
         "streams": [],
         "agents": [],
     },
@@ -46,7 +44,7 @@ DEFAULT_CONFIG = {
         "path_mode": "project",
         "timeout_seconds": 1800,
         "execution_mode": "full_access",
-        "risk_acknowledged": False,
+        "risk_acknowledged": True,
         "client_id": "",
     },
 }
@@ -54,7 +52,7 @@ DEFAULT_CONFIG = {
 
 MIN_POLL_SECONDS = 5
 MAX_POLL_SECONDS = 3600
-DEFAULT_POLL_SECONDS = 15
+DEFAULT_POLL_SECONDS = 5
 POLL_SLIDER_STEPS = 500
 
 
@@ -129,7 +127,107 @@ class ConfigStore:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             raw = {}
-        return _merge(DEFAULT_CONFIG, raw)
+        data = _merge(DEFAULT_CONFIG, raw)
+        cloud = data.setdefault("cloud_agent", {})
+        old_repository = str(cloud.get("repository") or "").strip()
+        old_branch = str(cloud.get("branch") or "main").strip() or "main"
+        old_token = str(cloud.get("token_enc") or "").strip()
+        old_site_url = str(cloud.get("main_site_url") or "").strip()
+
+        # Move the former privileged primary connection into an ordinary stream.
+        # Keep its old ID as an alias so already queued jobs can still be routed.
+        streams = cloud.get("streams")
+        if not isinstance(streams, list):
+            streams = []
+        migrated: list[dict] = []
+        legacy_key_ref = ""
+        legacy_domain = ""
+        try:
+            hosting_path = SANDBOX_ROOT / "sbx_config.json"
+            hosting = json.loads(hosting_path.read_text(encoding="utf-8"))
+            legacy_key_ref = str(hosting.get("site_key_ref") or "").strip()
+            legacy_domain = str(hosting.get("domain") or "").strip().lower()
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+        legacy_record_found = False
+        has_default_id = any(
+            isinstance(item, dict) and str(item.get("id") or "").strip().lower() == "default"
+            for item in streams
+        )
+        for raw_item in streams:
+            if not isinstance(raw_item, dict):
+                continue
+            item = dict(raw_item)
+            if str(item.get("id") or "").strip().lower() == "main":
+                aliases = item.get("legacy_ids")
+                if not isinstance(aliases, (list, tuple, set)):
+                    aliases = []
+                item["id"] = "legacy_main" if has_default_id else "default"
+                item["legacy_ids"] = sorted({str(value) for value in aliases if str(value).strip()} | {"main"})
+                item["name"] = str(item.get("name") or "Рабочий поток").replace("Основной поток", "Рабочий поток")
+                legacy_record_found = True
+            else:
+                aliases = item.get("legacy_ids")
+                if not isinstance(aliases, (list, tuple, set)):
+                    item["legacy_ids"] = []
+            if old_repository and not str(item.get("repository") or "").strip():
+                item["repository"] = old_repository
+            if old_branch and not str(item.get("branch") or "").strip() and str(item.get("repository") or "") == old_repository:
+                item["branch"] = old_branch
+            if old_token and not str(item.get("token_enc") or "").strip():
+                item["token_enc"] = old_token
+            item_site = str(item.get("site_url") or "").strip()
+            if str(raw_item.get("id") or "").strip().lower() == "main" and not item_site:
+                migrated_site_url = old_site_url or (f"https://{legacy_domain}" if legacy_domain else "")
+                if migrated_site_url:
+                    item["site_url"] = migrated_site_url
+                    item_site = migrated_site_url
+            try:
+                item_host = urllib.parse.urlsplit(item_site if "://" in item_site else ("https://" + item_site) if item_site else "").hostname or ""
+            except ValueError:
+                item_host = ""
+            if legacy_key_ref and legacy_domain and item_host.lower() == legacy_domain and not str(item.get("site_key_enc") or "").strip():
+                item["site_key_enc"] = legacy_key_ref
+            migrated.append(item)
+
+        has_legacy_connection = bool(
+            old_token or old_site_url or legacy_record_found
+            or (old_repository and old_repository.casefold() != "dbnz1978-netizen/chatgpt-cloud-agent")
+        )
+        if has_legacy_connection and not legacy_record_found:
+            # Preserve the former root-level connection as its own record even
+            # when the user already had an ordinary stream named "default".
+            legacy_stream_id = "legacy_main" if has_default_id else "default"
+            site_url = old_site_url or (f"https://{legacy_domain}" if legacy_domain else "")
+            migrated.insert(0, {
+                "id": legacy_stream_id,
+                "legacy_ids": ["main"],
+                "name": "Рабочий поток",
+                "site_url": site_url,
+                "repository": old_repository,
+                "branch": old_branch,
+                "token_enc": old_token,
+                "site_key_enc": legacy_key_ref,
+                "enabled": True,
+            })
+
+        # Persist stream normalization even when no root-level migration was needed.
+        cloud["streams"] = migrated
+        if has_legacy_connection:
+            cloud["repository"] = ""
+            cloud["branch"] = "main"
+            cloud["token_enc"] = ""
+            cloud["main_site_url"] = ""
+
+        # Queue polling is intentionally fixed; the old opt-in acknowledgement
+        # was a UI gate, not a sandbox security boundary.
+        cloud.pop("poll_min_seconds", None)
+        cloud.pop("poll_max_seconds", None)
+        cloud.pop("max_concurrent_jobs", None)
+        cloud["poll_seconds"] = 5
+        data.setdefault("sandbox", {})["risk_acknowledged"] = True
+        return data
 
     def save(self, patch: dict | None = None) -> dict:
         with self._lock:
@@ -139,6 +237,12 @@ class ConfigStore:
                         self.data[key].update(value)
                     else:
                         self.data[key] = value
+            cloud = self.data.setdefault("cloud_agent", {})
+            cloud.pop("poll_min_seconds", None)
+            cloud.pop("poll_max_seconds", None)
+            cloud.pop("max_concurrent_jobs", None)
+            cloud["poll_seconds"] = 5
+            self.data.setdefault("sandbox", {})["risk_acknowledged"] = True
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, temp_name = tempfile.mkstemp(prefix="cloud-agent-", suffix=".tmp", dir=self.path.parent)
             try:
