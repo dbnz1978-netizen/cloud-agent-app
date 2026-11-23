@@ -1430,24 +1430,17 @@ class MainWindow(QMainWindow):
 
         self.github_host_key_input = QLineEdit()
         self.github_host_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.github_host_key_input.setPlaceholderText("Ключ обработчика на твоём хостинге")
+        self.github_host_key_input.setPlaceholderText("Единый ключ хостинга, полученный из updater.php")
         saved_host_key = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
         if saved_host_key:
             self.github_host_key_input.setText(saved_host_key[0])
         form.addRow("Ключ хостинга", self.github_host_key_input)
 
-        self.github_updater_key_input = QLineEdit()
-        self.github_updater_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.github_updater_key_input.setPlaceholderText("Ключ DCH Updater с этого же сайта")
-        saved_updater_key = read_saved_updater_key(SANDBOX_ROOT / "sbx_config.json")
-        if saved_updater_key:
-            self.github_updater_key_input.setText(saved_updater_key[0])
-        form.addRow("Ключ обновлятора", self.github_updater_key_input)
-        form.addRow("", QLabel(
-            "Первый раз создайте папку /cloud-agent/ в корне сайта, загрузите в неё только updater.php и откройте "
-            "https://домен/cloud-agent/updater.php через HTTPS. Скопируйте показанный одноразово ключ в это поле. После сохранения приложение будет "
-            "проверять и при необходимости восстанавливать серверные PHP-файлы."
-        ))
+        self.github_hosting_help_button = QPushButton("ⓘ Инструкция первоначальной настройки хостинга")
+        self.github_hosting_help_button.setObjectName("LinkButton")
+        self.github_hosting_help_button.setToolTip("Пошаговая инструкция по получению одного ключа и установке PHP-обработчиков.")
+        self.github_hosting_help_button.clicked.connect(lambda: HostingSetupHelpDialog(self).exec())
+        form.addRow("", self.github_hosting_help_button)
         self.poll_interval_input = PollIntervalSlider(normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15)))
         self.poll_interval_input.valueChanged.connect(self._on_poll_interval_value_changed)
         self.poll_interval_input.sliderPressed.connect(self.poll_interval_save_timer.stop)
@@ -1463,7 +1456,7 @@ class MainWindow(QMainWindow):
         token_options.addStretch(1)
         card_layout.addLayout(token_options)
 
-        card_layout.addWidget(help_icon("Токен доступа хранится локально в защищённом виде. Ключ обработчика также остаётся на этом компьютере. Секреты не отправляются в рабочее хранилище.", self), 0, Qt.AlignmentFlag.AlignRight)
+        card_layout.addWidget(help_icon("Токен GitHub и единый ключ хостинга хранятся локально в защищённом виде. Ключ хостинга используется для API-обработчика и обновления PHP-файлов и не отправляется в рабочее хранилище.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         self.github_status_label = QLabel("Изменения параметров вступят в силу после проверки и сохранения.")
         self.github_status_label.setObjectName("PageSubtitle")
@@ -2368,7 +2361,6 @@ class MainWindow(QMainWindow):
         mode = QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
         self.github_token_input.setEchoMode(mode)
         self.github_host_key_input.setEchoMode(mode)
-        self.github_updater_key_input.setEchoMode(mode)
 
     def _set_github_busy(self, busy: bool, message: str = "") -> None:
         self._github_busy = busy
@@ -2377,7 +2369,7 @@ class MainWindow(QMainWindow):
         self.github_save_button.setEnabled(not busy)
         self.github_progress.setVisible(busy)
         self.poll_interval_save_timer.stop()
-        for field_name in ("github_repository_input", "github_branch_input", "github_token_input", "github_host_key_input", "github_updater_key_input", "github_show_token"):
+        for field_name in ("github_repository_input", "github_branch_input", "github_token_input", "github_host_key_input", "github_show_token"):
             field = getattr(self, field_name, None)
             if field is not None:
                 field.setEnabled(not busy)
@@ -2406,7 +2398,6 @@ class MainWindow(QMainWindow):
             return
         token = self.github_token_input.text().strip()
         host_key = self.github_host_key_input.text().strip()
-        updater_key = self.github_updater_key_input.text().strip()
         repository = self.github_repository_input.text().strip()
         branch = self.github_branch_input.text().strip()
         if not token or not repository or "/" not in repository:
@@ -2417,16 +2408,8 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Проверь ключ хостинга", str(exc))
             return
-        if updater_key:
-            try:
-                if extract_domain(updater_key) != host_domain:
-                    raise ValueError("Ключ DCH Updater относится к другому домену.")
-            except ValueError as exc:
-                QMessageBox.warning(self, "Проверь ключ обновлятора", str(exc))
-                return
         self._github_pending = {
             "token": token, "host_key": host_key, "host_domain": host_domain,
-            "updater_key": updater_key,
             "repository": repository, "branch": branch,
         }
         self._set_github_busy(True, "Проверяю параметры доступа к рабочему хранилищу…")
@@ -2451,10 +2434,6 @@ class MainWindow(QMainWindow):
         token = str(pending.get("token") or self.github_token_input.text().strip())
         try:
             save_key(SANDBOX_ROOT / "sbx_config.json", str(pending["host_key"]), str(pending["host_domain"]))
-            if pending.get("updater_key"):
-                save_updater_key(SANDBOX_ROOT / "sbx_config.json", str(pending["updater_key"]), str(pending["host_domain"]))
-            else:
-                clear_saved_updater_key(SANDBOX_ROOT / "sbx_config.json")
             self.config.save({"cloud_agent": {
                 "enabled": True,
                 "repository": repository,
