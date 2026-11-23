@@ -934,7 +934,7 @@ class StreamsPage(QWidget):
                 label = f"актуально · {item.get('handler_version')}"
             elif state == "setup_required":
                 setup += 1
-                label = "нужен первоначальный ключ DCH Updater"
+                label = "нужен единый ключ хостинга"
             else:
                 errors += 1
                 label = str(item.get("message") or item.get("error") or "ошибка")
