@@ -1105,10 +1105,6 @@ class StreamsPage(QWidget):
         self.set_instruction_publication_pending()
         self.streamsChanged.emit()
 
-    def _primary_token(self) -> str:
-        encoded = str(self.config.snapshot().get("cloud_agent", {}).get("token_enc") or "")
-        return unprotect_secret(encoded).strip() if encoded else ""
-
     def _dialog(self, stream: dict | None = None):
         return StreamEditDialog(stream=stream, parent=self)
 
