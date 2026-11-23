@@ -732,6 +732,7 @@ class StreamsPage(QWidget):
         )
         if message:
             self.status.setText(message)
+        self._update_instruction_status_display()
 
     def _check_storage_sizes(self) -> None:
         if self._maintenance_busy:

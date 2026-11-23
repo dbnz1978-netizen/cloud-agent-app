@@ -794,6 +794,6 @@ def test_stream_page_does_not_allow_copy_until_all_instructions_are_verified():
         }],
     })
     assert not page.copy_button.isEnabled()
-    assert page.retry_instructions_button.isVisible()
+    assert not page.retry_instructions_button.isHidden()
 
     page.close()
