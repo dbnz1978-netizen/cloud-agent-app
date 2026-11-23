@@ -1436,6 +1436,7 @@ class MainWindow(QMainWindow):
         self.streams_page.syncRequested.connect(self._start_workspace_sync)
         self.streams_page.busyChanged.connect(self._on_streams_busy_changed)
         self.streams_page.retryInstructionsRequested.connect(self._retry_instruction_publication)
+        self.streams_page.workerSettingsChanged.connect(self._on_stream_worker_settings_changed)
         self.pages.addWidget(_scrollable_page(self.streams_page, self.pages))
 
     def _on_streams_busy_changed(self, busy: bool) -> None:
@@ -1453,6 +1454,10 @@ class MainWindow(QMainWindow):
         if hasattr(self, "streams_page"):
             self.streams_page.set_instruction_publication_pending()
         self._publish_cached_instructions()
+
+    def _on_stream_worker_settings_changed(self) -> None:
+        self._request_agent_restart()
+        self.status_label.setText("Настройки числа исполнителей сохранены.")
 
     def _build_voice_page(self) -> None:
         page = QWidget()

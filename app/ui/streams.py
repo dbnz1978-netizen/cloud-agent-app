@@ -354,6 +354,7 @@ class StreamsPage(QWidget):
     syncRequested = Signal()
     busyChanged = Signal(bool)
     retryInstructionsRequested = Signal()
+    workerSettingsChanged = Signal()
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -622,7 +623,7 @@ class StreamsPage(QWidget):
                 }
                 continue
             row = rows.get(stream_id)
-            if row and row.get("verified") is True:
+            if row and row.get("verified") is True and int(row.get("verified_files") or 0) == 9:
                 count = int(row.get("verified_files") or 0)
                 version = str(row.get("instruction_version") or result.get("instruction_version") or "неизвестна")
                 self._instruction_readiness[stream_id] = {
@@ -886,7 +887,7 @@ class StreamsPage(QWidget):
         except Exception as exc:
             QMessageBox.critical(self, "Не удалось сохранить", str(exc))
             return
-        self.streamsChanged.emit()
+        self.workerSettingsChanged.emit()
         self.status.setText(
             f"Сохранено: одновременно будет выполняться до {self.worker_slider.value()} заданий."
         )
