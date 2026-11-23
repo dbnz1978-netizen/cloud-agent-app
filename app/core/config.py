@@ -19,7 +19,7 @@ DEFAULT_CONFIG = {
         "repository": "",
         "branch": "main",
         "token_enc": "",
-        "poll_seconds": 15,
+        "poll_seconds": 5,
         "poll_min_seconds": 5,
         "poll_max_seconds": 3600,
         "max_concurrent_jobs": 2,
@@ -46,7 +46,7 @@ DEFAULT_CONFIG = {
         "path_mode": "project",
         "timeout_seconds": 1800,
         "execution_mode": "full_access",
-        "risk_acknowledged": False,
+        "risk_acknowledged": True,
         "client_id": "",
     },
 }
@@ -129,7 +129,13 @@ class ConfigStore:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             raw = {}
-        return _merge(DEFAULT_CONFIG, raw)
+        data = _merge(DEFAULT_CONFIG, raw)
+        # The acknowledgement UI has been removed; it is an internal gate only.
+        # Keep it enabled for existing installations as well as fresh profiles.
+        data.setdefault("sandbox", {})["risk_acknowledged"] = True
+        # Queue polling is intentionally fixed so old saved values cannot override it.
+        data.setdefault("cloud_agent", {})["poll_seconds"] = 5
+        return data
 
     def save(self, patch: dict | None = None) -> dict:
         with self._lock:
