@@ -657,7 +657,7 @@ class CloudAgent:
         client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
         self.statistics.increment(accepted=1)
 
-        stream_id = str(active_stream.get("id") or "main")
+        stream_id = str(active_stream.get("id") or "")
         workspace = JOBS_ROOT / "streams" / stream_id / job_id
         if workspace.exists():
             shutil.rmtree(workspace, ignore_errors=True)
@@ -749,7 +749,7 @@ class CloudAgent:
                 LOG.exception("Could not upload partial output files for %s", job_id)
             result = {
                 "schema": "chat-cloud-result/v2", "job_id": job_id, "stream_id": stream_id,
-                "stream_name": str(active_stream.get("name") or "Основной поток"),
+                "stream_name": str(active_stream.get("name") or active_stream.get("id") or ""),
                 **agent_metadata,
                 "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
                 "status": "failed",
