@@ -910,8 +910,11 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(self.voice_enabled)
 
         events_group = QGroupBox("Какие события озвучивать")
-        events_layout = QVBoxLayout(events_group)
-        events_layout.setSpacing(8)
+        events_layout = QGridLayout(events_group)
+        events_layout.setHorizontalSpacing(24)
+        events_layout.setVerticalSpacing(8)
+        events_layout.setColumnStretch(0, 1)
+        events_layout.setColumnStretch(1, 1)
         event_defs = [
             ("receive", "Получение нового задания и файлов"),
             ("send", "Успешная отправка результатов"),
@@ -926,7 +929,7 @@ class MainWindow(QMainWindow):
             control = QCheckBox(label_text)
             control.setChecked(bool(speech_cfg.get(key, True)))
             self.voice_event_controls[key] = control
-            events_layout.addWidget(control)
+            events_layout.addWidget(control, index if index < 4 else index - 4, 0 if index < 4 else 1)
         card_layout.addWidget(events_group)
 
         volume_group = QGroupBox("Громкость и скорость")
