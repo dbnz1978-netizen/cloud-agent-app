@@ -146,6 +146,46 @@ def publish_instruction_bundle(
     }
 
     head_sha, tree = client.get_recursive_tree()
+    remote_manifest_path = f"{INSTRUCTIONS_DIRECTORY}/manifest.json"
+    remote_manifest_owned = False
+    if remote_manifest_path in tree:
+        try:
+            remote_manifest = json.loads(
+                client.read_bytes(remote_manifest_path, max_bytes=2 * 1024 * 1024).decode("utf-8")
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError, GitHubError) as exc:
+            raise GitHubError(
+                "В репозитории уже существует неизвестный манифест инструкций. "
+                "Он не будет перезаписан автоматически."
+            ) from exc
+        remote_manifest_owned = (
+            isinstance(remote_manifest, dict)
+            and remote_manifest.get("schema") == "cloud-agent-instructions/v1"
+            and str(remote_manifest.get("source_repository") or "").casefold() == client.repository.casefold()
+            and str(remote_manifest.get("source_branch") or "").casefold() == client.branch.casefold()
+        )
+        if not remote_manifest_owned:
+            raise GitHubError(
+                "Путь инструкций уже содержит чужой или неподтверждённый manifest.json. "
+                "Содержимое сохранено; автоматическая публикация остановлена."
+            )
+
+    # On the first connection, existing instruction paths are user data unless a
+    # matching Cloud Agent manifest proves that this exact repository/branch owns them.
+    collisions: list[str] = []
+    for path, expected in document_files.items():
+        if path not in tree:
+            continue
+        current = client.read_bytes(path, max_bytes=2 * 1024 * 1024)
+        if current != expected and not remote_manifest_owned:
+            collisions.append(path)
+    if collisions:
+        raise GitHubError(
+            "В существующем репозитории найдены файлы по путям инструкций с другим содержимым. "
+            "Они не перезаписаны. Для продолжения нужно вручную разрешить конфликт: "
+            + ", ".join(sorted(collisions))
+        )
+
     changed: dict[str, bytes] = {}
     old_versions: dict[str, bytes] = {}
     for path, data in files.items():
@@ -154,6 +194,15 @@ def publish_instruction_bundle(
             continue
         old_data = client.read_bytes(path, max_bytes=2 * 1024 * 1024)
         if old_data != data:
+            # Only a matching manifest authorizes replacing an existing version.
+            if path == remote_manifest_path and not remote_manifest_owned and old_data != data:
+                raise GitHubError(
+                    "Неизвестный манифест инструкций не будет перезаписан автоматически."
+                )
+            if path in document_files and not remote_manifest_owned and old_data != data:
+                raise GitHubError(
+                    f"Файл {path} не принадлежит Cloud Agent и не будет перезаписан."
+                )
             changed[path] = data
             old_versions[path] = old_data
 
@@ -219,7 +268,7 @@ def publish_instructions_to_streams(
     for stream in streams:
         repository = str(stream.get("repository") or "").strip()
         requested_branch = str(stream.get("branch") or "").strip()
-        stream_id = str(stream.get("id") or "main")
+        stream_id = str(stream.get("id") or "")
         token = str(stream.get("token") or "").strip()
 
         if stream.get("credential_error"):
