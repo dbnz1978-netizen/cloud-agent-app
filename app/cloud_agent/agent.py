@@ -622,7 +622,7 @@ class CloudAgent:
                     "Параметры задания не должны содержать значения локальных секретов. "
                     "Передавай только имя секрета и обычные параметры запроса."
                 )
-            stream_id_for_paths = str(active_stream.get("id") or "main")
+            stream_id_for_paths = str(active_stream.get("id") or "")
             local_workspace = JOBS_ROOT / "streams" / stream_id_for_paths / job_id
             safe_agent_stream = {
                 key: active_stream.get(key)
@@ -721,7 +721,7 @@ class CloudAgent:
                 self._speak("processing_error", "Задание завершилось с ошибкой в песочнице.")
             result = {
                 "schema": "chat-cloud-result/v2", "job_id": job_id,
-                "stream_id": stream_id, "stream_name": str(active_stream.get("name") or "Основной поток"),
+                "stream_id": stream_id, "stream_name": str(active_stream.get("name") or active_stream.get("id") or ""),
                 **agent_metadata,
                 "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
                 "status": result_status, "local_sandbox_job_id": local_job_id,
@@ -976,9 +976,11 @@ class CloudAgent:
             LOG.exception("Could not publish the agent catalog on startup")
             self._status("Не удалось обновить список агентов в рабочем хранилище. Очередь заданий продолжает работать.")
         self.sandbox.start()
+        self.max_concurrent_jobs = recommended_worker_count(len(self.streams))
         self._status(
             f"Cloud Agent подключён: потоков {len(self.streams)}, "
-            f"одновременно выполняется до {self.max_concurrent_jobs} заданий."
+            f"автоматический лимит — до {self.max_concurrent_jobs} одновременных заданий; "
+            f"опрос очередей каждые {self.poll_seconds} секунд."
         )
         grouped: dict[tuple[str, str], list[dict]] = {}
         for stream in self.streams:
@@ -1013,12 +1015,16 @@ class CloudAgent:
                 if self._is_paused():
                     self.stop_event.wait(1)
                     continue
+                worker_capacity = min(
+                    self.max_concurrent_jobs,
+                    recommended_worker_count(len(self.streams)),
+                )
                 ordered_sources = source_groups[source_cursor:] + source_groups[:source_cursor]
                 source_limit = max(
-                    1, (self.max_concurrent_jobs + max(1, len(source_groups)) - 1) // max(1, len(source_groups))
+                    1, (worker_capacity + max(1, len(source_groups)) - 1) // max(1, len(source_groups))
                 )
                 for source_key, source_streams in ordered_sources:
-                    if self._is_stopped() or self._is_paused() or len(active) >= self.max_concurrent_jobs:
+                    if self._is_stopped() or self._is_paused() or len(active) >= worker_capacity:
                         break
                     poll_stream = None
                     entries = None
@@ -1067,12 +1073,22 @@ class CloudAgent:
                             continue
                         try:
                             queue_job = json.loads(raw)
-                            requested_id = queue_job.get("stream_id") if isinstance(queue_job, dict) else ""
-                            selected_stream = route_stream(source_streams, requested_id)
-                            route_error = None
                         except Exception as exc:
                             selected_stream = poll_stream
                             route_error = exc
+                        else:
+                            requested_id = queue_job.get("stream_id") if isinstance(queue_job, dict) else ""
+                            try:
+                                selected_stream = route_stream(source_streams, requested_id)
+                                route_error = None
+                            except ValueError as exc:
+                                # Ambiguous or stale routing metadata must never consume or
+                                # delete a user's queued work. Leave it in inbox for correction.
+                                self._status(
+                                    f"Задание {filename[:-5]} оставлено в очереди: {exc} "
+                                    "Добавь корректный stream_id и повтори опрос."
+                                )
+                                continue
                         stream_id = str(selected_stream["id"])
                         if stream_id in active_stream_ids:
                             continue
@@ -1088,16 +1104,13 @@ class CloudAgent:
                         scheduled_from_source += 1
                         self._status(
                             f"Задание {filename[:-5]} поставлено в поток «{selected_stream['name']}» "
-                            f"({len(active)}/{self.max_concurrent_jobs} активных)."
+                            f"({len(active)}/{worker_capacity} активных)."
                         )
                         # Additional streams sharing this queue can use separate workers;
                         # active_stream_ids prevents two jobs from sharing one browser profile.
                 if source_groups:
                     source_cursor = (source_cursor + 1) % len(source_groups)
-                if active:
-                    self.stop_event.wait(min(self.poll_seconds, 1))
-                else:
-                    self.stop_event.wait(self.poll_seconds)
+                self.stop_event.wait(self.poll_seconds)
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
         self._status("Cloud Agent остановлен.")
