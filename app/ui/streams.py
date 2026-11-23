@@ -19,7 +19,7 @@ from app.cloud_agent.streams import build_stream_chat_context, site_hostname, va
 from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.repository_sync import RepositorySynchronizer
 from app.core.paths import APP_ROOT, SANDBOX_ROOT
-from app.sandbox.bootstrap import read_saved_key, read_saved_updater_key, extract_domain
+from app.sandbox.bootstrap import read_saved_key, extract_domain
 from app.server_components.manager import ServerComponentsSynchronizer
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
@@ -90,6 +90,39 @@ class TokenHelpDialog(QDialog):
         label.setOpenExternalLinks(True)
         layout.addWidget(label)
         close_button = QPushButton('Понятно')
+        close_button.clicked.connect(self.accept)
+        layout.addWidget(close_button, 0, Qt.AlignmentFlag.AlignRight)
+
+
+class HostingSetupHelpDialog(QDialog):
+    """Compact, wrapping instructions for the one-time hosting key setup."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Инструкция первоначальной настройки хостинга")
+        self.setMinimumWidth(520)
+        self.resize(640, 430)
+        layout = QVBoxLayout(self)
+        label = QLabel(
+            "<h3>Как подключить сайт к Cloud Agent</h3>"
+            "<ol>"
+            "<li>В корне сайта создайте папку <b>cloud-agent</b>, если её ещё нет.</li>"
+            "<li>Скачайте из Cloud Agent файл <b>updater.php</b> и загрузите в эту папку только его.</li>"
+            "<li>Откройте в обычном браузере адрес "
+            "<b>https://ваш-домен/cloud-agent/updater.php</b>. Обязательно используйте HTTPS.</li>"
+            "<li>При первом открытии появится единый <b>ключ хостинга</b>. Скопируйте его.</li>"
+            "<li>Вставьте ключ в поле <b>Ключ хостинга</b> во вкладке «Подключение» и сохраните подключение.</li>"
+            "<li>Во вкладке «Потоки» нажмите <b>Проверить / обновить обработчики</b>. "
+            "Cloud Agent установит два оставшихся PHP-файла и проверит их.</li>"
+            "</ol>"
+            "<p><b>Важно:</b> отдельный ключ обновлятора больше не нужен. Один ключ используется "
+            "и для работы обработчика, и для установки/обновления PHP-файлов. Не передавайте его другим людям.</p>"
+        )
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        layout.addWidget(label)
+        close_button = QPushButton("Понятно")
         close_button.clicked.connect(self.accept)
         layout.addWidget(close_button, 0, Qt.AlignmentFlag.AlignRight)
 
@@ -300,24 +333,20 @@ class StreamEditDialog(QDialog):
         self.token_input.setEnabled(not self.inherit_token.isChecked())
         self.inherit_token.toggled.connect(lambda enabled: self.token_input.setEnabled(not enabled))
         access_form.addRow("Индивидуальный токен", self.token_input)
-        self.handler_input = QLineEdit()
-        self.handler_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.handler_input.setPlaceholderText("Необязательно — ключ PHP-обработчика этого сайта")
-        if self.stream.get("handler_key_enc"):
+        self.site_key_input = QLineEdit()
+        self.site_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.site_key_input.setPlaceholderText("Единый ключ хостинга, полученный на странице updater.php")
+        legacy_key_enc = (
+            self.stream.get("site_key_enc")
+            or self.stream.get("updater_key_enc")
+            or self.stream.get("handler_key_enc")
+        )
+        if legacy_key_enc:
             try:
-                self.handler_input.setText(unprotect_secret(self.stream["handler_key_enc"]))
+                self.site_key_input.setText(unprotect_secret(legacy_key_enc))
             except Exception:
                 pass
-        access_form.addRow("Ключ обработчика", self.handler_input)
-        self.updater_input = QLineEdit()
-        self.updater_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.updater_input.setPlaceholderText("Ключ DCH Updater, полученный при первом HTTPS-открытии")
-        if self.stream.get("updater_key_enc"):
-            try:
-                self.updater_input.setText(unprotect_secret(self.stream["updater_key_enc"]))
-            except Exception:
-                pass
-        access_form.addRow("Ключ обновлятора", self.updater_input)
+        access_form.addRow("Ключ хостинга", self.site_key_input)
         self.enabled_input = QCheckBox("Поток включён")
         self.enabled_input.setChecked(bool(self.stream.get("enabled", True)))
         access_form.addRow("Состояние", self.enabled_input)
@@ -329,9 +358,8 @@ class StreamEditDialog(QDialog):
         self.id_label.setObjectName("PageSubtitle")
         root.addWidget(self.id_label)
         note = QLabel(
-            "Основной токен обновления приложения здесь не используется. "
-            "Ключ PHP-обработчика и отдельный ключ DCH Updater задаются для каждого сайта. "
-            "Ключ обновлятора появляется при первом открытии https://домен/cloud-agent/updater.php."
+            "Для каждого сайта используется один ключ хостинга. Если ключ не указан, "
+            "для этого же домена может применяться ключ из основной вкладки «Подключение»."
         )
         note.setWordWrap(True)
         note.setObjectName("PageSubtitle")
@@ -369,14 +397,12 @@ class StreamEditDialog(QDialog):
         if token and len(token) < 20:
             QMessageBox.warning(self, "Токен доступа", "Индивидуальный токен слишком короткий.")
             return
-        handler_key = self.handler_input.text().strip()
-        updater_key = self.updater_input.text().strip()
+        site_key = self.site_key_input.text().strip()
         try:
-            for label, candidate in (("Ключ обработчика", handler_key), ("Ключ DCH Updater", updater_key)):
-                if candidate:
-                    candidate_domain = extract_domain(candidate)
-                    if not site_domain or candidate_domain != site_domain:
-                        raise ValueError(f"{label} должен относиться к домену, указанному в поле «Адрес сайта».")
+            if site_key:
+                key_domain = extract_domain(site_key)
+                if not site_domain or key_domain != site_domain:
+                    raise ValueError("Ключ хостинга должен относиться к домену, указанному в поле «Адрес сайта».")
         except ValueError as exc:
             QMessageBox.warning(self, "Проверь ключи сайта", str(exc))
             return
@@ -384,8 +410,7 @@ class StreamEditDialog(QDialog):
             "id": stream_id, "name": name, "site_url": self.site_input.text().strip(),
             "repository": repository, "branch": branch,
             "token_enc": protect_secret(token) if token else "",
-            "handler_key_enc": protect_secret(handler_key) if handler_key else "",
-            "updater_key_enc": protect_secret(updater_key) if updater_key else "",
+            "site_key_enc": protect_secret(site_key) if site_key else "",
             "enabled": self.enabled_input.isChecked(),
             "create_repository": create_repository,
             "repository_name": repository_name,
@@ -813,17 +838,14 @@ class StreamsPage(QWidget):
 
     def _server_component_targets(self) -> list[dict]:
         """Build hosting targets from locally encrypted per-site keys."""
-        main_handler = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-        main_updater = read_saved_updater_key(SANDBOX_ROOT / "sbx_config.json")
-        main_domain = (main_handler or main_updater or ("", ""))[1]
-        main_handler_key = main_handler[0] if main_handler else ""
-        main_updater_key = main_updater[0] if main_updater else ""
+        main_hosting = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
+        main_domain = main_hosting[1] if main_hosting else ""
+        main_key = main_hosting[0] if main_hosting else ""
         targets = [{
             "id": "main",
             "name": "Основной сайт",
             "domain": main_domain,
-            "handler_key": main_handler_key,
-            "updater_key": main_updater_key,
+            "hosting_key": main_key,
         }]
         for record in self._records():
             if not record.get("enabled", True):
@@ -835,40 +857,32 @@ class StreamsPage(QWidget):
                     domain = site_hostname(record.get("site_url"))
                 except Exception:
                     domain = ""
-            handler_key = ""
-            updater_key = ""
+            hosting_key = ""
             try:
-                handler_enc = str(record.get("handler_key_enc") or "").strip()
-                handler_key = unprotect_secret(handler_enc).strip() if handler_enc else ""
-                if handler_key:
-                    key_domain = extract_domain(handler_key)
+                # New records use site_key_enc. For old records prefer the
+                # updater key, which is also the authority for migration.
+                key_enc = str(
+                    record.get("site_key_enc")
+                    or record.get("updater_key_enc")
+                    or record.get("handler_key_enc")
+                    or ""
+                ).strip()
+                hosting_key = unprotect_secret(key_enc).strip() if key_enc else ""
+                if hosting_key:
+                    key_domain = extract_domain(hosting_key)
                     if domain and key_domain != domain:
-                        raise ValueError("Ключ обработчика относится к другому домену.")
+                        raise ValueError("Ключ хостинга относится к другому домену.")
                     domain = key_domain
-                elif main_handler_key and domain and main_domain == domain:
-                    handler_key = main_handler_key
+                elif main_key and domain and main_domain == domain:
+                    hosting_key = main_key
             except Exception as exc:
-                logging.warning("Could not resolve DCH handler key for stream %s: %s", stream_id, exc)
-                handler_key = ""
-            try:
-                updater_enc = str(record.get("updater_key_enc") or "").strip()
-                updater_key = unprotect_secret(updater_enc).strip() if updater_enc else ""
-                if updater_key:
-                    key_domain = extract_domain(updater_key)
-                    if domain and key_domain != domain:
-                        raise ValueError("Ключ обновлятора относится к другому домену.")
-                    domain = key_domain
-                elif main_updater_key and domain and main_domain == domain:
-                    updater_key = main_updater_key
-            except Exception as exc:
-                logging.warning("Could not resolve DCH updater key for stream %s: %s", stream_id, exc)
-                updater_key = ""
+                logging.warning("Could not resolve hosting key for stream %s: %s", stream_id, exc)
+                hosting_key = ""
             targets.append({
                 "id": stream_id,
                 "name": str(record.get("name") or stream_id),
                 "domain": domain,
-                "handler_key": handler_key,
-                "updater_key": updater_key,
+                "hosting_key": hosting_key,
             })
         return targets
 
@@ -883,9 +897,9 @@ class StreamsPage(QWidget):
                 QMessageBox.warning(self, "Серверные обработчики", str(exc))
             return
         self._server_components_silent = bool(silent)
-        configured = sum(1 for item in targets if item.get("updater_key"))
+        configured = sum(1 for item in targets if item.get("hosting_key"))
         if configured == 0:
-            message = "Ключ DCH Updater ещё не настроен. Создайте папку /cloud-agent/ в корне сайта, загрузите туда только updater.php, откройте https://домен/cloud-agent/updater.php по HTTPS и сохраните показанный ключ в настройках."
+            message = "Единый ключ хостинга ещё не настроен. Откройте инструкцию во вкладке «Подключение», загрузите на сайт только updater.php и сохраните показанный ключ в поле «Ключ хостинга». Затем повторите проверку."
             self.server_components_status.setText(message)
             if not silent:
                 QMessageBox.information(self, "Первоначальная настройка обновлятора", message)
