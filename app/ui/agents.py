@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QHeaderView,
     QStyle,
+    QScrollArea,
 )
 
 from app.core.agents import (
@@ -57,8 +58,17 @@ class AgentEditDialog(QDialog):
         super().__init__(parent)
         self.agent = deepcopy(agent or {})
         self.setWindowTitle("Изменение агента" if agent else "Создание агента")
-        self.setMinimumSize(780, 820)
-        self.resize(900, 920)
+        screen = QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else None
+        if area is not None:
+            self.setMinimumSize(min(780, area.width()), min(660, area.height()))
+            self.resize(
+                min(900, max(min(780, area.width()), int(area.width() * 0.88))),
+                min(920, max(min(660, area.height()), int(area.height() * 0.88))),
+            )
+        else:
+            self.setMinimumSize(780, 660)
+            self.resize(900, 920)
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         self._auto_id = not bool(agent)
         self._created_secret_refs: list[str] = []
@@ -72,13 +82,25 @@ class AgentEditDialog(QDialog):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(12)
 
+        body = QWidget(self)
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(12)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
+
         intro = QLabel(
             "На этой странице задаются роль специалиста, правила работы и его локальные секреты. "
             "Настоящие ключи остаются только на этом компьютере и не передаются внешним сервисам."
         )
         intro.setWordWrap(True)
         intro.setObjectName("PageSubtitle")
-        root.addWidget(intro)
+        body_layout.addWidget(intro)
 
         identity = QGroupBox("Основная информация")
         form = QFormLayout(identity)
@@ -112,7 +134,7 @@ class AgentEditDialog(QDialog):
 
         self.name_input.textChanged.connect(self._suggest_id)
         self.id_input.textEdited.connect(self._lock_id)
-        root.addWidget(identity)
+        body_layout.addWidget(identity)
 
         instructions_group = QGroupBox("Инструкция для помощника")
         instructions_layout = QVBoxLayout(instructions_group)
@@ -133,7 +155,7 @@ class AgentEditDialog(QDialog):
         note.setWordWrap(True)
         note.setObjectName("PageSubtitle")
         instructions_layout.addWidget(note)
-        root.addWidget(instructions_group, 1)
+        body_layout.addWidget(instructions_group, 1)
 
         secrets_group = QGroupBox("Секреты агента — только на этом компьютере")
         secrets_group.setObjectName("AgentSecretsGroup")
@@ -187,7 +209,7 @@ class AgentEditDialog(QDialog):
         secret_actions.addWidget(add_secret)
         secret_actions.addStretch(1)
         secrets_layout.addLayout(secret_actions)
-        root.addWidget(secrets_group)
+        body_layout.addWidget(secrets_group)
 
         for item in self.agent.get("secrets", []):
             if isinstance(item, dict):
