@@ -131,16 +131,16 @@ def read_stream_job_owners(
             raw, _sha = client.read_text(path)
             try:
                 document = json.loads(raw)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"Не удалось прочитать принадлежность задания {job_id} ({path}).") from exc
-            owner = _service_stream_owner(document, default_stream_id=default_stream_id)
+                owner = _service_stream_owner(document, default_stream_id=default_stream_id)
+            except (TypeError, ValueError):
+                # A dedicated repository can still be fully reset. On a shared
+                # branch, malformed job metadata is treated as unowned and kept.
+                owner = "__unknown__"
             previous = owners.get(job_id)
             if previous and previous != owner:
-                raise ValueError(
-                    f"Для задания {job_id} найдены противоречивые stream_id: {previous} и {owner}. "
-                    "Очистка остановлена, чтобы не затронуть другой поток."
-                )
-            owners[job_id] = owner
+                owners[job_id] = "__conflict__"
+            else:
+                owners[job_id] = owner
     return owners
 
 
