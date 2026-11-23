@@ -1055,7 +1055,7 @@ class CloudAgent:
                     for entry in sorted(
                         entries or [], key=lambda item: str(item.get("name") or "").casefold()
                     ):
-                        if (scheduled_from_source >= source_limit or len(active) >= self.max_concurrent_jobs
+                        if (scheduled_from_source >= source_limit or len(active) >= worker_capacity
                                 or self._is_stopped() or self._is_paused()):
                             break
                         filename = str(entry.get("name") or "")
