@@ -83,12 +83,7 @@ def normalize_stream_records(cloud_cfg: dict) -> list[dict]:
             "token_enc": str(item.get("token_enc") or "").strip(),
             # Migrate old records to one key. Prefer updater_key_enc because
             # it is the credential created by the current bootstrap updater.
-            "site_key_enc": str(
-                item.get("site_key_enc")
-                or item.get("updater_key_enc")
-                or item.get("handler_key_enc")
-                or ""
-            ).strip(),
+            "site_key_enc": str(item.get("site_key_enc") or "").strip(),
             "enabled": bool(item.get("enabled", True)),
         })
     return result
@@ -100,8 +95,11 @@ def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
     primary_branch = validate_branch(cloud_cfg.get("branch") or "main", allow_empty=False)
     main_key, main_domain = main_handler or ("", "")
     result = [{
-        "id": "main", "name": "Основной поток", "site_url": "",
-        "site_hostname": str(main_domain or "").lower(),
+        "id": "main", "name": "Основной поток",
+        "site_url": str(cloud_cfg.get("main_site_url") or (
+            f"https://{main_domain}" if main_domain else ""
+        )).strip(),
+        "site_hostname": str(main_domain or site_hostname(cloud_cfg.get("main_site_url")) or "").lower(),
         "repository": primary_repo, "branch": primary_branch,
         "token": str(primary_token or "").strip(), "token_source": "primary",
         "project_domain": str(main_domain or "").lower(),
@@ -136,14 +134,8 @@ def resolve_runtime_streams(cloud_cfg: dict, primary_token: str,
                 main_key and main_domain and record["site_hostname"]
                 and record["site_hostname"] == str(main_domain).lower()
             ):
-                # Reuse the one main hosting key only for the exact same domain.
                 key = main_key
                 domain = str(main_domain).lower()
-            else:
-                handler_error = (
-                    "Для этого потока не настроен ключ хостинга. "
-                    "Ключ основного сайта не используется для другого домена."
-                )
         except Exception:
             key = ""
             domain = ""
