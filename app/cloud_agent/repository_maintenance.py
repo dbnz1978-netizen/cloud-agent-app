@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+
+from app.cloud_agent.streams import LEGACY_MAIN_STREAM_ID
 from collections.abc import Mapping
 
 
 def read_completed_job_stream_ids(client, entries: Mapping[str, Mapping]) -> dict[str, str]:
-    """Read the stream owner from terminal markers; legacy markers belong to main."""
+    """Read stream ownership and map legacy main markers to the migrated ordinary stream."""
     stream_ids = {}
     base_plan = build_completed_cleanup_plan(entries)
     for job_id in base_plan["job_ids"]:
@@ -13,7 +15,8 @@ def read_completed_job_stream_ids(client, entries: Mapping[str, Mapping]) -> dic
         marker = json.loads(raw)
         if not isinstance(marker, dict):
             raise ValueError(f"Invalid completed marker for job {job_id}")
-        stream_ids[job_id] = str(marker.get("stream_id") or "main")
+        raw_stream_id = str(marker.get("stream_id") or "main")
+        stream_ids[job_id] = LEGACY_MAIN_STREAM_ID if raw_stream_id == "main" else raw_stream_id
     return stream_ids
 
 
@@ -44,7 +47,9 @@ def build_completed_cleanup_plan(
 
     if stream_id is not None:
         ownership = job_stream_ids or {}
-        requested_stream = str(stream_id or "main")
+        requested_stream = str(stream_id or LEGACY_MAIN_STREAM_ID)
+        if requested_stream == "main":
+            requested_stream = LEGACY_MAIN_STREAM_ID
         terminal_ids = {
             job_id for job_id in terminal_ids
             if str(ownership.get(job_id) or "unknown") == requested_stream
