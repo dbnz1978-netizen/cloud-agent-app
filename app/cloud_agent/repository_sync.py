@@ -408,12 +408,10 @@ class RepositorySynchronizer:
                 if remote_hash_value is None:
                     plan.writes[path] = local_data
                     plan.managed_files[path] = local_hash
-                elif remote_hash_value == local_hash:
-                    plan.managed_files[path] = local_hash
-                    plan.adopted.append(path)
                 else:
-                    # No manifest proves Cloud Agent owns this existing remote path.
-                    # Preserve its exact contents and remember that it is user-owned.
+                    # No manifest proves Cloud Agent owns this pre-existing path.
+                    # Preserve it as user data even when it currently matches the
+                    # local template; a future package update must not claim it.
                     plan.ignored_files[path] = {
                         "local_sha256": local_hash,
                         "remote_sha256": remote_hash_value,
