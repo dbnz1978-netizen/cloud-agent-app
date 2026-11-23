@@ -95,8 +95,8 @@ def stylesheet(theme: str = "light") -> str:
     QPushButton#StreamParametersButton:pressed {{ background: #A61F2A; color: #FFFFFF; border: 1px solid #A61F2A; }}
     QPushButton#StreamParametersButton:disabled {{ background: #D92D3A; color: #FFFFFF; border: 1px solid #D92D3A; }}
     QPushButton#AgentSecretRemoveButton {{ background: transparent; color: {p['danger']}; border: 0; margin: 0; border-radius: 14px; padding: 0; min-height: 0; max-width: 28px; font-size: 18pt; font-weight: 500; }}
-    QPushButton#AgentSecretRemoveButton:hover {{ background: transparent; color: {p['text']}; border: 0; }}
-    QPushButton#AgentSecretRemoveButton:pressed {{ background: transparent; color: {p['text']}; border: 0; }}
+    QPushButton#AgentSecretRemoveButton:hover {{ background: transparent; color: {"#111111" if theme == "light" else "#FFFFFF"}; border: 0; }}
+    QPushButton#AgentSecretRemoveButton:pressed {{ background: transparent; color: {"#111111" if theme == "light" else "#FFFFFF"}; border: 0; }}
     QPushButton#AgentSecretAddButton {{ padding: 7px 12px; min-height: 18px; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 8px 10px; margin: 1px; selection-background-color: {p['selection']}; min-height: 20px; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {p['accent']}; margin: 1px; }}
