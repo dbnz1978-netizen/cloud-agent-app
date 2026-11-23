@@ -339,18 +339,24 @@ def test_stream_selector_has_a_theme_specific_object_name():
     assert 'self.list_widget.setObjectName("StreamList")' in source
     assert "self.list_widget.setWordWrap(True)" in source
 
-def test_animated_activity_line_sits_under_the_shared_header_and_hides_when_idle():
+def test_activity_line_is_reserved_at_the_top_edge_and_does_not_shift_the_page():
     root = Path(__file__).resolve().parents[1]
     source = (root / "app" / "main.py").read_text(encoding="utf-8")
     progress = (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
     assert "self.operation_banner" not in source
     assert "self.operation_label" not in source
     assert "self.operation_dot" not in source
-    assert 'self.activity_line = TopActivityLine(self.theme)' in source
-    assert source.index("main_layout.addLayout(header)") < source.index("main_layout.addWidget(self.activity_line)") < source.index("main_layout.addWidget(self.pages, 1)")
-    assert "self.setFixedHeight(3)" in progress
-    assert "self._animation.setLoopCount(-1)" in progress
-    assert "self._animation.start()" in progress and "self._animation.stop()" in progress
+    shell_start = source.index("shell = QWidget(self)")
+    shell_end = source.index("self.tray = QSystemTrayIcon", shell_start)
+    shell = source[shell_start:shell_end]
+    assert 'self.activity_line = TopActivityLine(self.theme)' in shell
+    assert shell.index("shell_layout.addWidget(self.activity_line)") < shell.index("content_layout.addWidget(sidebar)")
+    assert "main_layout.addWidget(self.activity_line)" not in source
+    top_line = progress[progress.index("class TopActivityLine"):progress.index("class ActivityDot")]
+    assert "self.setFixedHeight(3)" in top_line
+    assert "self._animation.setLoopCount(-1)" in top_line
+    assert "self._animation.start()" in top_line and "self._animation.stop()" in top_line
+    assert "self.hide()" not in top_line and "self.show()" not in top_line
 
 
 
@@ -490,16 +496,18 @@ def test_user_facing_agent_editor_copy_has_no_service_or_language_branding():
 
 
 
-def test_shared_header_uses_a_hidden_when_idle_animated_activity_line():
+def test_top_activity_line_uses_a_subtle_idle_track_and_a_looping_active_segment():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     progress = (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
     assert "self.operation_label" not in main
     assert "self.operation_dot" not in main
     assert "TopActivityLine" in main
-    assert "self.setFixedHeight(3)" in progress
-    assert "QPropertyAnimation" in progress
-    assert "self._animation.setLoopCount(-1)" in progress
+    top_line = progress[progress.index("class TopActivityLine"):progress.index("class ActivityDot")]
+    assert "self._background_color" in top_line
+    assert "self._track_color if self._active else self._background_color" in top_line
+    assert "QPropertyAnimation" in top_line
+    assert "self._animation.setLoopCount(-1)" in top_line
 
 
 def test_agent_secret_block_places_note_before_add_button_and_uses_remove_glyph():
