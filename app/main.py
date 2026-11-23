@@ -38,13 +38,10 @@ from app.core.secret_store import (
 )
 from app.core.secret_migration import migrate_legacy_secrets
 from app.core.speech import SpeechNotifier
-from app.sandbox.bootstrap import (
-    extract_domain, read_saved_key, save_key,
-    read_saved_updater_key, save_updater_key, clear_saved_updater_key,
-)
+from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
 from app.ui.help import help_icon
-from app.ui.streams import StreamsPage
+from app.ui.streams import StreamsPage, HostingSetupHelpDialog
 from app.ui.agents import AgentsPage
 from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine
 from app.updater.client import UpdateClient, UpdateError
@@ -355,7 +352,7 @@ class SettingsDialog(QDialog):
         connection_layout = QVBoxLayout(connection_page)
         connection_layout.setContentsMargins(18, 18, 18, 18)
         connection_layout.setSpacing(14)
-        connection_layout.addWidget(help_icon("Укажи ключ PHP-обработчика и адрес рабочего хранилища. Приложение проверит доступ и сохранит параметры подключения. Задания и результаты будут передаваться через выбранное хранилище.", self), 0, Qt.AlignmentFlag.AlignRight)
+        connection_layout.addWidget(help_icon("Укажи единый ключ хостинга, полученный при первом HTTPS-открытии updater.php, и параметры рабочего хранилища. Этот ключ используется и для работы обработчика, и для обслуживания PHP-файлов.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         connection_group = QGroupBox("Подключение")
         form = QFormLayout(connection_group)
@@ -365,26 +362,17 @@ class SettingsDialog(QDialog):
 
         self.host_key = QLineEdit()
         self.host_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.host_key.setPlaceholderText("Ключ обработчика на хостинге")
+        self.host_key.setPlaceholderText("Единый ключ хостинга, полученный из updater.php")
         saved_host = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
         if saved_host:
             self.host_key.setText(saved_host[0])
         form.addRow("Ключ хостинга", self.host_key)
 
-        self.host_updater_key = QLineEdit()
-        self.host_updater_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.host_updater_key.setPlaceholderText("Отдельный ключ DCH Updater (необязательно)")
-        saved_updater = read_saved_updater_key(SANDBOX_ROOT / "sbx_config.json")
-        if saved_updater:
-            self.host_updater_key.setText(saved_updater[0])
-        form.addRow("Ключ обновлятора", self.host_updater_key)
-        updater_note = QLabel(
-            "Для первоначальной настройки создайте в корне сайта папку /cloud-agent/, загрузите в неё только updater.php "
-            "и откройте https://домен/cloud-agent/updater.php. Скопируйте показанный ключ сюда."
-        )
-        updater_note.setWordWrap(True)
-        updater_note.setObjectName("PageSubtitle")
-        form.addRow("", updater_note)
+        self.hosting_help_button = QPushButton("ⓘ Инструкция первоначальной настройки хостинга")
+        self.hosting_help_button.setObjectName("LinkButton")
+        self.hosting_help_button.setToolTip("Пошагово: загрузка updater.php, получение единого ключа и установка обработчиков.")
+        self.hosting_help_button.clicked.connect(lambda: HostingSetupHelpDialog(self).exec())
+        form.addRow("", self.hosting_help_button)
 
         self.github_token = QLineEdit()
         self.github_token.setEchoMode(QLineEdit.EchoMode.Password)
@@ -567,7 +555,6 @@ class SettingsDialog(QDialog):
         if getattr(self, "_setup_busy", False):
             return
         host_key = self.host_key.text().strip()
-        updater_key = self.host_updater_key.text().strip()
         token = self.github_token.text().strip()
         repository = self.repository_input.text().strip()
         requested_branch = self.branch_input.text().strip()
@@ -585,19 +572,8 @@ class SettingsDialog(QDialog):
             QMessageBox.critical(self, "Ключ хостинга не принят", str(exc))
             self.tabs.setCurrentIndex(0)
             return
-        if updater_key:
-            try:
-                updater_domain = extract_domain(updater_key)
-                if updater_domain != domain:
-                    raise ValueError("Ключ DCH Updater относится к другому домену.")
-            except ValueError as exc:
-                QMessageBox.critical(self, "Ключ обновлятора не принят", str(exc))
-                self.tabs.setCurrentIndex(0)
-                return
-
         self._pending_setup = {
             "host_key": host_key,
-            "updater_key": updater_key,
             "domain": domain,
             "token": token,
             "repository": repository,
@@ -679,10 +655,6 @@ class SettingsDialog(QDialog):
         pending = self._pending_setup
         try:
             save_key(SANDBOX_ROOT / "sbx_config.json", pending["host_key"], pending["domain"])
-            if pending.get("updater_key"):
-                save_updater_key(SANDBOX_ROOT / "sbx_config.json", pending["updater_key"], pending["domain"])
-            else:
-                clear_saved_updater_key(SANDBOX_ROOT / "sbx_config.json")
             self.config.save({
                 "cloud_agent": {
                     "enabled": True,
