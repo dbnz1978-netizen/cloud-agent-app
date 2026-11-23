@@ -109,12 +109,12 @@ try {
     }
     $handlerSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'handler/handler.php');
     $updaterSource = (string) file_get_contents($packageRoot . DIRECTORY_SEPARATOR . 'updater/updater.php');
-    dchu_test(dchu_file_version('cloud-agent/handler.php', $handlerSource) === '2.4.0', 'handler version was not detected');
-    dchu_test(dchu_file_version('cloud-agent/updater.php', $updaterSource) === '1.3.0', 'updater version was not detected');
+    dchu_test(dchu_file_version('cloud-agent/handler.php', $handlerSource) === '2.4.1', 'handler version was not detected');
+    dchu_test(dchu_file_version('cloud-agent/updater.php', $updaterSource) === '1.3.1', 'updater version was not detected');
 
     $installed = dchu_stage_package([
-        'handler_version' => '2.4.0',
-        'updater_version' => '1.3.0',
+        'handler_version' => '2.4.1',
+        'updater_version' => '1.3.1',
         'files' => $files,
     ], $webRoot, $privateRoot);
 

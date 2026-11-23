@@ -33,12 +33,21 @@ def _manifest_document():
     }
 
 
-def test_unsigned_manifest_accepts_valid_private_repo_metadata():
-    manifest = parse_manifest(_manifest_document())
+def test_unsigned_manifest_sanitizes_private_source_metadata():
+    document = _manifest_document()
+    document["release_notes"] = (
+        "Исправления by @dbnz1978-netizen in "
+        "https://github.com/dbnz1978-netizen/cloud-agent-app/pull/30\\n"
+        "Full Changelog: https://github.com/dbnz1978-netizen/cloud-agent-app/compare/v1.17.0...v1.17.1"
+    )
+    manifest = parse_manifest(document)
     assert manifest.version == "1.3.0"
     assert manifest.minimum_version == "1.3.0"
     assert manifest.packages["python"].asset_id == 101
     assert manifest.packages["updater"].filename == "CloudAgentUpdater.exe"
+    assert "github.com" not in manifest.release_notes
+    assert "@dbnz1978-netizen" not in manifest.release_notes
+    assert manifest.release_url == ""
 
 
 def test_unsigned_manifest_does_not_require_signature_or_embedded_public_key():
@@ -353,7 +362,7 @@ def test_update_client_validates_contents_read_access_for_private_repository():
 
 @pytest.mark.parametrize(
     ("status_code", "expected"),
-    [(401, "не принял"), (403, "отказал в чтении"), (404, "не открыл файл")],
+    [(401, "не принят"), (403, "отказал в чтении"), (404, "(?i)не найден файл")],
 )
 def test_update_client_explains_private_repository_token_failures(status_code, expected):
     client = UpdateClient(token="github_pat_test_read_only")

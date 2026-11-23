@@ -59,20 +59,20 @@ class UpdateClient:
                 url, params={"ref": self.branch}, timeout=self.timeout,
             )
         except requests.RequestException as exc:
-            raise UpdateError(f"Не удалось подключиться к GitHub: {exc}") from exc
+            raise UpdateError(f"Не удалось связаться с источником обновлений. Проверь интернет-соединение.") from exc
 
         try:
             if response.status_code == 200:
                 return
             if response.status_code == 401:
-                raise UpdateError("GitHub не принял токен. Проверь, не отозван ли он и не истёк ли срок действия.")
+                raise UpdateError("Ключ доступа не принят. Проверь, не отозван ли он и не истёк ли срок действия.")
             if response.status_code == 403:
-                raise UpdateError("GitHub отказал в чтении. Проверь разрешение Contents: Read-only.")
+                raise UpdateError("Источник обновлений отказал в чтении. Проверь разрешение ключа на чтение.")
             if response.status_code == 404:
                 raise UpdateError(
-                    "GitHub не открыл файл в cloud-agent-app. Проверь, что токену разрешён именно этот приватный репозиторий."
+                    "Не найден файл обновлений или у ключа нет доступа к нему."
                 )
-            raise UpdateError(f"GitHub вернул HTTP {response.status_code} при проверке токена.")
+            raise UpdateError(f"Источник обновлений вернул ошибку HTTP {response.status_code} при проверке ключа.")
         finally:
             response.close()
 
@@ -95,9 +95,9 @@ class UpdateClient:
         if response.status_code == 404:
             raise UpdateError("Манифест обновлений пока не опубликован.")
         if response.status_code in (401, 403):
-            raise UpdateError("GitHub отклонил read-only токен обновлений. Проверь его доступ к cloud-agent-app.")
+            raise UpdateError("Ключ доступа отклонён. Проверь его разрешение на получение обновлений.")
         if response.status_code >= 400:
-            raise UpdateError(f"GitHub вернул HTTP {response.status_code} при чтении манифеста.")
+            raise UpdateError(f"Источник обновлений вернул ошибку HTTP {response.status_code} при чтении описания версии.")
         try:
             item = response.json()
             if item.get("encoding") != "base64":
@@ -161,7 +161,7 @@ class UpdateClient:
             raise UpdateError("У read-only токена нет доступа к Release assets.")
         if response.status_code >= 400:
             response.close()
-            raise UpdateError(f"GitHub вернул HTTP {response.status_code} при скачивании пакета.")
+            raise UpdateError(f"Источник обновлений вернул ошибку HTTP {response.status_code} при скачивании пакета.")
 
         destination_dir = Path(destination_dir)
         destination_dir.mkdir(parents=True, exist_ok=True)

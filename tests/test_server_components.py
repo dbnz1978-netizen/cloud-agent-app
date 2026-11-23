@@ -142,14 +142,14 @@ def successful_handler_capability_check(monkeypatch):
 
         @staticmethod
         def json():
-            return {"ok": True, "capabilities": {"handler": {"version": "2.4.0"}}}
+            return {"ok": True, "capabilities": {"handler": {"version": "2.4.1"}}}
 
     monkeypatch.setattr(manager.requests, "post", lambda *args, **kwargs: Response())
 
 def test_bundled_package_manifest_has_three_final_files_and_migration_resources():
     bundle = manager._load_bundle()
-    assert bundle["handler_version"] == "2.4.0"
-    assert bundle["updater_version"] == "1.3.0"
+    assert bundle["handler_version"] == "2.4.1"
+    assert bundle["updater_version"] == "1.3.1"
     assert set(bundle["files"]) == set(manager.MANAGED_FILES)
     assert len(bundle["files"]) == 3
     assert set(bundle["migration_files"]) == set(manager.MIGRATION_FILES)
@@ -170,8 +170,8 @@ def test_sync_site_migrates_v10_then_reduces_installation_to_three_files():
     })
 
     assert result["status"] == "updated"
-    assert result["handler_version"] == "2.4.0"
-    assert result["updater_version"] == "1.3.0"
+    assert result["handler_version"] == "2.4.1"
+    assert result["updater_version"] == "1.3.1"
     assert result["api_check"]["status"] == "ok"
     assert set(session.files) == set(manager.MANAGED_FILES)
     assert session.root_bridges is False

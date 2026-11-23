@@ -94,8 +94,8 @@ def stylesheet(theme: str = "light") -> str:
     QPushButton#AgentSecretRemoveButton:hover {{ background: {p['surface_alt']}; color: {p['danger']}; border: 0; }}
     QPushButton#AgentSecretRemoveButton:pressed {{ background: {p['selection']}; color: {p['danger']}; border: 0; }}
     QPushButton#AgentSecretAddButton {{ padding: 7px 12px; min-height: 18px; }}
-    QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 8px 10px; selection-background-color: {p['selection']}; min-height: 20px; }}
-    QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {p['accent']}; }}
+    QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 8px 10px; margin: 1px; selection-background-color: {p['selection']}; min-height: 20px; }}
+    QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {p['accent']}; margin: 1px; }}
     QListWidget#StreamList {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 10px; padding: 6px; outline: 0; }}
     QListWidget#StreamList:focus {{ border: 1px solid {p['accent']}; }}
     QListWidget#StreamList::item {{ background: transparent; color: {p['text']}; border: 1px solid transparent; border-radius: 7px; padding: 10px 12px; margin: 2px; }}

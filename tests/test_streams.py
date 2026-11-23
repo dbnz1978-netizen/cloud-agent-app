@@ -106,7 +106,7 @@ def test_handler_key_is_local_and_bound_to_site_domain():
         "id": "site_one",
         "name": "Сайт 1",
         "site_url": "https://site.example",
-        "handler_key_enc": protect_secret(key),
+        "site_key_enc": protect_secret(key),
     }])
 
     stream = next(
@@ -119,48 +119,47 @@ def test_handler_key_is_local_and_bound_to_site_domain():
 
 
 
-def test_unified_site_key_takes_precedence_over_legacy_handler_and_updater_keys():
+def test_canonical_site_key_is_used_for_server_operations():
     domain = "site.example"
     encoded = base64.b64encode(domain.encode()).decode().rstrip("=")
-    unified = f'{"u" * 64}.{encoded}.{"v" * 64}'
-    old_updater = f'{"a" * 64}.{encoded}.{"b" * 64}'
-    old_handler = f'{"c" * 64}.{encoded}.{"d" * 64}'
+    canonical = f'{"u" * 64}.{encoded}.{"v" * 64}'
     config = _cloud_config([{
         "id": "site_one",
         "name": "Сайт 1",
         "site_url": "https://site.example",
-        "site_key_enc": protect_secret(unified),
-        "updater_key_enc": protect_secret(old_updater),
-        "handler_key_enc": protect_secret(old_handler),
+        "site_key_enc": protect_secret(canonical),
     }])
 
     stream = next(
         item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
         if item["id"] == "site_one"
     )
-    assert stream["handler_config"]["api_key"] == unified
+    assert stream["handler_config"]["api_key"] == canonical
     assert stream["handler_config"]["domain"] == domain
 
-
-def test_legacy_updater_key_is_preferred_over_handler_key_during_stream_migration():
+def test_legacy_hosting_key_aliases_are_not_automatically_migrated():
     domain = "site.example"
     encoded = base64.b64encode(domain.encode()).decode().rstrip("=")
-    updater_key = f'{"a" * 64}.{encoded}.{"b" * 64}'
-    handler_key = f'{"c" * 64}.{encoded}.{"d" * 64}'
+    old_key = f'{"a" * 64}.{encoded}.{"b" * 64}'
     config = _cloud_config([{
         "id": "site_one",
         "name": "Сайт 1",
         "site_url": "https://site.example",
-        "updater_key_enc": protect_secret(updater_key),
-        "handler_key_enc": protect_secret(handler_key),
+        "updater_key_enc": protect_secret(old_key),
+        "handler_key_enc": protect_secret(old_key),
     }])
 
+    record = next(
+        item for item in normalize_stream_records(config)
+        if item["id"] == "site_one"
+    )
+    assert record["site_key_enc"] == ""
     stream = next(
         item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
         if item["id"] == "site_one"
     )
-    assert stream["handler_config"]["api_key"] == updater_key
-
+    assert stream["handler_config"] == {}
+    assert stream["handler_config_error"] == ""
 
 def test_mismatched_handler_key_is_not_passed_to_sandbox():
     other = "other.example"
@@ -170,7 +169,7 @@ def test_mismatched_handler_key_is_not_passed_to_sandbox():
         "id": "site_one",
         "name": "Сайт 1",
         "site_url": "https://site.example",
-        "handler_key_enc": protect_secret(key),
+        "site_key_enc": protect_secret(key),
     }])
 
     stream = next(
@@ -387,7 +386,7 @@ def test_additional_site_never_inherits_main_handler_key_for_a_different_domain(
         if item["id"] == "site_other"
     )
     assert other["handler_config"] == {}
-    assert other["handler_config_error"]
+    assert other["handler_config_error"] == ""
     assert main_key not in str(other["handler_config"])
 
 
@@ -413,12 +412,11 @@ def test_additional_stream_may_reuse_main_handler_only_for_exact_same_domain():
     assert same["handler_config_error"] == ""
 
 
-def test_additional_site_without_any_handler_key_is_explicitly_blocked():
+def test_site_url_without_hosting_key_keeps_github_queue_available():
     config = _cloud_config([{
         "id": "site_without_key",
-        "name": "Сайт без ключа",
+        "name": "Сайт без хостингового ключа",
         "site_url": "https://site-without-key.example",
-        "handler_key_enc": "",
     }])
 
     stream = next(
@@ -426,15 +424,36 @@ def test_additional_site_without_any_handler_key_is_explicitly_blocked():
         if item["id"] == "site_without_key"
     )
     assert stream["handler_config"] == {}
-    assert "не настроен" in stream["handler_config_error"]
+    assert stream["handler_config_error"] == ""
+    assert stream["project_domain"] == "site-without-key.example"
 
 
-def test_stream_normalization_migrates_legacy_updater_key_to_single_site_key():
+def test_hosting_key_without_site_url_derives_domain_and_handler_url():
+    domain = "key-only.example"
+    encoded = base64.b64encode(domain.encode()).decode().rstrip("=")
+    key = f"header.{encoded}.signature"
+    config = _cloud_config([{
+        "id": "site_key_only",
+        "name": "Сайт только с ключом",
+        "site_url": "",
+        "site_key_enc": protect_secret(key),
+    }])
+
+    stream = next(
+        item for item in resolve_runtime_streams(config, "ghp_" + "p" * 35)
+        if item["id"] == "site_key_only"
+    )
+    assert stream["site_url"] == ""
+    assert stream["handler_config"]["api_key"] == key
+    assert stream["handler_config"]["domain"] == domain
+    assert stream["project_domain"] == domain
+
+def test_stream_normalization_does_not_migrate_legacy_updater_key():
     encoded = base64.b64encode(b"updater.example").decode("ascii")
-    updater_key = f"{'d' * 64}.{encoded}.{'e' * 64}"
+    updater_key = f'{"d" * 64}.{encoded}.{"e" * 64}'
     config = _cloud_config([{
         "id": "site_updater",
-        "name": "Обновляемый сайт",
+        "name": "Сайт с прежним ключом",
         "site_url": "https://updater.example",
         "updater_key_enc": protect_secret(updater_key),
     }])
@@ -442,7 +461,5 @@ def test_stream_normalization_migrates_legacy_updater_key_to_single_site_key():
         item for item in normalize_stream_records(config)
         if item["id"] == "site_updater"
     )
-    assert record["site_key_enc"]
-    assert unprotect_secret(record["site_key_enc"]) == updater_key
+    assert record["site_key_enc"] == ""
     assert "updater_key_enc" not in record
-    assert "handler_key_enc" not in record

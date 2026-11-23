@@ -25,10 +25,7 @@ from app.cloud_agent.github_client import GitHubClient
 from app.cloud_agent.instruction_publisher import publish_instructions_to_streams, select_best_instruction_bundle
 from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository, sync_workspace_to_streams
 from app.cloud_agent.runtime_manager import ensure_runtime
-from app.core.config import (
-    ConfigStore, normalize_poll_seconds, poll_seconds_to_slider_position,
-    poll_slider_position_to_seconds, format_poll_seconds, POLL_SLIDER_STEPS,
-)
+from app.core.config import ConfigStore, normalize_poll_seconds
 from app.core.paths import APP_ROOT, CONTROL_PATH, LOG_PATH, SANDBOX_ROOT, VAULT_PATH
 from app.core.statistics import AgentStatistics
 from app.core.process_lifecycle import ChildProcessSupervisor, create_process_supervisor
@@ -36,12 +33,10 @@ from app.core.secret_store import (
     protect_secret, unprotect_secret, configure_default_vault,
     unlock_automatic_vault, lock_vault,
 )
-from app.core.secret_migration import migrate_legacy_secrets
 from app.core.speech import SpeechNotifier
-from app.sandbox.bootstrap import extract_domain, read_saved_key, save_key
 from app.ui.theme import stylesheet
 from app.ui.help import help_icon
-from app.ui.streams import StreamsPage, HostingSetupHelpDialog
+from app.ui.streams import StreamsPage
 from app.ui.agents import AgentsPage
 from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine
 from app.updater.client import UpdateClient, UpdateError
@@ -74,23 +69,6 @@ def _unlock_portable_vault(config: ConfigStore) -> bool:
         )
         return False
 
-    try:
-        report = migrate_legacy_secrets(config, SANDBOX_ROOT / "sbx_config.json")
-        if report.get("warnings"):
-            QMessageBox.warning(
-                None, "Проверка старых подключений",
-                "Часть старых секретов не удалось автоматически перенести. Они не удалены.\n\n"
-                + "\n".join(report["warnings"][:10]),
-            )
-        elif report.get("migrated"):
-            logging.info("Migrated %s legacy secret(s) into the passwordless vault", report["migrated"])
-    except Exception:
-        logging.exception("Could not migrate legacy credentials into the portable vault")
-        QMessageBox.warning(
-            None, "Перенос старых секретов",
-            "Не удалось завершить автоматический перенос старых секретов. Старые настройки сохранены; "
-            "проверь подключения перед дальнейшей работой.",
-        )
     return True
 
 
@@ -239,488 +217,6 @@ def _scrollable_page(widget: QWidget, parent=None) -> QScrollArea:
     return area
 
 
-class PollIntervalSlider(QWidget):
-    """Fluent-styled logarithmic poll interval slider (5 seconds to 1 hour)."""
-
-    valueChanged = Signal(int)
-    sliderPressed = Signal()
-    sliderReleased = Signal()
-
-    MIN_SECONDS = 5
-    MAX_SECONDS = 3600
-    MAX_POSITION = POLL_SLIDER_STEPS
-
-    def __init__(self, seconds: int = 15, parent=None):
-        super().__init__(parent)
-        self.setObjectName("PollIntervalControl")
-        self.setToolTip("Интервал опроса рабочего хранилища: от 5 секунд до 1 часа. Чем чаще опрос, тем больше сетевых запросов.")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(2, 5, 2, 5)
-        layout.setSpacing(2)
-
-        value_row = QHBoxLayout()
-        value_row.setContentsMargins(0, 0, 0, 0)
-        value_row.addStretch(1)
-        self.value_label = QLabel(self._format_seconds(seconds))
-        self.value_label.setObjectName("PollIntervalValue")
-        value_row.addWidget(self.value_label)
-        layout.addLayout(value_row)
-
-        self.slider = QSlider(Qt.Orientation.Horizontal, self)
-        self.slider.setObjectName("PollIntervalSlider")
-        self.slider.setRange(0, self.MAX_POSITION)
-        self.slider.setTickPosition(QSlider.TickPosition.TicksBelow)
-        self.slider.setTickInterval(50)
-        self.slider.setMinimumHeight(46)
-        self.slider.setTracking(True)
-        layout.addWidget(self.slider)
-
-        endpoint_row = QHBoxLayout()
-        endpoint_row.setContentsMargins(1, 0, 1, 0)
-        minimum_label = QLabel("5 секунд")
-        minimum_label.setObjectName("PollIntervalEndpoint")
-        maximum_label = QLabel("1 час")
-        maximum_label.setObjectName("PollIntervalEndpoint")
-        endpoint_row.addWidget(minimum_label)
-        endpoint_row.addStretch(1)
-        endpoint_row.addWidget(maximum_label)
-        layout.addLayout(endpoint_row)
-
-        self.slider.valueChanged.connect(self._on_position_changed)
-        self.slider.sliderPressed.connect(self.sliderPressed)
-        self.slider.sliderReleased.connect(self.sliderReleased)
-        self.setValue(seconds)
-
-    @staticmethod
-    def _format_seconds(seconds: int) -> str:
-        return format_poll_seconds(seconds)
-
-    def _seconds_for_position(self, position: int) -> int:
-        return poll_slider_position_to_seconds(position, self.MAX_POSITION)
-
-    def _position_for_seconds(self, seconds: int) -> int:
-        return poll_seconds_to_slider_position(seconds, self.MAX_POSITION)
-
-    def _on_position_changed(self, position: int) -> None:
-        seconds = self._seconds_for_position(position)
-        self.value_label.setText(self._format_seconds(seconds))
-        self.valueChanged.emit(seconds)
-
-    def value(self) -> int:
-        return self._seconds_for_position(self.slider.value())
-
-    def setValue(self, seconds: int) -> None:
-        self.slider.setValue(self._position_for_seconds(seconds))
-        self.value_label.setText(self._format_seconds(self.value()))
-
-    def isSliderDown(self) -> bool:
-        return self.slider.isSliderDown()
-
-
-class SettingsDialog(QDialog):
-    def __init__(self, config: ConfigStore, speech: SpeechNotifier | None = None, parent=None):
-        super().__init__(parent)
-        self.config = config
-        self.speech = speech
-        self.setWindowTitle("Настройки")
-        self.setMinimumSize(720, 620)
-        self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
-
-        screen = self.screen() or QApplication.primaryScreen()
-        if screen is not None:
-            area = screen.availableGeometry()
-            self.resize(min(940, int(area.width() * 0.88)), min(820, int(area.height() * 0.88)))
-        else:
-            self.resize(900, 760)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 18)
-        root.setSpacing(14)
-        heading_row = QHBoxLayout()
-        heading = QLabel("Настройки")
-        heading.setObjectName("PageTitle")
-        heading_row.addWidget(heading)
-        heading_row.addStretch(1)
-        heading_row.addWidget(help_icon("Настройки подключения, безопасность выполнения и голосовые уведомления Windows.", self))
-        root.addLayout(heading_row)
-
-        self.tabs = QTabWidget()
-        self.tabs.tabBar().setContentsMargins(19, 0, 0, 0)
-        root.addWidget(self.tabs, 1)
-
-        connection_page = QWidget()
-        connection_layout = QVBoxLayout(connection_page)
-        connection_layout.setContentsMargins(18, 18, 18, 18)
-        connection_layout.setSpacing(14)
-        connection_layout.addWidget(help_icon("Укажи единый ключ хостинга, полученный при первом HTTPS-открытии updater.php, и параметры рабочего хранилища. Этот ключ используется и для работы обработчика, и для обслуживания PHP-файлов.", self), 0, Qt.AlignmentFlag.AlignRight)
-
-        connection_group = QGroupBox("Подключение")
-        form = QFormLayout(connection_group)
-        form.setContentsMargins(16, 18, 16, 16)
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(12)
-
-        self.host_key = QLineEdit()
-        self.host_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.host_key.setPlaceholderText("Единый ключ хостинга, полученный из updater.php")
-        saved_host = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-        if saved_host:
-            self.host_key.setText(saved_host[0])
-        form.addRow("Ключ хостинга", self.host_key)
-
-        self.hosting_help_button = QPushButton("ⓘ Инструкция первоначальной настройки хостинга")
-        self.hosting_help_button.setObjectName("LinkButton")
-        self.hosting_help_button.setToolTip("Пошагово: загрузка updater.php, получение единого ключа и установка обработчиков.")
-        self.hosting_help_button.clicked.connect(lambda: HostingSetupHelpDialog(self).exec())
-        form.addRow("", self.hosting_help_button)
-
-        self.github_token = QLineEdit()
-        self.github_token.setEchoMode(QLineEdit.EchoMode.Password)
-        self.github_token.setPlaceholderText("Персональный токен доступа")
-        token_enc = str(config.snapshot().get("cloud_agent", {}).get("token_enc") or "")
-        if token_enc:
-            try:
-                self.github_token.setText(unprotect_secret(token_enc))
-            except Exception:
-                logging.warning("Saved GitHub token could not be decrypted", exc_info=True)
-        form.addRow("Токен доступа", self.github_token)
-
-        cloud_cfg = config.snapshot().get("cloud_agent", {})
-        repository_value = str(cloud_cfg.get("repository") or "").strip()
-        if not token_enc and repository_value == APP_REPOSITORY:
-            repository_value = ""
-        self.repository_input = QLineEdit(repository_value)
-        self.repository_input.setPlaceholderText("например: организация/проект")
-        form.addRow("Репозиторий", self.repository_input)
-        self.branch_input = QLineEdit(str(cloud_cfg.get("branch") or DEFAULT_BRANCH))
-        self.branch_input.setPlaceholderText("Пусто — ветка по умолчанию")
-        form.addRow("Ветка", self.branch_input)
-        self.poll_interval_input = PollIntervalSlider(normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15)))
-        form.addRow("Интервал получения заданий", self.poll_interval_input)
-        connection_layout.addWidget(connection_group)
-
-        warning_card = QFrame()
-        warning_card.setObjectName("WarningCard")
-        warning_layout = QVBoxLayout(warning_card)
-        warning_layout.setContentsMargins(16, 12, 16, 12)
-        warning_title = QLabel("Безопасность выполнения")
-        warning_title.setStyleSheet("font-weight: 650;")
-        warning_layout.addWidget(warning_title)
-        warning = QLabel(
-            "Программный сценарий из выбранного хранилища выполняется от имени текущей учётной записи Windows. "
-            "Он может обращаться к доступным файлам и сети. Закрытый доступ к хранилищу сам по себе не ограничивает его права."
-        )
-        warning.setWordWrap(True)
-        warning_layout.addWidget(warning)
-        connection_layout.addWidget(warning_card)
-        self.risk_ack = QCheckBox("Я понимаю риск и разрешаю выполнение заданий из выбранного хранилища.")
-        self.risk_ack.setChecked(bool(config.snapshot().get("sandbox", {}).get("risk_acknowledged", False)))
-        connection_layout.addWidget(self.risk_ack)
-        self.setup_status = QLabel("Очередь заданий используется только для передачи задач и результатов. Обычный репозиторий при необходимости получает комплект файлов Cloud Agent.")
-        self.setup_status.setObjectName("PageSubtitle")
-        self.setup_status.setWordWrap(True)
-        connection_layout.addWidget(self.setup_status)
-        self.setup_progress = ProgressIndicator()
-        self.setup_progress.setRange(0, 0)
-        self.setup_progress.setTextVisible(False)
-        self.setup_progress.setFixedHeight(7)
-        self.setup_progress.hide()
-        connection_layout.addWidget(self.setup_progress)
-        connection_layout.addStretch(1)
-        self.tabs.addTab(_scrollable_page(connection_page, self.tabs), "Подключение")
-
-        voice_page = QWidget()
-        voice_layout = QVBoxLayout(voice_page)
-        voice_layout.setContentsMargins(18, 18, 18, 18)
-        voice_layout.setSpacing(12)
-        voice_layout.addWidget(help_icon("Настрой, какие события озвучивать, а также громкость и скорость произношения.", self), 0, Qt.AlignmentFlag.AlignRight)
-
-        speech_cfg = config.snapshot().get("speech", {})
-        speech_group = QGroupBox("Голосовые уведомления")
-        speech_layout = QVBoxLayout(speech_group)
-        speech_layout.setContentsMargins(16, 18, 16, 16)
-        speech_layout.setSpacing(7)
-        self.speech_enabled = QCheckBox("Использовать синтезатор речи Windows")
-        self.speech_enabled.setChecked(bool(speech_cfg.get("enabled", True)))
-        speech_layout.addWidget(self.speech_enabled)
-
-        event_controls = {
-            "receive": QCheckBox("Получение нового задания и входных файлов"),
-            "send": QCheckBox("Успешная отправка результатов в облако"),
-            "receive_error": QCheckBox("Ошибка получения задания или входных файлов"),
-            "send_error": QCheckBox("Ошибка отправки отчёта или результатов"),
-            "processing_error": QCheckBox("Ошибка выполнения задания в песочнице"),
-            "connection_error": QCheckBox("Потеря соединения с облаком"),
-            "connection_restored": QCheckBox("Восстановление соединения с облаком"),
-        }
-        for key, control in event_controls.items():
-            control.setChecked(bool(speech_cfg.get(key, True)))
-            speech_layout.addWidget(control)
-        self.speech_receive = event_controls["receive"]
-        self.speech_send = event_controls["send"]
-        self.speech_receive_error = event_controls["receive_error"]
-        self.speech_send_error = event_controls["send_error"]
-        self.speech_processing_error = event_controls["processing_error"]
-        self.speech_connection_error = event_controls["connection_error"]
-        self.speech_connection_restored = event_controls["connection_restored"]
-
-        volume_row = QHBoxLayout()
-        volume_row.setContentsMargins(0, 7, 0, 7)
-        volume_row.addWidget(QLabel("Громкость"))
-        self.speech_volume = QSlider(Qt.Orientation.Horizontal)
-        self.speech_volume.setMinimumHeight(42)
-        self.speech_volume.setRange(0, 100)
-        try:
-            saved_volume = int(speech_cfg.get("volume", 85))
-        except (TypeError, ValueError):
-            saved_volume = 85
-        self.speech_volume.setValue(max(0, min(100, saved_volume)))
-        self.speech_volume_label = QLabel(f"{self.speech_volume.value()}%")
-        self.speech_volume_label.setMinimumWidth(48)
-        self.speech_volume.valueChanged.connect(lambda value: self.speech_volume_label.setText(f"{value}%"))
-        volume_row.addWidget(self.speech_volume, 1)
-        volume_row.addWidget(self.speech_volume_label)
-        speech_layout.addLayout(volume_row)
-
-        rate_row = QHBoxLayout()
-        rate_row.setContentsMargins(0, 7, 0, 7)
-        rate_row.addWidget(QLabel("Скорость речи"))
-        self.speech_rate = QSlider(Qt.Orientation.Horizontal)
-        self.speech_rate.setMinimumHeight(42)
-        self.speech_rate.setRange(-10, 10)
-        self.speech_rate.setSingleStep(1)
-        self.speech_rate.setPageStep(2)
-        self.speech_rate.setTickPosition(QSlider.TickPosition.TicksBelow)
-        self.speech_rate.setTickInterval(2)
-        try:
-            saved_rate = int(speech_cfg.get("rate", 0))
-        except (TypeError, ValueError):
-            saved_rate = 0
-        self.speech_rate.setValue(max(-10, min(10, saved_rate)))
-        self.speech_rate_label = QLabel()
-        self.speech_rate_label.setMinimumWidth(125)
-        self.speech_rate.valueChanged.connect(self._update_speech_rate_label)
-        self._update_speech_rate_label(self.speech_rate.value())
-        rate_row.addWidget(self.speech_rate, 1)
-        rate_row.addWidget(self.speech_rate_label)
-        rate_row.addWidget(help_icon("0 — обычная скорость; отрицательные значения замедляют речь, положительные ускоряют. Используется установленный голос Windows.", self))
-        speech_layout.addLayout(rate_row)
-
-        self.speech_test_button = QPushButton("Проверить голос")
-        self.speech_test_button.setProperty("primary", True)
-        self.speech_test_button.clicked.connect(self._test_speech)
-        speech_layout.addWidget(self.speech_test_button, 0, Qt.AlignmentFlag.AlignLeft)
-        self.speech_enabled.toggled.connect(
-            lambda enabled: [control.setEnabled(enabled) for control in (*event_controls.values(), self.speech_volume, self.speech_rate)]
-        )
-        self.speech_enabled.toggled.emit(self.speech_enabled.isChecked())
-        voice_layout.addWidget(speech_group)
-        voice_layout.addStretch(1)
-        self.tabs.addTab(_scrollable_page(voice_page, self.tabs), "Голос")
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
-        if save_button is not None:
-            save_button.setText("Сохранить настройки")
-            save_button.setProperty("primary", True)
-        self.setup_save_button = save_button
-        self.setup_cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self._save_and_accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-
-    def _update_speech_rate_label(self, value: int) -> None:
-        if value < 0:
-            description = "медленнее"
-        elif value > 0:
-            description = "быстрее"
-        else:
-            description = "обычная"
-        self.speech_rate_label.setText(f"{value:+d} · {description}" if value else "0 · обычная")
-
-    def _test_speech(self) -> None:
-        if self.speech is None:
-            QMessageBox.information(self, "Проверка голоса", "Синтезатор речи будет доступен после запуска Cloud Agent.")
-            return
-        self.speech.test(volume=self.speech_volume.value(), rate=self.speech_rate.value())
-
-    def _set_setup_busy(self, busy: bool, message: str) -> None:
-        self.setup_progress.setVisible(busy)
-        self.setup_status.setText(message)
-        self.setup_save_button.setEnabled(not busy)
-        if self.setup_cancel_button is not None:
-            self.setup_cancel_button.setEnabled(not busy)
-
-    def _save_and_accept(self) -> None:
-        if getattr(self, "_setup_busy", False):
-            return
-        host_key = self.host_key.text().strip()
-        token = self.github_token.text().strip()
-        repository = self.repository_input.text().strip()
-        requested_branch = self.branch_input.text().strip()
-        if not host_key or not token or not repository:
-            QMessageBox.warning(self, "Не заполнены данные", "Нужно ввести ключ хостинга, токен доступа и имя рабочего хранилища.")
-            self.tabs.setCurrentIndex(0)
-            return
-        if not self.risk_ack.isChecked():
-            QMessageBox.warning(self, "Требуется подтверждение", "Подтверди, что понимаешь риск выполнения кода в песочнице.")
-            self.tabs.setCurrentIndex(0)
-            return
-        try:
-            domain = extract_domain(host_key)
-        except ValueError as exc:
-            QMessageBox.critical(self, "Ключ хостинга не принят", str(exc))
-            self.tabs.setCurrentIndex(0)
-            return
-        self._pending_setup = {
-            "host_key": host_key,
-            "domain": domain,
-            "token": token,
-            "repository": repository,
-            "requested_branch": requested_branch,
-            "branch": requested_branch or DEFAULT_BRANCH,
-        }
-        self._setup_busy = True
-        self._set_setup_busy(True, "Проверяю параметры доступа…")
-        self._setup_verify_thread = GitHubVerifyThread(token, repository, requested_branch, self)
-        self._setup_verify_thread.finished.connect(self._on_setup_verify_finished)
-        self._setup_verify_thread.start()
-
-    def _on_setup_verify_finished(self) -> None:
-        worker = self._setup_verify_thread
-        if worker is None:
-            return
-        if worker.error_message:
-            self._on_setup_failed(worker.error_message)
-            return
-        self._on_setup_verified(worker.payload or {})
-
-    def _on_setup_verified(self, payload: dict) -> None:
-        self._pending_setup["branch"] = str(payload.get("branch") or DEFAULT_BRANCH)
-        self._pending_setup["identity"] = payload.get("identity") or {}
-
-        # The protected runtime repository is a transport queue for jobs and
-        # results, not an application package repository. Its prompts and
-        # bootstrap assets are delivered with Cloud Agent releases, so a first
-        # connection must validate credentials and save settings without trying
-        # to publish the local bootstrap package there.
-        if is_protected_runtime_repository(self._pending_setup["repository"]):
-            self._on_setup_applied({"mode": "queue_only"})
-            return
-
-        self._set_setup_busy(True, "Доступ подтверждён. Проверяю структуру и комплект файлов…")
-        self._setup_preview_thread = RepositorySyncPreviewThread(
-            self._pending_setup["token"], self._pending_setup["repository"], self._pending_setup["branch"], self
-        )
-        self._setup_preview_thread.finished.connect(self._on_setup_preview_finished)
-        self._setup_preview_thread.start()
-
-    def _on_setup_preview_finished(self) -> None:
-        worker = self._setup_preview_thread
-        if worker is None:
-            return
-        if worker.error_message:
-            self._on_setup_failed(worker.error_message)
-            return
-        self._on_setup_preview_ready(worker.plan, worker.identity or {})
-
-    def _on_setup_preview_ready(self, plan, identity: dict) -> None:
-        try:
-            self._set_setup_busy(True, "Проверка завершена. Подготовка первоначальной синхронизации…")
-            decisions = resolve_repository_sync_plan(plan, self, allow_delete_prompt=False)
-            if decisions.get("cancelled"):
-                self._setup_busy = False
-                self._set_setup_busy(False, "Подключение отменено. Изменения в рабочем хранилище не опубликованы.")
-                return
-            self._set_setup_busy(True, "Подготавливаю рабочее хранилище. Не закрывай окно…")
-            self._setup_apply_thread = RepositorySyncApplyThread(
-                self._pending_setup["token"], self._pending_setup["repository"],
-                self._pending_setup["branch"], plan, decisions, self,
-            )
-            self._setup_apply_thread.finished.connect(self._on_setup_apply_finished)
-            self._setup_apply_thread.start()
-        except Exception as exc:
-            self._on_setup_failed(f"{type(exc).__name__}: {exc}")
-
-    def _on_setup_apply_finished(self) -> None:
-        worker = self._setup_apply_thread
-        if worker is None:
-            return
-        if worker.error_message:
-            self._on_setup_failed(worker.error_message)
-            return
-        self._on_setup_applied(worker.result or {})
-
-    def _on_setup_applied(self, sync_result: dict) -> None:
-        pending = self._pending_setup
-        try:
-            save_key(SANDBOX_ROOT / "sbx_config.json", pending["host_key"], pending["domain"])
-            self.config.save({
-                "cloud_agent": {
-                    "enabled": True,
-                    "repository": pending["repository"],
-                    "branch": pending["branch"],
-                    "token_enc": protect_secret(pending["token"]),
-                    "poll_seconds": self.poll_interval_input.value(),
-                },
-                "sandbox": {
-                    "path": str(SANDBOX_ROOT),
-                    "path_mode": "project",
-                    "execution_mode": "full_access",
-                    "risk_acknowledged": True,
-                    "timeout_seconds": 1800,
-                },
-                "speech": {
-                    "enabled": self.speech_enabled.isChecked(),
-                    "receive": self.speech_receive.isChecked(),
-                    "send": self.speech_send.isChecked(),
-                    "receive_error": self.speech_receive_error.isChecked(),
-                    "send_error": self.speech_send_error.isChecked(),
-                    "processing_error": self.speech_processing_error.isChecked(),
-                    "connection_error": self.speech_connection_error.isChecked(),
-                    "connection_restored": self.speech_connection_restored.isChecked(),
-                    "volume": self.speech_volume.value(),
-                    "rate": self.speech_rate.value(),
-                },
-            })
-        except Exception as exc:
-            self._on_setup_failed(f"Не удалось сохранить локальные настройки: {exc}")
-            return
-
-        self._setup_busy = False
-        if sync_result.get("mode") == "queue_only":
-            self._set_setup_busy(False, "Подключение к очереди заданий завершено.")
-            note = (
-                "\n\nРепозиторий подключён в режиме очереди: он используется только для передачи "
-                "заданий и результатов. Пакет приложения и инструкции обновляются через выпуски Cloud Agent."
-            )
-        else:
-            self._set_setup_busy(False, "Подключение и подготовка репозитория завершены.")
-            note = "\n\nКомплект файлов синхронизирован."
-            if sync_result.get("unresolved_conflicts"):
-                note += "\nНе разрешены конфликты: " + ", ".join(sync_result["unresolved_conflicts"][:8])
-            if sync_result.get("backed_up_remote"):
-                note += "\nСтарые версии файлов сохранены локально: " + str(len(sync_result["backed_up_remote"]))
-            if sync_result.get("pending_deletions"):
-                note += "\nОжидают отдельного подтверждения удаления: " + str(len(sync_result["pending_deletions"]))
-        identity = pending.get("identity") or {}
-        QMessageBox.information(
-            self, "Подключение проверено",
-            f"Хранилище: {identity.get('full_name') or pending['repository']} / {pending['branch']}\n"
-            f"Хостинг: {pending['domain']}{note}",
-        )
-        self.accept()
-
-    def _on_setup_failed(self, message: str) -> None:
-        self._setup_busy = False
-        self._set_setup_busy(False, "Не удалось завершить подключение. Исправь параметры и повтори.")
-        logging.warning("Initial Cloud Agent setup failed: %s", message)
-        QMessageBox.critical(
-            self, "Не удалось подготовить подключение",
-            "Проверь ключи доступа, адрес хранилища и разрешение на чтение и запись. Подробности доступны в журнале диагностики.",
-        )
-
-
 class AgentThread(QThread):
     status = Signal(str)
     progress = Signal(str, int, int, str)
@@ -845,17 +341,6 @@ class RepositorySyncApplyThread(QThread):
         finally:
             if client is not None:
                 client.close()
-
-
-class CredentialsCheckThread(QThread):
-    """Check stored credentials while the startup spinner remains responsive."""
-    def __init__(self, config: ConfigStore, parent=None):
-        super().__init__(parent)
-        self.config = config
-        self.ready = False
-
-    def run(self) -> None:
-        self.ready = _credentials_ready(self.config)
 
 
 class UpdateCheckThread(QThread):
@@ -1005,7 +490,6 @@ class UpdateDownloadThread(QThread):
 class MainWindow(QMainWindow):
     NAV_ITEMS = [
         ("Обзор", "overview"),
-        ("Подключение", "sync"),
         ("Потоки", "streams"),
         ("Голос", "voice"),
         ("Журналы", "logs"),
@@ -1049,10 +533,6 @@ class MainWindow(QMainWindow):
         self._update_download_busy = False
         self._restart_poll_timer: QTimer | None = None
         self._restart_poll_attempts = 0
-        self.poll_interval_save_timer = QTimer(self)
-        self.poll_interval_save_timer.setSingleShot(True)
-        self.poll_interval_save_timer.setInterval(650)
-        self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)
         self.statistics = AgentStatistics()
         self.setWindowTitle("Cloud Agent")
         screen = QApplication.primaryScreen()
@@ -1176,7 +656,6 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         main_layout.addWidget(self.pages, 1)
         self._build_overview_page()
-        self._build_github_page()
         self._build_streams_page()
         self._build_voice_page()
         self._build_logs_page()
@@ -1196,9 +675,9 @@ class MainWindow(QMainWindow):
         self.pause_action = QAction("Приостановить получение заданий", menu)
         self.pause_action.triggered.connect(self.toggle_pause)
         self.restart_action = QAction("Запустить агент", menu)
-        self.restart_action.triggered.connect(self.start_agent)
+        self.restart_action.triggered.connect(lambda: self._navigate(1))
         self.restart_action.setVisible(False)
-        settings_action = QAction("Настройки подключений", menu)
+        settings_action = QAction("Потоки", menu)
         settings_action.triggered.connect(self.open_settings)
         log_action = QAction("Открыть журнал", menu)
         log_action.triggered.connect(self.open_log)
@@ -1310,7 +789,7 @@ class MainWindow(QMainWindow):
         self.pause_button.clicked.connect(self.toggle_pause)
         controls.addWidget(self.pause_button)
         self.restart_button = QPushButton("Запустить агент")
-        self.restart_button.clicked.connect(self.start_agent)
+        self.restart_button.clicked.connect(lambda: self._navigate(1))
         self.restart_button.hide()
         controls.addWidget(self.restart_button)
         hero_layout.addLayout(controls)
@@ -1320,8 +799,8 @@ class MainWindow(QMainWindow):
         cards.setSpacing(14)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         self.github_card = self._card(
-            "Подключение", "Активно",
-            f"{cloud_cfg.get('repository') or 'Не настроено'}",
+            "Потоки", "Настройка в разделе «Потоки»",
+            f"{cloud_cfg.get('repository') or 'Рабочее хранилище не задано'}",
             icon_name="status-active.svg",
         )
         self.sandbox_card = self._card(
@@ -1359,7 +838,7 @@ class MainWindow(QMainWindow):
 
         actions = QHBoxLayout()
         actions.setSpacing(10)
-        self.settings_button = QPushButton("Настройки подключений")
+        self.settings_button = QPushButton("Управление потоками")
         self.settings_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "sync.svg"))))
         self.settings_button.setIconSize(QSize(28, 28))
         self.settings_button.clicked.connect(lambda: self._navigate(1))
@@ -1381,99 +860,6 @@ class MainWindow(QMainWindow):
         actions.addStretch(1)
         layout.addLayout(actions)
 
-        layout.addStretch(1)
-        self.pages.addWidget(_scrollable_page(page, self.pages))
-
-    def _build_github_page(self) -> None:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-        card = QFrame()
-        card.setObjectName("Card")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(24, 22, 24, 22)
-        card_layout.setSpacing(15)
-        card_layout.addWidget(self._make_label("Параметры подключения", "CardTitle"))
-
-        cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        repository_value = str(cloud_cfg.get("repository") or "").strip()
-        if not cloud_cfg.get("token_enc") and repository_value == APP_REPOSITORY:
-            repository_value = ""
-        self.repo_label = QLabel(
-            f"{repository_value or 'Не настроено'} / {cloud_cfg.get('branch') or DEFAULT_BRANCH}"
-        )
-        self.repo_label.setObjectName("StatusValue")
-        self.repo_label.setWordWrap(True)
-        card_layout.addWidget(self.repo_label)
-
-        form = QFormLayout()
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(14)
-        self.github_repository_input = QLineEdit(repository_value)
-        self.github_repository_input.setPlaceholderText("например: организация/проект")
-        form.addRow("Репозиторий", self.github_repository_input)
-        self.github_branch_input = QLineEdit(str(cloud_cfg.get("branch") or DEFAULT_BRANCH))
-        self.github_branch_input.setPlaceholderText("Пусто — ветка по умолчанию")
-        form.addRow("Ветка", self.github_branch_input)
-
-        self.github_token_input = QLineEdit()
-        self.github_token_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.github_token_input.setPlaceholderText("Персональный токен доступа")
-        token_enc = str(cloud_cfg.get("token_enc") or "")
-        if token_enc:
-            try:
-                self.github_token_input.setText(unprotect_secret(token_enc))
-            except Exception:
-                logging.warning("Saved GitHub token could not be decrypted for the GitHub page", exc_info=True)
-        form.addRow("Токен доступа", self.github_token_input)
-
-        self.github_host_key_input = QLineEdit()
-        self.github_host_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.github_host_key_input.setPlaceholderText("Единый ключ хостинга, полученный из updater.php")
-        saved_host_key = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-        if saved_host_key:
-            self.github_host_key_input.setText(saved_host_key[0])
-        form.addRow("Ключ хостинга", self.github_host_key_input)
-
-        self.github_hosting_help_button = QPushButton("ⓘ Инструкция первоначальной настройки хостинга")
-        self.github_hosting_help_button.setObjectName("LinkButton")
-        self.github_hosting_help_button.setToolTip("Пошаговая инструкция по получению одного ключа и установке PHP-обработчиков.")
-        self.github_hosting_help_button.clicked.connect(lambda: HostingSetupHelpDialog(self).exec())
-        form.addRow("", self.github_hosting_help_button)
-        self.poll_interval_input = PollIntervalSlider(normalize_poll_seconds(cloud_cfg.get("poll_seconds", 15)))
-        self.poll_interval_input.valueChanged.connect(self._on_poll_interval_value_changed)
-        self.poll_interval_input.sliderPressed.connect(self.poll_interval_save_timer.stop)
-        self.poll_interval_input.sliderReleased.connect(self._save_poll_interval)
-        form.addRow("Интервал получения заданий", self.poll_interval_input)
-        card_layout.addLayout(form)
-        card_layout.addWidget(help_icon("Этот основной токен используется потоками по умолчанию, если для них не задан индивидуальный токен. Токен обновления приложения хранится отдельно и никогда не используется для очередей.", self), 0, Qt.AlignmentFlag.AlignRight)
-
-        token_options = QHBoxLayout()
-        self.github_show_token = QCheckBox("Показать секреты")
-        self.github_show_token.toggled.connect(self._toggle_github_secrets_visibility)
-        token_options.addWidget(self.github_show_token)
-        token_options.addStretch(1)
-        card_layout.addLayout(token_options)
-
-        card_layout.addWidget(help_icon("Токен GitHub и единый ключ хостинга хранятся локально в защищённом виде. Ключ хостинга используется для API-обработчика и обновления PHP-файлов и не отправляется в рабочее хранилище.", self), 0, Qt.AlignmentFlag.AlignRight)
-
-        self.github_status_label = QLabel("Изменения параметров вступят в силу после проверки и сохранения.")
-        self.github_status_label.setObjectName("PageSubtitle")
-        self.github_status_label.setWordWrap(True)
-        card_layout.addWidget(self.github_status_label)
-        self.github_progress = ProgressIndicator()
-        self.github_progress.setRange(0, 0)
-        self.github_progress.setTextVisible(False)
-        self.github_progress.setFixedHeight(7)
-        self.github_progress.hide()
-        card_layout.addWidget(self.github_progress)
-
-        self.github_save_button = QPushButton("Проверить и сохранить подключение")
-        self.github_save_button.setProperty("primary", True)
-        self.github_save_button.clicked.connect(self._save_github_connection)
-        card_layout.addWidget(self.github_save_button, 0, Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(card)
         layout.addStretch(1)
         self.pages.addWidget(_scrollable_page(page, self.pages))
 
@@ -1507,7 +893,7 @@ class MainWindow(QMainWindow):
 
     def _on_stream_worker_settings_changed(self) -> None:
         self._request_agent_restart()
-        self.status_label.setText("Настройки числа исполнителей сохранены.")
+        self.status_label.setText("Общие параметры работы потоков сохранены.")
 
     def _build_voice_page(self) -> None:
         page = QWidget()
@@ -2060,13 +1446,12 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentIndex(index)
         title, _glyph = self.NAV_ITEMS[index]
         subtitles = [
-            "Состояние подключений и локальной среды выполнения",
-            "Параметры основного хранилища и безопасного подключения",
-            "Отдельные сайты, хранилища, ключи доступа и параллельные задания",
+            "Состояние приложения и локальной песочницы",
+            "Подключения, GitHub-доступ, сайты и параметры очередей",
             "Голосовые события, громкость и скорость произношения",
             "Журналы работы и диагностика",
             "Профили специалистов, инструкции и локальные сценарии",
-            "Проверка версии и установка обязательных обновлений при запуске",
+            "Проверка версии и установка обновлений",
         ]
         self.page_title.setText(title)
         self.page_subtitle.setText(subtitles[index])
@@ -2091,6 +1476,20 @@ class MainWindow(QMainWindow):
 
     def start_agent(self) -> None:
         if self.agent_thread and self.agent_thread.isRunning():
+            return
+        cloud_cfg = self.config.snapshot().get("cloud_agent", {})
+        token_enc = str(cloud_cfg.get("token_enc") or "").strip()
+        repository = str(cloud_cfg.get("repository") or "").strip()
+        if not token_enc or not repository:
+            self.status_label.setText(
+                "Добавь GitHub Token и рабочее хранилище в разделе «Потоки», чтобы запустить получение заданий."
+            )
+            self.sidebar_status.setText("Ожидает настройки")
+            self.pause_button.setEnabled(False)
+            self.restart_button.setText("Настроить потоки")
+            self.restart_button.show()
+            self.restart_action.setText("Настроить потоки")
+            self.restart_action.setVisible(True)
             return
         write_control(paused=self._paused, stop=False)
         worker = AgentThread(self.config, self.process_supervisor, self.speech, self, statistics=self.statistics)
@@ -2210,177 +1609,6 @@ class MainWindow(QMainWindow):
         self.status_label.setText(message)
         self.sidebar_status.setText("На паузе" if self._paused else "Работает")
 
-    def _set_sync_busy(self, busy: bool, message: str = "") -> None:
-        self._sync_busy = busy
-        if busy and hasattr(self, "poll_interval_save_timer"):
-            self.poll_interval_save_timer.stop()
-        for button_name in ("sync_button", "sync_page_button"):
-            button = getattr(self, button_name, None)
-            if button is not None:
-                button.setEnabled(not busy)
-        if hasattr(self, "sync_tray_action"):
-            self.sync_tray_action.setEnabled(not busy)
-        if hasattr(self, "github_save_button"):
-            self.github_save_button.setEnabled(not busy and not self._github_busy)
-        if hasattr(self, "poll_interval_input"):
-            self.poll_interval_input.setEnabled(not busy and not self._github_busy)
-        if hasattr(self, "sync_progress"):
-            self.sync_progress.setVisible(busy)
-            if busy:
-                self.sync_progress.setRange(0, 0)
-                self.sync_progress.setTextVisible(False)
-        if hasattr(self, "sync_status_label") and message:
-            self.sync_status_label.setText(message)
-        self._refresh_global_operation()
-
-    def _on_sync_progress(self, phase: str, current: int, total: int, detail: str) -> None:
-        current = max(0, int(current))
-        total = max(0, int(total))
-        if total > 0:
-            value = min(1000, int(current * 1000 / total))
-            percent = min(100, int(current * 100 / total))
-            self.sync_progress.setRange(0, 1000)
-            self.sync_progress.setValue(value)
-            self.sync_progress.setTextVisible(True)
-            self.sync_progress.setFormat(f"{percent}% · {current}/{total}")
-        else:
-            self.sync_progress.setRange(0, 0)
-            self.sync_progress.setTextVisible(False)
-        label = f"{phase}: {detail}" if detail else str(phase)
-        self.sync_status_label.setText(label)
-        self._refresh_global_operation()
-
-    def _finish_sync(self, message: str = "Проверка завершена.") -> None:
-        self._set_sync_busy(False, message)
-        self.sync_progress.setRange(0, 0)
-        self.sync_progress.setTextVisible(False)
-        if hasattr(self, "sync_button"):
-            self.sync_button.setEnabled(True)
-        if hasattr(self, "sync_page_button"):
-            self.sync_page_button.setEnabled(True)
-        if hasattr(self, "sync_tray_action"):
-            self.sync_tray_action.setEnabled(True)
-        self._sync_preview_thread = None
-        self._sync_apply_thread = None
-        if hasattr(self, "sync_button"):
-            self.sync_button.setText("Синхронизировать комплект")
-        if hasattr(self, "sync_page_button"):
-            self.sync_page_button.setText("Проверить и синхронизировать")
-        if self._instructions_publish_pending:
-            self._publish_cached_instructions()
-
-    def sync_repository_package(self) -> None:
-        if self._sync_busy or self._github_busy:
-            return
-        cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        token_enc = str(cloud_cfg.get("token_enc") or "")
-        if not token_enc:
-            QMessageBox.warning(self, "Нет токена доступа", "Сначала открой раздел «Подключение» и сохрани параметры.")
-            self._navigate(1)
-            return
-        try:
-            token = unprotect_secret(token_enc)
-            repository = str(cloud_cfg.get("repository") or APP_REPOSITORY)
-            branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH)
-        except Exception as exc:
-            QMessageBox.critical(self, "Не удалось прочитать подключение", str(exc))
-            return
-
-        self._set_sync_busy(True, "Подключение к рабочему хранилищу и анализ файлов комплекта…")
-        self.sync_button.setText("Проверяем…")
-        self.sync_page_button.setText("Проверяем…")
-        self._sync_preview_thread = RepositorySyncPreviewThread(token, repository, branch, self)
-        self._sync_preview_thread.progress.connect(self._on_sync_progress)
-        self._sync_preview_thread.finished.connect(self._on_sync_preview_finished)
-        self._sync_preview_thread.start()
-
-    def _on_sync_preview_finished(self) -> None:
-        worker = self._sync_preview_thread
-        if worker is None:
-            return
-        if worker.error_message:
-            self._on_sync_failed(worker.error_message)
-            return
-        self._on_sync_preview_ready(worker.plan, worker.identity or {})
-
-    def _on_sync_preview_ready(self, plan, identity: dict) -> None:
-        if not self._sync_busy:
-            return
-        self._set_sync_busy(True, "Анализ завершён. Подготовка безопасного плана изменений…")
-        try:
-            decisions = resolve_repository_sync_plan(plan, self, allow_delete_prompt=True)
-            if decisions.get("cancelled"):
-                self._finish_sync("Синхронизация отменена. Репозиторий не изменён.")
-                return
-            cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-            token = unprotect_secret(str(cloud_cfg.get("token_enc") or ""))
-            repository = str(cloud_cfg.get("repository") or APP_REPOSITORY)
-            branch = str(cloud_cfg.get("branch") or DEFAULT_BRANCH)
-            self._set_sync_busy(True, "Публикация изменений в рабочее хранилище. Не закрывай приложение…")
-            self._sync_apply_thread = RepositorySyncApplyThread(
-                token, repository, branch, plan, decisions, self
-            )
-            self._sync_apply_thread.progress.connect(self._on_sync_progress)
-            self._sync_apply_thread.finished.connect(self._on_sync_apply_finished)
-            self._sync_apply_thread.start()
-        except Exception as exc:
-            self._on_sync_failed(f"{type(exc).__name__}: {exc}")
-
-    def _on_sync_apply_finished(self) -> None:
-        worker = self._sync_apply_thread
-        if worker is None:
-            return
-        if worker.error_message:
-            self._on_sync_failed(worker.error_message)
-            return
-        self._on_sync_applied(worker.result or {})
-
-    def _on_sync_applied(self, result: dict) -> None:
-        message = (
-            f"Репозиторий: {self.config.snapshot().get('cloud_agent', {}).get('repository')}\n"
-            f"Записано файлов: {len(result.get('written') or [])}\n"
-            f"Локальных резервных копий: {len(result.get('backed_up_remote') or [])}\n"
-            f"Удалено файлов: {len(result.get('deleted') or [])}\n"
-            f"Принято одинаковых файлов: {len(result.get('adopted') or [])}\n"
-            f"Неразрешённые конфликты: {len(result.get('unresolved_conflicts') or [])}\n"
-            f"Ожидают удаления: {len(result.get('pending_deletions') or [])}"
-        )
-        self._finish_sync("Синхронизация завершена.")
-        self.sync_button.setText("Синхронизировать комплект")
-        self.sync_page_button.setText("Проверить и синхронизировать")
-        QMessageBox.information(self, "Синхронизация завершена", message)
-
-    def _on_sync_failed(self, message: str) -> None:
-        logging.error("Repository package sync failed: %s", message)
-        self._finish_sync("Синхронизация не выполнена. Проверь подключение и журнал.")
-        self.sync_button.setText("Синхронизировать комплект")
-        self.sync_page_button.setText("Проверить и синхронизировать")
-        QMessageBox.critical(self, "Ошибка синхронизации", message)
-
-    def _toggle_github_secrets_visibility(self, visible: bool) -> None:
-        mode = QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
-        self.github_token_input.setEchoMode(mode)
-        self.github_host_key_input.setEchoMode(mode)
-
-    def _set_github_busy(self, busy: bool, message: str = "") -> None:
-        self._github_busy = busy
-        if busy and hasattr(self, "poll_interval_save_timer"):
-            self.poll_interval_save_timer.stop()
-        self.github_save_button.setEnabled(not busy)
-        self.github_progress.setVisible(busy)
-        self.poll_interval_save_timer.stop()
-        for field_name in ("github_repository_input", "github_branch_input", "github_token_input", "github_host_key_input", "github_show_token"):
-            field = getattr(self, field_name, None)
-            if field is not None:
-                field.setEnabled(not busy)
-        if hasattr(self, "poll_interval_input"):
-            self.poll_interval_input.setEnabled(not busy and not self._sync_busy)
-        if message:
-            self.github_status_label.setText(message)
-        self._refresh_global_operation()
-        if not busy and getattr(self, "_instructions_publish_pending", False):
-            self._publish_cached_instructions()
-
     def _refresh_global_operation(self) -> None:
         busy = (
             self._sync_busy or self._github_busy or self._agent_job_busy
@@ -2392,118 +1620,6 @@ class MainWindow(QMainWindow):
         indicator = getattr(self, "activity_line", None)
         if indicator is not None:
             indicator.set_active(busy)
-
-    def _save_github_connection(self) -> None:
-        if self._github_busy or self._sync_busy:
-            return
-        token = self.github_token_input.text().strip()
-        host_key = self.github_host_key_input.text().strip()
-        repository = self.github_repository_input.text().strip()
-        branch = self.github_branch_input.text().strip()
-        if not token or not repository or "/" not in repository:
-            QMessageBox.warning(self, "Проверь параметры", "Укажи токен доступа и адрес хранилища в формате организация/проект.")
-            return
-        try:
-            host_domain = extract_domain(host_key)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Проверь ключ хостинга", str(exc))
-            return
-        self._github_pending = {
-            "token": token, "host_key": host_key, "host_domain": host_domain,
-            "repository": repository, "branch": branch,
-        }
-        self._set_github_busy(True, "Проверяю параметры доступа к рабочему хранилищу…")
-        self._github_verify_thread = GitHubVerifyThread(token, repository, branch, self)
-        self._github_verify_thread.finished.connect(self._on_github_verify_thread_finished)
-        self._github_verify_thread.start()
-
-    def _on_github_verify_thread_finished(self) -> None:
-        worker = self._github_verify_thread
-        if worker is None:
-            return
-        if worker.error_message:
-            self._on_github_verify_failed(worker.error_message)
-            return
-        self._on_github_verified(worker.payload or {})
-
-    def _on_github_verified(self, payload: dict) -> None:
-        pending = getattr(self, "_github_pending", {})
-        branch = str(payload.get("branch") or pending.get("branch") or DEFAULT_BRANCH)
-        identity = payload.get("identity") or {}
-        repository = str(pending.get("repository") or self.github_repository_input.text().strip())
-        token = str(pending.get("token") or self.github_token_input.text().strip())
-        try:
-            save_key(SANDBOX_ROOT / "sbx_config.json", str(pending["host_key"]), str(pending["host_domain"]))
-            self.config.save({"cloud_agent": {
-                "enabled": True,
-                "repository": repository,
-                "branch": branch,
-                "token_enc": protect_secret(token),
-                "poll_seconds": self.poll_interval_input.value(),
-            }})
-        except Exception as exc:
-            self._set_github_busy(False, "Не удалось сохранить параметры подключения.")
-            QMessageBox.critical(self, "Ошибка сохранения", str(exc))
-            return
-        self.github_repository_input.setText(repository)
-        self.github_branch_input.setText(branch)
-        self._refresh_connection_summary()
-        if hasattr(self, "streams_page"):
-            self.streams_page.refresh()
-        self.github_status_label.setText(
-            f"Подключение подтверждено: {identity.get('full_name') or repository} / {branch}. "
-            f"Токен доступа и ключ хостинга сохранены локально ({pending['host_domain']})."
-        )
-        self._set_github_busy(False)
-        QMessageBox.information(self, "Подключение проверено", f"Хранилище: {identity.get('full_name') or repository}\nВетка: {branch}\nПрава записи подтверждены.")
-        self._request_agent_restart()
-        self._publish_cached_instructions()
-        if hasattr(self, "streams_page"):
-            QTimer.singleShot(1500, lambda: self.streams_page._sync_server_components(silent=True))
-
-    def _on_poll_interval_value_changed(self, value: int) -> None:
-        value = normalize_poll_seconds(value)
-        if hasattr(self, "queue_card"):
-            self.queue_card.detail_label.setText(f"Получение заданий каждые {PollIntervalSlider._format_seconds(value)}")
-        if hasattr(self, "github_status_label"):
-            self.github_status_label.setText(
-                f"Выбран интервал: {PollIntervalSlider._format_seconds(value)}. Сохранение произойдёт автоматически."
-            )
-        if not (self._github_busy or self._sync_busy) and not self.poll_interval_input.isSliderDown():
-            self.poll_interval_save_timer.start()
-
-    def _save_poll_interval(self) -> None:
-        if self._github_busy or self._sync_busy:
-            return
-        self.poll_interval_save_timer.stop()
-        value = normalize_poll_seconds(self.poll_interval_input.value())
-        current = normalize_poll_seconds(self.config.snapshot().get("cloud_agent", {}).get("poll_seconds", 15))
-        if value == current:
-            return
-        try:
-            self.config.save({"cloud_agent": {"poll_seconds": value}})
-        except Exception as exc:
-            logging.exception("Could not save polling interval")
-            QMessageBox.critical(self, "Не удалось сохранить интервал", str(exc))
-            return
-        if hasattr(self, "queue_card"):
-            self.queue_card.detail_label.setText(f"Получение заданий каждые {PollIntervalSlider._format_seconds(value)}")
-        if hasattr(self, "github_status_label"):
-            self.github_status_label.setText(
-                f"Интервал сохранён автоматически: {PollIntervalSlider._format_seconds(value)}. Перезапускаю опрос…"
-            )
-        self._request_agent_restart()
-
-    def _on_github_verify_failed(self, message: str) -> None:
-        self._set_github_busy(False, "Не удалось проверить подключение. Исправь параметры и повтори.")
-        logging.warning("GitHub connection verification failed: %s", message)
-        QMessageBox.critical(
-            self, "Ошибка подключения",
-            "Не удалось проверить параметры доступа. Проверь ключ доступа, адрес хранилища "
-            "и разрешение на чтение и запись. Подробности доступны в журнале диагностики.",
-        )
-
-
 
     def _get_saved_update_access_token(self) -> str:
         updates = self.config.snapshot().get("updates", {})
@@ -2947,7 +2063,7 @@ class MainWindow(QMainWindow):
 
     def open_settings(self, voice_tab: bool = False) -> None:
         # Settings are now directly visible in their own navigation pages.
-        self._navigate(3 if voice_tab else 1)
+        self._navigate(2 if voice_tab else 1)
 
     def _request_agent_restart(self) -> None:
         worker = self.agent_thread
@@ -3070,31 +2186,6 @@ def ensure_runtime_with_progress(app: QApplication) -> None:
         progress.close()
 
 
-def _credentials_ready(config: ConfigStore) -> bool:
-    host = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-    encrypted = str(config.snapshot().get("cloud_agent", {}).get("token_enc") or "")
-    if not host or not encrypted:
-        return False
-    try:
-        token = unprotect_secret(encrypted)
-        cloud_cfg = config.snapshot().get("cloud_agent", {})
-        client = GitHubClient(
-            token, str(cloud_cfg.get("repository") or APP_REPOSITORY),
-            str(cloud_cfg.get("branch") or DEFAULT_BRANCH),
-        )
-        try:
-            identity = client.verify()
-            head_sha, _tree = client.get_recursive_tree()
-            return bool(identity.get("private") and identity.get("can_write") and head_sha)
-        finally:
-            client.close()
-    except Exception:
-        logging.warning("Saved credentials could not be verified", exc_info=True)
-        return False
-
-
-
-
 def _startup_update_progress(app: QApplication, worker: QThread, title: str, label: str,
                              on_progress=None) -> dict:
     """Run an update worker with a responsive, non-cancellable modal progress dialog."""
@@ -3121,49 +2212,6 @@ def _startup_update_progress(app: QApplication, worker: QThread, title: str, lab
     app.processEvents()
     dialog.close()
     return state
-
-
-def _prompt_startup_update_token(app: QApplication, config: ConfigStore) -> str | None:
-    """Collect and verify a per-computer read-only update credential."""
-    while True:
-        token, accepted = QInputDialog.getText(
-            None,
-            "Доступ к обновлениям",
-            "Для проверки новых версий нужен отдельный read-only ключ доступа к приватному источнику обновлений.\n"
-            "Ключ будет сохранён только на этом компьютере в зашифрованном хранилище.",
-            QLineEdit.EchoMode.Password,
-        )
-        if not accepted:
-            return None
-        token = str(token or "").strip()
-        if not token:
-            QMessageBox.information(None, "Ключ не указан", "Введи ключ доступа или закрой окно, чтобы выйти.")
-            continue
-
-        state = _startup_update_progress(
-            app,
-            UpdateTokenCheckThread(token),
-            "Проверка доступа",
-            "Проверяю доступ к источнику обновлений…",
-        )
-        error = str(state.get("error") or "")
-        if error:
-            QMessageBox.warning(
-                None,
-                "Не удалось проверить ключ",
-                error + "\n\nПроверь ключ и разрешение Contents: Read-only. Можно ввести другой ключ или выйти.",
-            )
-            continue
-        try:
-            config.save({"updates": {"access_token_enc": protect_secret(token)}})
-        except Exception as exc:
-            QMessageBox.critical(
-                None,
-                "Не удалось сохранить ключ",
-                f"Ключ не сохранён в локальном зашифрованном хранилище.\n\n{exc}",
-            )
-            return None
-        return token
 
 
 def _launch_startup_update(payload: dict, app_pid: int) -> None:
@@ -3202,7 +2250,7 @@ def _launch_startup_update(payload: dict, app_pid: int) -> None:
 
 
 def _startup_update_gate(app: QApplication, config: ConfigStore) -> bool:
-    """Require a successful startup check and install any manifest-mandated release."""
+    """Check updates when a separate update credential exists; never block first launch."""
     encrypted = str(config.snapshot().get("updates", {}).get("access_token_enc") or "")
     token = ""
     if encrypted:
@@ -3210,138 +2258,114 @@ def _startup_update_gate(app: QApplication, config: ConfigStore) -> bool:
             token = unprotect_secret(encrypted).strip()
         except Exception as exc:
             logging.warning("Saved update token could not be decrypted: %s", exc)
-            QMessageBox.warning(
-                None,
-                "Ключ обновлений недоступен",
-                "Не удалось прочитать сохранённый ключ доступа к обновлениям. Введи его заново.",
-            )
-
-    if not token:
-        token = _prompt_startup_update_token(app, config) or ""
-        if not token:
-            return False
-
-    while True:
-        check_state = _startup_update_progress(
-            app,
-            UpdateCheckThread(token),
-            "Проверка обновлений",
-            "Проверяю опубликованную версию Cloud Agent…",
-        )
-        result = check_state.get("result")
-        error = str(check_state.get("error") or "")
-        if error or result is None:
-            dialog = QMessageBox()
-            dialog.setIcon(QMessageBox.Icon.Warning)
-            dialog.setWindowTitle("Не удалось проверить обновления")
-            dialog.setText("Проверка обновлений не завершилась успешно.")
-            dialog.setInformativeText(
-                (error or "Источник обновлений не вернул результат.")
-                + "\n\nБез успешной проверки нельзя подтвердить, что версия приложения актуальна."
-            )
-            retry_button = dialog.addButton("Повторить", QMessageBox.ButtonRole.AcceptRole)
-            change_button = dialog.addButton("Изменить ключ", QMessageBox.ButtonRole.ActionRole)
-            exit_button = dialog.addButton("Выйти", QMessageBox.ButtonRole.RejectRole)
-            dialog.setDefaultButton(retry_button)
-            dialog.exec()
-            clicked = dialog.clickedButton()
-            if clicked == retry_button:
-                continue
-            if clicked == change_button:
-                token = _prompt_startup_update_token(app, config) or ""
-                if token:
-                    continue
-            return False
-
-        if not result.update_required:
-            logging.info(
-                "Startup update check completed: current=%s latest=%s available=%s required=%s",
-                result.current_version,
-                result.latest_version,
-                result.update_available,
-                result.update_required,
-            )
             return True
 
-        decision = QMessageBox()
-        decision.setIcon(QMessageBox.Icon.Information)
-        decision.setWindowTitle("Обязательное обновление")
-        decision.setText(f"Для продолжения работы необходимо установить Cloud Agent {result.latest_version}.")
-        notes = str(result.manifest.release_notes or "").strip() or "Описание изменений не приложено."
-        decision.setInformativeText(
-            f"Установленная версия: {result.current_version}\n\n"
-            "Это обязательное обновление. Продолжить работу без его установки нельзя.\n\n"
-            + notes[:4500]
+    if not token:
+        logging.info("Startup update check skipped: no separate update access token is configured.")
+        return True
+
+    check_state = _startup_update_progress(
+        app,
+        UpdateCheckThread(token),
+        "Проверка обновлений",
+        "Проверяю опубликованную версию Cloud Agent…",
+    )
+    result = check_state.get("result")
+    error = str(check_state.get("error") or "")
+    if error or result is None:
+        logging.warning("Startup update check skipped: %s", error or "no result returned")
+        return True
+
+    if not result.update_required:
+        logging.info(
+            "Startup update check completed: current=%s latest=%s available=%s required=%s",
+            result.current_version,
+            result.latest_version,
+            result.update_available,
+            result.update_required,
         )
-        install_button = decision.addButton("Обновить", QMessageBox.ButtonRole.AcceptRole)
-        exit_button = decision.addButton("Выйти", QMessageBox.ButtonRole.RejectRole)
-        decision.setDefaultButton(install_button)
-        decision.exec()
-        if decision.clickedButton() != install_button:
+        return True
+
+    decision = QMessageBox()
+    decision.setIcon(QMessageBox.Icon.Information)
+    decision.setWindowTitle("Обязательное обновление")
+    decision.setText(f"Для продолжения работы необходимо установить Cloud Agent {result.latest_version}.")
+    notes = str(result.manifest.release_notes or "").strip() or "Описание изменений не приложено."
+    decision.setInformativeText(
+        f"Установленная версия: {result.current_version}\\n\\n"
+        "Это обязательное обновление. Продолжить работу без его установки нельзя.\\n\\n"
+        + notes[:4500]
+    )
+    install_button = decision.addButton("Обновить", QMessageBox.ButtonRole.AcceptRole)
+    decision.addButton("Выйти", QMessageBox.ButtonRole.RejectRole)
+    decision.setDefaultButton(install_button)
+    decision.exec()
+    if decision.clickedButton() != install_button:
+        return False
+
+    package_kind = "windows-x64" if getattr(sys, "frozen", False) else "python"
+    while True:
+        progress_dialog = QProgressDialog(
+            "Загружаю пакет приложения и независимый обновлятор…",
+            "",
+            0,
+            0,
+        )
+        progress_dialog.setWindowTitle("Обязательное обновление")
+        progress_dialog.setCancelButton(None)
+        progress_dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        progress_dialog.setMinimumDuration(0)
+        progress_dialog.setAutoClose(False)
+        progress_dialog.setAutoReset(False)
+
+        download_state: dict = {}
+        worker = UpdateDownloadThread(result.manifest, package_kind, token)
+
+        def update_download_progress(current: int, total: int, filename: str) -> None:
+            progress_dialog.setLabelText(f"Загружаю {filename}…")
+            if total > 0:
+                progress_dialog.setRange(0, total)
+                progress_dialog.setValue(min(total, max(0, int(current))))
+            else:
+                progress_dialog.setRange(0, 0)
+
+        worker.progress.connect(update_download_progress)
+        progress_dialog.show()
+        worker.start()
+        while worker.isRunning():
+            app.processEvents()
+            worker.wait(40)
+        app.processEvents()
+        progress_dialog.close()
+        download_state["payload"] = worker.payload
+        download_state["error"] = worker.error_message
+
+        payload = download_state.get("payload")
+        download_error = str(download_state.get("error") or "")
+        if payload:
+            try:
+                _launch_startup_update(payload, os.getpid())
+                logging.info("Mandatory update helper launched for version %s", result.latest_version)
+                return False
+            except Exception as exc:
+                download_error = "Не удалось запустить независимый обновлятор."
+                logging.exception("Could not launch mandatory update helper")
+
+        retry = QMessageBox()
+        retry.setIcon(QMessageBox.Icon.Critical)
+        retry.setWindowTitle("Не удалось подготовить обновление")
+        retry.setText("Обновление не установлено.")
+        retry.setInformativeText(
+            (download_error or "Не получен проверенный пакет обновления.")
+            + "\\n\\nСтарая версия приложения не изменялась. Можно повторить загрузку или выйти."
+        )
+        retry_button = retry.addButton("Повторить", QMessageBox.ButtonRole.AcceptRole)
+        retry.addButton("Выйти", QMessageBox.ButtonRole.RejectRole)
+        retry.setDefaultButton(retry_button)
+        retry.exec()
+        if retry.clickedButton() != retry_button:
             return False
 
-        package_kind = "windows-x64" if getattr(sys, "frozen", False) else "python"
-        while True:
-            progress_dialog = QProgressDialog(
-                "Загружаю пакет приложения и независимый обновлятор…",
-                "",
-                0,
-                0,
-            )
-            progress_dialog.setWindowTitle("Обязательное обновление")
-            progress_dialog.setCancelButton(None)
-            progress_dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
-            progress_dialog.setMinimumDuration(0)
-            progress_dialog.setAutoClose(False)
-            progress_dialog.setAutoReset(False)
-
-            download_state: dict = {}
-            worker = UpdateDownloadThread(result.manifest, package_kind, token)
-
-            def update_download_progress(current: int, total: int, filename: str) -> None:
-                progress_dialog.setLabelText(f"Загружаю {filename}…")
-                if total > 0:
-                    progress_dialog.setRange(0, total)
-                    progress_dialog.setValue(min(total, max(0, int(current))))
-                else:
-                    progress_dialog.setRange(0, 0)
-
-            worker.progress.connect(update_download_progress)
-            progress_dialog.show()
-            worker.start()
-            while worker.isRunning():
-                app.processEvents()
-                worker.wait(40)
-            app.processEvents()
-            progress_dialog.close()
-            download_state["payload"] = worker.payload
-            download_state["error"] = worker.error_message
-
-            payload = download_state.get("payload")
-            download_error = str(download_state.get("error") or "")
-            if payload:
-                try:
-                    _launch_startup_update(payload, os.getpid())
-                    logging.info("Mandatory update helper launched for version %s", result.latest_version)
-                    return False
-                except Exception as exc:
-                    download_error = f"Не удалось запустить независимый обновлятор: {exc}"
-                    logging.exception("Could not launch mandatory update helper")
-
-            retry = QMessageBox()
-            retry.setIcon(QMessageBox.Icon.Critical)
-            retry.setWindowTitle("Не удалось подготовить обновление")
-            retry.setText("Обновление не установлено.")
-            retry.setInformativeText(
-                (download_error or "Не получен проверенный пакет обновления.")
-                + "\n\nСтарая версия приложения не изменялась. Можно повторить загрузку или выйти."
-            )
-            retry_button = retry.addButton("Повторить", QMessageBox.ButtonRole.AcceptRole)
-            retry.addButton("Выйти", QMessageBox.ButtonRole.RejectRole)
-            retry.setDefaultButton(retry_button)
-            retry.exec()
-            if retry.clickedButton() != retry_button:
-                return False
 
 
 def main() -> int:
@@ -3416,33 +2440,6 @@ def main() -> int:
             return 0
         QApplication.instance().setStyleSheet(stylesheet(str(config.snapshot().get("appearance", {}).get("theme") or "light")))
         speech = SpeechNotifier(config, process_supervisor=process_supervisor)
-
-        # Verify stored credentials in a worker thread and keep an indeterminate
-        # progress indicator animated while network requests are in flight.
-        cloud_cfg = config.snapshot().get("cloud_agent", {})
-        host_saved = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-        token_saved = str(cloud_cfg.get("token_enc") or "")
-        credentials_ready = False
-        if host_saved and token_saved:
-            check_thread = CredentialsCheckThread(config)
-            progress = QProgressDialog("Проверяю сохранённое подключение к рабочему хранилищу…", "", 0, 0)
-            progress.setWindowTitle("Проверка подключения")
-            progress.setCancelButton(None)
-            progress.setWindowModality(Qt.WindowModality.ApplicationModal)
-            progress.setMinimumDuration(0)
-            progress.show()
-            check_thread.start()
-            while check_thread.isRunning():
-                app.processEvents()
-                check_thread.wait(40)
-            app.processEvents()
-            progress.close()
-            credentials_ready = bool(check_thread.ready)
-
-        if not credentials_ready:
-            settings = SettingsDialog(config, speech)
-            if settings.exec() != QDialog.DialogCode.Accepted:
-                return 0
 
         # A verified update check is a startup gate: an unavailable source is
         # never interpreted as "no updates", and a mandatory release blocks launch.

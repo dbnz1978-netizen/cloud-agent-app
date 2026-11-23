@@ -34,28 +34,20 @@ def extract_domain(api_key: str) -> str:
 
 
 def read_saved_key(config_path: Path) -> tuple[str, str] | None:
-    """Read the single hosting credential, migrating legacy references in priority order.
-
-    The old updater key is preferred over the old handler key because it is
-    the credential minted by updater.php and already authorizes provisioning.
-    """
+    """Read only the manually configured canonical hosting credential."""
     try:
         data = _load_local_hosting_config(Path(config_path))
-        candidates = (
-            ("site_key_ref", "site_key"),
-            ("updater_key_ref", "updater_key"),
-            ("api_key_ref", "api_key"),
-        )
-        for reference_field, plain_field in candidates:
-            reference = str(data.get(reference_field) or "").strip()
-            key = unprotect_secret(reference) if reference else str(data.get(plain_field) or "").strip()
-            if not key:
-                continue
-            domain = extract_domain(key)
-            saved_domain = str(data.get("domain") or data.get("updater_domain") or "").strip().lower()
-            if saved_domain and saved_domain != domain:
-                continue
-            return key, domain
+        reference = str(data.get("site_key_ref") or "").strip()
+        if not reference:
+            return None
+        key = unprotect_secret(reference)
+        if not key:
+            return None
+        domain = extract_domain(key)
+        saved_domain = str(data.get("domain") or "").strip().lower()
+        if saved_domain and saved_domain != domain:
+            return None
+        return key, domain
     except (OSError, ValueError, TypeError, AttributeError, VaultError):
         pass
     return None
@@ -89,11 +81,6 @@ def _write_local_hosting_config(path: Path, payload: dict) -> None:
             pass
 
 
-def read_saved_updater_key(config_path: Path) -> tuple[str, str] | None:
-    """Backward-compatible alias: there is now only one hosting key."""
-    return read_saved_key(config_path)
-
-
 def save_key(config_path: Path, key: str, domain: str) -> None:
     """Store the single per-site hosting key in the protected secret vault."""
     path = Path(config_path)
@@ -103,14 +90,10 @@ def save_key(config_path: Path, key: str, domain: str) -> None:
         raise ValueError("Домен ключа хостинга не совпадает с адресом сайта.")
 
     old = _load_local_hosting_config(path)
-    previous_references = {
-        str(old.get(field) or "").strip()
-        for field in ("site_key_ref", "api_key_ref", "updater_key_ref")
-        if str(old.get(field) or "").strip()
-    }
+    previous_reference = str(old.get("site_key_ref") or "").strip()
     reference = protect_secret(key, label=f"Единый ключ хостинга Cloud Agent: {domain}")
     payload = dict(old)
-    for field in ("api_key_ref", "updater_key_ref", "updater_domain", "updater_url", "api_key", "updater_key", "site_key"):
+    for field in ("api_key", "updater_key", "site_key"):
         payload.pop(field, None)
     payload.update({
         "schema_version": 3,
@@ -119,24 +102,19 @@ def save_key(config_path: Path, key: str, domain: str) -> None:
         "url": f"https://{key_domain}/cloud-agent/handler.php",
     })
     _write_local_hosting_config(path, payload)
-    for previous_reference in previous_references:
-        if previous_reference != reference:
-            delete_secret_reference(previous_reference)
+    if previous_reference and previous_reference != reference:
+        delete_secret_reference(previous_reference)
 
 
-def save_updater_key(config_path: Path, key: str, domain: str) -> None:
-    """Backward-compatible alias to the unified hosting-key saver."""
-    save_key(config_path, key, domain)
-
-
-def clear_saved_updater_key(config_path: Path) -> None:
-    """Remove only obsolete updater-only metadata; preserve the unified key."""
+def clear_saved_key(config_path: Path) -> None:
+    """Remove an explicitly cleared hosting key without touching unrelated settings."""
     path = Path(config_path)
     payload = _load_local_hosting_config(path)
-    old_reference = str(payload.pop("updater_key_ref", "") or "")
-    payload.pop("updater_key", None)
-    payload.pop("updater_domain", None)
-    payload.pop("updater_url", None)
+    reference = str(payload.pop("site_key_ref", "") or "").strip()
+    payload.pop("domain", None)
+    payload.pop("url", None)
     _write_local_hosting_config(path, payload)
-    if old_reference and old_reference != str(payload.get("site_key_ref") or ""):
-        delete_secret_reference(old_reference)
+    if reference:
+        delete_secret_reference(reference)
+
+
