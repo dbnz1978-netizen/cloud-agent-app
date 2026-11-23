@@ -82,7 +82,7 @@ def build_completed_cleanup_plan(
 
 
 SERVICE_DIRECTORIES = ("inbox", "running", "completed", "results", "uploads", "artifacts")
-STREAM_BASE_FILES = frozenset({"README.md"})
+STREAM_BASE_FILES = frozenset({"readme.md"})
 INSTRUCTION_PREFIX = "bootstrap/package/chatgpt_instructions/"
 SYNC_METADATA_PREFIX = ".cloudagent/"
 
