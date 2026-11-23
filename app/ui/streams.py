@@ -353,11 +353,13 @@ class StreamsPage(QWidget):
     streamsChanged = Signal()
     syncRequested = Signal()
     busyChanged = Signal(bool)
+    retryInstructionsRequested = Signal()
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = config
         self._storage_results: dict[str, dict] = {}
+        self._instruction_readiness: dict[str, dict] = {}
         self._maintenance_busy = False
         self._storage_thread = None
         self._cleanup_preview_thread = None
@@ -416,6 +418,23 @@ class StreamsPage(QWidget):
         self.list_widget.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list_widget.currentRowChanged.connect(self._update_actions)
         root.addWidget(self.list_widget, 1)
+
+        instruction_row = QHBoxLayout()
+        instruction_row.setSpacing(8)
+        self.instructions_status_label = QLabel(
+            "Инструкции для ChatGPT ещё не проверены. Копирование параметров станет доступно после публикации всех файлов."
+        )
+        self.instructions_status_label.setObjectName("PageSubtitle")
+        self.instructions_status_label.setWordWrap(True)
+        instruction_row.addWidget(self.instructions_status_label, 1)
+        self.retry_instructions_button = QPushButton("Повторить публикацию")
+        self.retry_instructions_button.setToolTip(
+            "Повторно опубликовать проверенные инструкции в выбранных рабочих хранилищах."
+        )
+        self.retry_instructions_button.clicked.connect(self._retry_instruction_publication)
+        self.retry_instructions_button.hide()
+        instruction_row.addWidget(self.retry_instructions_button)
+        root.addLayout(instruction_row)
 
         self.action_panel = QWidget(self)
         self.action_panel.setObjectName("StreamActionPanel")
@@ -500,9 +519,25 @@ class StreamsPage(QWidget):
             size = self._storage_results.get(stream_id)
             if size and not size.get("error") and size.get("branch"):
                 branch = str(size["branch"])
+            readiness = self._instruction_readiness.get(stream_id)
+            if not record.get("enabled", True):
+                readiness = {"status": "disabled", "message": "Поток отключён"}
+                self._instruction_readiness[stream_id] = readiness
+            elif readiness is None:
+                readiness = {
+                    "status": "pending",
+                    "message": "Публикация инструкций ещё не подтверждена.",
+                }
+                self._instruction_readiness[stream_id] = readiness
+            instruction_label = {
+                "verified": "инструкции: готовы",
+                "pending": "инструкции: проверяются",
+                "error": "инструкции: ошибка",
+                "disabled": "инструкции: поток выключен",
+            }.get(str(readiness.get("status") or ""), "инструкции: не проверены")
             line = (
                 f"{record.get('name') or stream_id}  ·  ID: {stream_id}  ·  "
-                f"{repo} / {branch}  ·  {token_label}  ·  {state}"
+                f"{repo} / {branch}  ·  {token_label}  ·  {state}  ·  {instruction_label}"
             )
             if size:
                 if size.get("error"):
@@ -513,24 +548,121 @@ class StreamsPage(QWidget):
                         f"  ·  ветка: {size.get('file_count', 0)} файлов / {self._format_size(size.get('branch_bytes', 0))}"
                     )
             item = QListWidgetItem(line)
+            tooltip_parts = []
+            if readiness.get("message"):
+                tooltip_parts.append(str(readiness["message"]))
             if size and size.get("error"):
-                item.setToolTip(str(size["error"]))
+                tooltip_parts.append(str(size["error"]))
             elif size:
-                item.setToolTip(
+                tooltip_parts.append(
                     f"Размер хранилища (оценка): {self._format_size(size.get('repo_size_kb', 0) * 1024)}\n"
                     f"Текущая ветка: {size.get('branch')} · {size.get('file_count', 0)} файлов · "
                     f"{self._format_size(size.get('branch_bytes', 0))}"
                 )
+            if tooltip_parts:
+                item.setToolTip("\n\n".join(tooltip_parts))
             self.list_widget.addItem(item)
         self.list_widget.setCurrentRow(min(selected, self.list_widget.count() - 1))
         self.status.setText(
             f"Дополнительных потоков: {len(records)}. Размеры можно обновить отдельно для каждого рабочего хранилища."
         )
+        self._update_actions(self.list_widget.currentRow())
+
+    def _selected_stream_id(self) -> str:
+        row = self.list_widget.currentRow()
+        if row <= 0:
+            return "main"
+        records = self._records()
+        index = row - 1
+        return str(records[index].get("id") or "") if index < len(records) else ""
+
+    def _selected_instruction_readiness(self) -> dict:
+        stream_id = self._selected_stream_id()
+        return self._instruction_readiness.get(stream_id, {
+            "status": "pending",
+            "message": "Публикация инструкций ещё не подтверждена.",
+        })
+
+    def _update_instruction_status_display(self) -> None:
+        readiness = self._selected_instruction_readiness()
+        state = str(readiness.get("status") or "pending")
+        self.instructions_status_label.setText(
+            f"Инструкции для выбранного потока: {readiness.get('message') or state}"
+        )
+        show_retry = state == "error" and not self._maintenance_busy
+        self.retry_instructions_button.setVisible(show_retry)
+        self.retry_instructions_button.setEnabled(show_retry)
+
+    def set_instruction_publication_pending(self) -> None:
+        records = [{"id": "main", "enabled": True}, *self._records()]
+        for record in records:
+            stream_id = str(record.get("id") or "main")
+            if record.get("enabled", True):
+                self._instruction_readiness[stream_id] = {
+                    "status": "pending",
+                    "message": "Публикация и проверка 9 файлов инструкций выполняется.",
+                }
+            else:
+                self._instruction_readiness[stream_id] = {
+                    "status": "disabled", "message": "Поток отключён.",
+                }
+        self.refresh()
+
+    def set_instruction_publication_result(self, result: dict) -> None:
+        rows = {
+            str(item.get("stream_id") or ""): item
+            for item in (result or {}).get("results", [])
+        }
+        records = [{"id": "main", "enabled": True}, *self._records()]
+        for record in records:
+            stream_id = str(record.get("id") or "main")
+            if not record.get("enabled", True):
+                self._instruction_readiness[stream_id] = {
+                    "status": "disabled", "message": "Поток отключён.",
+                }
+                continue
+            row = rows.get(stream_id)
+            if row and row.get("verified") is True:
+                count = int(row.get("verified_files") or 0)
+                version = str(row.get("instruction_version") or result.get("instruction_version") or "неизвестна")
+                self._instruction_readiness[stream_id] = {
+                    "status": "verified",
+                    "message": f"Готово: v{version}, проверено файлов: {count}.",
+                }
+            else:
+                reason = str((row or {}).get("error") or "Cloud Agent не вернул подтверждение публикации для этого потока.")
+                self._instruction_readiness[stream_id] = {
+                    "status": "error", "message": reason,
+                }
+        self.refresh()
+
+    def set_instruction_publication_failed(self, message: str) -> None:
+        records = [{"id": "main", "enabled": True}, *self._records()]
+        for record in records:
+            stream_id = str(record.get("id") or "main")
+            if record.get("enabled", True):
+                self._instruction_readiness[stream_id] = {
+                    "status": "error", "message": str(message),
+                }
+            else:
+                self._instruction_readiness[stream_id] = {
+                    "status": "disabled", "message": "Поток отключён.",
+                }
+        self.refresh()
+
+    def _retry_instruction_publication(self) -> None:
+        self.set_instruction_publication_pending()
+        self.retryInstructionsRequested.emit()
 
     def _update_actions(self, row: int) -> None:
-        self.edit_button.setEnabled(row > 0)
-        self.remove_button.setEnabled(row > 0)
+        self.edit_button.setEnabled(row > 0 and not self._maintenance_busy)
+        self.remove_button.setEnabled(row > 0 and not self._maintenance_busy)
         self.cleanup_button.setEnabled(row >= 0 and not self._maintenance_busy)
+        readiness = self._selected_instruction_readiness()
+        self.copy_button.setEnabled(
+            not self._maintenance_busy and readiness.get("status") == "verified"
+        )
+        self._update_instruction_status_display()
 
 
     @staticmethod
@@ -594,7 +726,9 @@ class StreamsPage(QWidget):
         self.add_button.setEnabled(not busy)
         self.edit_button.setEnabled(not busy and self.list_widget.currentRow() > 0)
         self.remove_button.setEnabled(not busy and self.list_widget.currentRow() > 0)
-        self.copy_button.setEnabled(not busy)
+        self.copy_button.setEnabled(
+            not busy and self._selected_instruction_readiness().get("status") == "verified"
+        )
         if message:
             self.status.setText(message)
 
@@ -712,6 +846,13 @@ class StreamsPage(QWidget):
         )
 
     def _copy_selected(self) -> None:
+        readiness = self._selected_instruction_readiness()
+        if readiness.get("status") != "verified":
+            QMessageBox.warning(
+                self, "Поток ещё не готов",
+                str(readiness.get("message") or "Публикация инструкций в GitHub ещё не подтверждена."),
+            )
+            return
         row = self.list_widget.currentRow()
         cloud = self.config.snapshot().get("cloud_agent", {})
         main_repository = str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
@@ -753,7 +894,7 @@ class StreamsPage(QWidget):
     def _save_records(self, records: list[dict]) -> None:
         self.config.save({"cloud_agent": {"streams": records}})
         self._storage_results.clear()
-        self.refresh()
+        self.set_instruction_publication_pending()
         self.streamsChanged.emit()
 
     def _dialog(self, stream: dict | None = None):
@@ -807,7 +948,11 @@ class StreamsPage(QWidget):
             QMessageBox.warning(self, 'Репозиторий создан', f"Приватный репозиторий {info['repository']} создан и привязан к потоку. Первичная загрузка шаблона завершилась с ошибкой: {result['error']}. Приложение повторит синхронизацию при следующем запуске.")
         else:
             written = len((info.get('workspace_sync') or {}).get('written') or [])
-            QMessageBox.information(self, 'Рабочий репозиторий создан', f"Создан приватный репозиторий {info['repository']} и загружен комплект Cloud Agent (файлов: {written}).")
+            QMessageBox.information(
+                self, 'Рабочий репозиторий создан',
+                f"Создан приватный репозиторий {info['repository']} и загружен общий шаблон Cloud Agent (файлов: {written}). "
+                "Инструкции для ChatGPT публикуются и проверяются отдельно. Параметры потока станут доступны для копирования после подтверждения всех файлов.",
+            )
     def _edit(self) -> None:
         row = self.list_widget.currentRow()
         if row <= 0:

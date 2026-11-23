@@ -740,3 +740,60 @@ def test_voice_events_use_full_width_rows_inside_scrollable_pages():
     assert "events_layout.addWidget(control)" in events
     assert "events_layout = QGridLayout(events_group)" not in events
     assert "self.tabs.addTab(_scrollable_page(voice_page, self.tabs), \"Голос\")" in source
+
+
+
+def test_stream_page_does_not_allow_copy_until_all_instructions_are_verified():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+    from PySide6.QtWidgets import QApplication
+    from app.ui.streams import StreamsPage
+
+    class ConfigStub:
+        @staticmethod
+        def snapshot():
+            return {
+                "cloud_agent": {
+                    "repository": "owner/main-queue",
+                    "branch": "main",
+                    "streams": [{
+                        "id": "stream_demo",
+                        "name": "Демо",
+                        "repository": "owner/demo-queue",
+                        "branch": "main",
+                        "enabled": True,
+                    }],
+                }
+            }
+
+    app = QApplication.instance() or QApplication([])
+    page = StreamsPage(ConfigStub())
+    assert not page.copy_button.isEnabled()
+
+    page.set_instruction_publication_result({
+        "instruction_version": "1.2.5",
+        "results": [{
+            "stream_id": "main", "status": "current", "verified": True, "verified_files": 9,
+        }, {
+            "stream_id": "stream_demo", "status": "published", "verified": True, "verified_files": 9,
+        }],
+    })
+    assert page.copy_button.isEnabled()
+
+    page.set_instruction_publication_pending()
+    assert not page.copy_button.isEnabled()
+
+    page.set_instruction_publication_result({
+        "results": [{
+            "stream_id": "main", "status": "error", "verified": False,
+            "error": "Не удалось прочитать START_HERE.md",
+        }, {
+            "stream_id": "stream_demo", "status": "error", "verified": False,
+            "error": "Нет доступа к репозиторию",
+        }],
+    })
+    assert not page.copy_button.isEnabled()
+    assert page.retry_instructions_button.isVisible()
+
+    page.close()
