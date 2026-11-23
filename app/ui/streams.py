@@ -279,93 +279,6 @@ class ServerComponentsSyncThread(QThread):
             self.completed.emit({"ok": False, "error": f"{type(exc).__name__}: {exc}", "results": []})
 
 
-class StreamPrimaryVerifyThread(QThread):
-    completed = Signal(object)
-
-    def __init__(self, token: str, repository: str, branch: str, parent=None):
-        super().__init__(parent)
-        self.token = str(token)
-        self.repository = str(repository)
-        self.branch = str(branch or "")
-
-    def run(self) -> None:
-        client = None
-        try:
-            client = GitHubClient(self.token, self.repository, self.branch or "main")
-            identity = client.verify()
-            if identity.get("private") is not True or not identity.get("can_write"):
-                raise RuntimeError("Нужен приватный репозиторий и разрешение Contents: Read and write.")
-            actual_branch = self.branch or str(identity.get("default_branch") or "main")
-            self.completed.emit({"ok": True, "branch": actual_branch})
-        except Exception as exc:
-            self.completed.emit({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
-        finally:
-            if client is not None:
-                client.close()
-
-
-class PollIntervalSlider(QWidget):
-    valueChanged = Signal(int)
-    sliderPressed = Signal()
-    sliderReleased = Signal()
-
-    MIN_SECONDS = 5
-    MAX_SECONDS = 3600
-    MAX_POSITION = POLL_SLIDER_STEPS
-
-    def __init__(self, seconds: int = 15, parent=None):
-        super().__init__(parent)
-        self.setObjectName("PollIntervalControl")
-        self.setToolTip("Интервал опроса рабочих хранилищ: от 5 секунд до 1 часа.")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(2, 5, 2, 5)
-        layout.setSpacing(2)
-        value_row = QHBoxLayout()
-        value_row.setContentsMargins(0, 0, 0, 0)
-        value_row.addStretch(1)
-        self.value_label = QLabel(format_poll_seconds(seconds))
-        self.value_label.setObjectName("PollIntervalValue")
-        value_row.addWidget(self.value_label)
-        layout.addLayout(value_row)
-        self.slider = QSlider(Qt.Orientation.Horizontal, self)
-        self.slider.setObjectName("PollIntervalSlider")
-        self.slider.setRange(0, self.MAX_POSITION)
-        self.slider.setTickPosition(QSlider.TickPosition.TicksBelow)
-        self.slider.setTickInterval(50)
-        self.slider.setMinimumHeight(46)
-        self.slider.setTracking(True)
-        layout.addWidget(self.slider)
-        endpoint_row = QHBoxLayout()
-        endpoint_row.setContentsMargins(1, 0, 1, 0)
-        minimum_label = QLabel("5 секунд")
-        minimum_label.setObjectName("PollIntervalEndpoint")
-        maximum_label = QLabel("1 час")
-        maximum_label.setObjectName("PollIntervalEndpoint")
-        endpoint_row.addWidget(minimum_label)
-        endpoint_row.addStretch(1)
-        endpoint_row.addWidget(maximum_label)
-        layout.addLayout(endpoint_row)
-        self.slider.valueChanged.connect(self._on_position_changed)
-        self.slider.sliderPressed.connect(self.sliderPressed)
-        self.slider.sliderReleased.connect(self.sliderReleased)
-        self.setValue(seconds)
-
-    def _on_position_changed(self, position: int) -> None:
-        seconds = poll_slider_position_to_seconds(position, self.MAX_POSITION)
-        self.value_label.setText(format_poll_seconds(seconds))
-        self.valueChanged.emit(seconds)
-
-    def value(self) -> int:
-        return poll_slider_position_to_seconds(self.slider.value(), self.MAX_POSITION)
-
-    def setValue(self, seconds: int) -> None:
-        self.slider.setValue(poll_seconds_to_slider_position(seconds, self.MAX_POSITION))
-        self.value_label.setText(format_poll_seconds(self.value()))
-
-    def isSliderDown(self) -> bool:
-        return self.slider.isSliderDown()
-
-
 class StreamEditDialog(QDialog):
     def __init__(self, stream: dict | None = None, parent=None):
         super().__init__(parent)
@@ -630,7 +543,7 @@ class StreamsPage(QWidget):
         )
         self.download_updater_button.clicked.connect(self.downloadUpdaterRequested.emit)
         self.sync_button = QPushButton("Синхронизировать рабочие репозитории")
-        self.sync_button.setToolTip("Обновить управляемые файлы и папки комплекта приложения во всех дополнительных потоках.")
+        self.sync_button.setToolTip("Обновить управляемые файлы и папки комплекта приложения во всех подключённых потоках.")
         self.sync_button.clicked.connect(self.syncRequested.emit)
         maintenance_row.addWidget(self.storage_button)
         maintenance_row.addWidget(self.cleanup_button)
