@@ -285,3 +285,20 @@ def test_stream_cleanup_plan_reports_active_jobs_and_preserves_service_markers()
     assert "running/active.json" in plan["paths"]
     assert "results/active.json" in plan["paths"]
     assert "inbox/.gitkeep" not in plan["paths"]
+
+
+def test_malformed_job_metadata_is_never_guessed_on_a_shared_branch():
+    class FakeClient:
+        def read_text(self, path):
+            return "{not-json", "sha"
+
+    entries = {"inbox/broken.json": {"type": "blob", "size": 12}}
+    ownership = read_stream_job_owners(FakeClient(), entries)
+    plan = build_stream_cleanup_plan(
+        entries,
+        stream_id="site_shop",
+        job_stream_ids=ownership,
+        shared_repository=True,
+    )
+    assert ownership == {"broken": "__unknown__"}
+    assert plan["paths"] == []
