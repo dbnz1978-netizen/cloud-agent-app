@@ -97,7 +97,7 @@ def test_workspace_sync_runs_in_background_from_streams_page():
     assert "class WorkspaceSyncThread(QThread):" in main
     assert "self.streams_page.syncRequested.connect(self._start_workspace_sync)" in main
     assert "def _start_workspace_sync(self) -> None:" in main
-    assert "worker = WorkspaceSyncThread(cloud_cfg, primary_token, self)" in main
+    assert 'worker = WorkspaceSyncThread(cloud_cfg, "", self)' in main
     assert "worker.start()" in main
     assert "self.sync_button.clicked.connect(self.syncRequested.emit)" in streams
     assert "Синхронизировать рабочие репозитории" in streams
@@ -775,6 +775,8 @@ def test_stream_page_does_not_allow_copy_until_all_instructions_are_verified():
 
     app = QApplication.instance() or QApplication([])
     page = StreamsPage(ConfigStub())
+    assert page.list_widget.count() == 1
+    assert "Основной поток" not in page.list_widget.item(0).text()
     assert not page.copy_button.isEnabled()
 
     page.set_instruction_publication_result({
