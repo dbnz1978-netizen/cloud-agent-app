@@ -18,6 +18,7 @@ from app.core.paths import APP_ROOT
 from app.cloud_agent.repository_locks import repository_write_lock
 from app.cloud_agent.repository_maintenance import build_completed_cleanup_plan, read_completed_job_stream_ids
 from app.core.secret_store import protect_secret, unprotect_secret
+from app.ui.help import help_icon
 
 
 class StreamRepositoryCreateThread(QThread):
@@ -351,6 +352,7 @@ class StreamEditDialog(QDialog):
 class StreamsPage(QWidget):
     streamsChanged = Signal()
     syncRequested = Signal()
+    busyChanged = Signal(bool)
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -393,10 +395,7 @@ class StreamsPage(QWidget):
         intro_title.setObjectName('CardTitle')
         intro_row.addWidget(intro_title)
         intro_row.addStretch(1)
-        help_button = QPushButton('?')
-        help_button.setObjectName('HelpIcon')
-        help_button.setFixedSize(28, 28)
-        help_button.setToolTip('У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: если он не задан, используется основной токен подключения. Токен обновления Cloud Agent отделён.')
+        help_button = help_icon('У каждого потока свои сайт, рабочее хранилище и ветка. Индивидуальный токен необязателен: если он не задан, используется основной токен подключения. Токен обновления приложения отделён от токенов потоков.', self)
         intro_row.addWidget(help_button)
         root.addLayout(intro_row)
         self.token_help_button = QPushButton('ⓘ Инструкция получения GitHub-токена')
@@ -423,7 +422,8 @@ class StreamsPage(QWidget):
         actions = QHBoxLayout(self.action_panel)
         actions.setContentsMargins(0, 7, 0, 0)
         actions.setSpacing(8)
-        self.copy_button = QPushButton("Копировать параметры потока")
+        self.copy_button = QPushButton("Параметры")
+        self.copy_button.setToolTip("Копировать параметры выбранного рабочего потока")
         self.copy_button.clicked.connect(self._copy_selected)
         self.add_button = QPushButton("Добавить поток")
         self.add_button.setProperty("primary", True)
@@ -443,20 +443,27 @@ class StreamsPage(QWidget):
 
         self.maintenance_panel = QWidget(self)
         self.maintenance_panel.setObjectName("StreamMaintenancePanel")
-        maintenance_actions = QHBoxLayout(self.maintenance_panel)
+        maintenance_actions = QVBoxLayout(self.maintenance_panel)
         maintenance_actions.setContentsMargins(0, 0, 0, 0)
-        maintenance_actions.setSpacing(8)
+        maintenance_actions.setSpacing(6)
+        maintenance_row = QHBoxLayout()
+        maintenance_row.setSpacing(8)
+        sync_row = QHBoxLayout()
+        sync_row.setSpacing(8)
         self.storage_button = QPushButton("Обновить размеры хранилищ")
         self.storage_button.clicked.connect(self._check_storage_sizes)
         self.cleanup_button = QPushButton("Очистить завершённые данные")
         self.cleanup_button.clicked.connect(self._preview_cleanup)
-        self.sync_button = QPushButton("Синхронизировать все рабочие репозитории")
-        self.sync_button.setToolTip("Обновить управляемые файлы и папки комплекта Cloud Agent во всех дополнительных потоках.")
+        self.sync_button = QPushButton("Синхронизировать рабочие репозитории")
+        self.sync_button.setToolTip("Обновить управляемые файлы и папки комплекта приложения во всех дополнительных потоках.")
         self.sync_button.clicked.connect(self.syncRequested.emit)
-        maintenance_actions.addWidget(self.storage_button)
-        maintenance_actions.addWidget(self.cleanup_button)
-        maintenance_actions.addWidget(self.sync_button)
-        maintenance_actions.addStretch(1)
+        maintenance_row.addWidget(self.storage_button)
+        maintenance_row.addWidget(self.cleanup_button)
+        maintenance_row.addStretch(1)
+        sync_row.addWidget(self.sync_button)
+        sync_row.addStretch(1)
+        maintenance_actions.addLayout(maintenance_row)
+        maintenance_actions.addLayout(sync_row)
         self.storage_button.setMinimumHeight(36)
         self.cleanup_button.setMinimumHeight(36)
         self.sync_button.setMinimumHeight(36)
@@ -578,7 +585,9 @@ class StreamsPage(QWidget):
         return targets
 
     def _set_maintenance_busy(self, busy: bool, message: str = "") -> None:
-        self._maintenance_busy = bool(busy)
+        busy = bool(busy)
+        self._maintenance_busy = busy
+        self.busyChanged.emit(busy)
         self.storage_button.setEnabled(not busy)
         self.cleanup_button.setEnabled(not busy and self.list_widget.currentRow() >= 0)
         self.sync_button.setEnabled(not busy)

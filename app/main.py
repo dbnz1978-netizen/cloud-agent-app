@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressDialog, QProgressBar, QPushButton,
     QSystemTrayIcon, QVBoxLayout, QWidget, QGroupBox, QSlider, QHBoxLayout,
     QFrame, QStackedWidget, QButtonGroup, QTabWidget, QGridLayout, QInputDialog,
+    QScrollArea,
 )
 
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
@@ -224,6 +225,19 @@ def run_repository_sync(client: GitHubClient, parent=None, *, allow_delete_promp
     )
 
 
+def _scrollable_page(widget: QWidget, parent=None) -> QScrollArea:
+    """Give each page a vertical escape path instead of clipping content on short windows."""
+    area = QScrollArea(parent)
+    area.setObjectName("ScrollablePage")
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    widget.setMinimumWidth(0)
+    area.setWidget(widget)
+    return area
+
+
 class PollIntervalSlider(QWidget):
     """Fluent-styled logarithmic poll interval slider (5 seconds to 1 hour)."""
 
@@ -406,7 +420,7 @@ class SettingsDialog(QDialog):
         self.setup_progress.hide()
         connection_layout.addWidget(self.setup_progress)
         connection_layout.addStretch(1)
-        self.tabs.addTab(connection_page, "Подключение")
+        self.tabs.addTab(_scrollable_page(connection_page, self.tabs), "Подключение")
 
         voice_page = QWidget()
         voice_layout = QVBoxLayout(voice_page)
@@ -482,20 +496,20 @@ class SettingsDialog(QDialog):
         self._update_speech_rate_label(self.speech_rate.value())
         rate_row.addWidget(self.speech_rate, 1)
         rate_row.addWidget(self.speech_rate_label)
+        rate_row.addWidget(help_icon("0 — обычная скорость; отрицательные значения замедляют речь, положительные ускоряют. Используется установленный голос Windows.", self))
         speech_layout.addLayout(rate_row)
 
         self.speech_test_button = QPushButton("Проверить голос")
         self.speech_test_button.setProperty("primary", True)
         self.speech_test_button.clicked.connect(self._test_speech)
         speech_layout.addWidget(self.speech_test_button, 0, Qt.AlignmentFlag.AlignLeft)
-        speech_layout.addWidget(help_icon("0 — обычная скорость; отрицательные значения замедляют речь, положительные ускоряют. Используется установленный голос Windows.", self), 0, Qt.AlignmentFlag.AlignRight)
         self.speech_enabled.toggled.connect(
             lambda enabled: [control.setEnabled(enabled) for control in (*event_controls.values(), self.speech_volume, self.speech_rate)]
         )
         self.speech_enabled.toggled.emit(self.speech_enabled.isChecked())
         voice_layout.addWidget(speech_group)
         voice_layout.addStretch(1)
-        self.tabs.addTab(voice_page, "Голос")
+        self.tabs.addTab(_scrollable_page(voice_page, self.tabs), "Голос")
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
@@ -1023,6 +1037,8 @@ class MainWindow(QMainWindow):
         self._instructions_publish_thread: InstructionsPublishThread | None = None
         self._workspace_sync_busy = False
         self._workspace_sync_thread: WorkspaceSyncThread | None = None
+        self._streams_maintenance_busy = False
+        self._update_token_check_busy = False
         self._update_check_busy = False
         self._update_download_busy = False
         self._restart_poll_timer: QTimer | None = None
@@ -1033,8 +1049,19 @@ class MainWindow(QMainWindow):
         self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)
         self.statistics = AgentStatistics()
         self.setWindowTitle("Cloud Agent")
-        self.setMinimumSize(900, 620)
-        self.resize(1180, 790)
+        screen = QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else None
+        if area is not None:
+            minimum_width = max(1, min(1024, area.width()))
+            minimum_height = max(1, min(700, area.height()))
+            self.setMinimumSize(minimum_width, minimum_height)
+            self.resize(
+                min(1180, max(minimum_width, int(area.width() * 0.88))),
+                min(790, max(minimum_height, int(area.height() * 0.88))),
+            )
+        else:
+            self.setMinimumSize(1024, 700)
+            self.resize(1180, 790)
         self.setWindowIcon(QIcon(str(resource_path("sandbox", "sandbox.ico"))))
         self.theme = str(config.snapshot().get("appearance", {}).get("theme") or "light")
         if self.theme not in {"light", "dark"}:
@@ -1043,9 +1070,16 @@ class MainWindow(QMainWindow):
 
         shell = QWidget(self)
         shell.setObjectName("AppShell")
-        shell_layout = QHBoxLayout(shell)
+        shell_layout = QVBoxLayout(shell)
         shell_layout.setContentsMargins(0, 0, 0, 0)
         shell_layout.setSpacing(0)
+        self.activity_line = TopActivityLine(self.theme)
+        shell_layout.addWidget(self.activity_line)
+
+        content = QWidget(shell)
+        content_layout = QHBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
 
         sidebar = QWidget()
         sidebar.setObjectName("Sidebar")
@@ -1110,7 +1144,7 @@ class MainWindow(QMainWindow):
         main_pane.setObjectName("MainPane")
         main_layout = QVBoxLayout(main_pane)
         main_layout.setContentsMargins(30, 24, 30, 24)
-        main_layout.setSpacing(22)
+        main_layout.setSpacing(18)
 
         header = QHBoxLayout()
         header.setSpacing(8)
@@ -1133,9 +1167,6 @@ class MainWindow(QMainWindow):
         self._update_theme_button()
         main_layout.addLayout(header)
 
-        self.activity_line = TopActivityLine(self.theme)
-        main_layout.addWidget(self.activity_line)
-
         self.pages = QStackedWidget()
         main_layout.addWidget(self.pages, 1)
         self._build_overview_page()
@@ -1146,8 +1177,9 @@ class MainWindow(QMainWindow):
         self._build_agents_page()
         self._build_update_page()
 
-        shell_layout.addWidget(sidebar)
-        shell_layout.addWidget(main_pane, 1)
+        content_layout.addWidget(sidebar)
+        content_layout.addWidget(main_pane, 1)
+        shell_layout.addWidget(content, 1)
         self.setCentralWidget(shell)
 
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
@@ -1309,7 +1341,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(actions)
 
         layout.addStretch(1)
-        self.pages.addWidget(page)
+        self.pages.addWidget(_scrollable_page(page, self.pages))
 
     def _build_github_page(self) -> None:
         page = QWidget()
@@ -1396,13 +1428,18 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(self.github_save_button, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(card)
         layout.addStretch(1)
-        self.pages.addWidget(page)
+        self.pages.addWidget(_scrollable_page(page, self.pages))
 
     def _build_streams_page(self) -> None:
         self.streams_page = StreamsPage(self.config, self)
         self.streams_page.streamsChanged.connect(self._on_streams_changed)
         self.streams_page.syncRequested.connect(self._start_workspace_sync)
-        self.pages.addWidget(self.streams_page)
+        self.streams_page.busyChanged.connect(self._on_streams_busy_changed)
+        self.pages.addWidget(_scrollable_page(self.streams_page, self.pages))
+
+    def _on_streams_busy_changed(self, busy: bool) -> None:
+        self._streams_maintenance_busy = bool(busy)
+        self._refresh_global_operation()
 
     def _on_streams_changed(self) -> None:
         self._request_agent_restart()
@@ -1419,8 +1456,11 @@ class MainWindow(QMainWindow):
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(24, 22, 24, 22)
         card_layout.setSpacing(14)
-        card_layout.addWidget(self._make_label("Голосовые уведомления Windows", "CardTitle"))
-        card_layout.addWidget(help_icon("Настройки доступны прямо на этой странице. Изменения применяются после нажатия «Сохранить».", self), 0, Qt.AlignmentFlag.AlignRight)
+        voice_heading = QHBoxLayout()
+        voice_heading.addWidget(self._make_label("Голосовые уведомления Windows", "CardTitle"))
+        voice_heading.addStretch(1)
+        voice_heading.addWidget(help_icon("Настройки доступны прямо на этой странице. Изменения применяются после нажатия «Сохранить».", self))
+        card_layout.addLayout(voice_heading)
 
         speech_cfg = self.config.snapshot().get("speech", {})
         self.voice_enabled = QCheckBox("Включить голосовые уведомления")
@@ -1428,9 +1468,8 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(self.voice_enabled)
 
         events_group = QGroupBox("Какие события озвучивать")
-        events_layout = QGridLayout(events_group)
-        events_layout.setHorizontalSpacing(22)
-        events_layout.setVerticalSpacing(10)
+        events_layout = QVBoxLayout(events_group)
+        events_layout.setSpacing(8)
         event_defs = [
             ("receive", "Получение нового задания и файлов"),
             ("send", "Успешная отправка результатов"),
@@ -1445,7 +1484,7 @@ class MainWindow(QMainWindow):
             control = QCheckBox(label_text)
             control.setChecked(bool(speech_cfg.get(key, True)))
             self.voice_event_controls[key] = control
-            events_layout.addWidget(control, index // 2, index % 2)
+            events_layout.addWidget(control)
         card_layout.addWidget(events_group)
 
         volume_group = QGroupBox("Громкость и скорость")
@@ -1490,12 +1529,12 @@ class MainWindow(QMainWindow):
         self._update_voice_rate_label(self.voice_rate_slider.value())
         rate_row.addWidget(self.voice_rate_slider, 1)
         rate_row.addWidget(self.voice_rate_value)
+        rate_row.addWidget(help_icon("0 — обычная скорость. Отрицательные значения замедляют речь, положительные ускоряют. Используется встроенный голос Windows.", self))
         volume_layout.addLayout(rate_row)
         card_layout.addWidget(volume_group)
 
         self.voice_enabled.toggled.connect(self._set_voice_controls_enabled)
         self._set_voice_controls_enabled(self.voice_enabled.isChecked())
-        card_layout.addWidget(help_icon("0 — обычная скорость. Отрицательные значения замедляют речь, положительные ускоряют. Используется встроенный голос Windows.", self), 0, Qt.AlignmentFlag.AlignRight)
 
         action_row = QHBoxLayout()
         self.voice_test_button = QPushButton("Проверить голос")
@@ -1513,7 +1552,7 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(card)
         layout.addStretch(1)
-        self.pages.addWidget(page)
+        self.pages.addWidget(_scrollable_page(page, self.pages))
 
     def _set_voice_controls_enabled(self, enabled: bool) -> None:
         for control in getattr(self, "voice_event_controls", {}).values():
@@ -1577,7 +1616,7 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(open_log_button, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(card)
         layout.addStretch(1)
-        self.pages.addWidget(page)
+        self.pages.addWidget(_scrollable_page(page, self.pages))
 
 
     def _build_update_page(self) -> None:
@@ -1686,7 +1725,7 @@ class MainWindow(QMainWindow):
         self._refresh_update_token_state()
 
         layout.addStretch(1)
-        self.pages.addWidget(page)
+        self.pages.addWidget(_scrollable_page(page, self.pages))
 
     def _refresh_instruction_cache_status(self, status_message: str | None = None) -> None:
         cache_root = APP_ROOT / "instructions_cache"
@@ -1760,6 +1799,7 @@ class MainWindow(QMainWindow):
             return
 
         self._instructions_sync_busy = True
+        self._refresh_global_operation()
         if hasattr(self, "instructions_check_button"):
             self.instructions_check_button.setEnabled(False)
         if hasattr(self, "instructions_progress"):
@@ -1900,6 +1940,7 @@ class MainWindow(QMainWindow):
             logging.warning('Could not read primary token for workspace sync: %s', exc)
             primary_token = ''
         self._workspace_sync_busy = True
+        self._refresh_global_operation()
         worker = WorkspaceSyncThread(cloud_cfg, primary_token, self)
         worker.synced.connect(self._on_workspace_sync_succeeded)
         worker.failed.connect(self._on_workspace_sync_failed)
@@ -1982,6 +2023,7 @@ class MainWindow(QMainWindow):
         worker.finished.connect(self._agent_finished)
         self.agent_thread = worker
         self._agent_starting = True
+        self._refresh_global_operation()
         self.agent_progress.show()
         self.status_label.setText("Подключаюсь к рабочему хранилищу и запускаю локальную песочницу…")
         self.sidebar_status.setText("Подключение…")
@@ -2267,6 +2309,8 @@ class MainWindow(QMainWindow):
             self._sync_busy or self._github_busy or self._agent_job_busy
             or self._agent_starting or self._update_check_busy or self._update_download_busy
             or self._instructions_sync_busy or self._instructions_publish_busy
+            or self._workspace_sync_busy or self._streams_maintenance_busy
+            or self._update_token_check_busy
         )
         indicator = getattr(self, "activity_line", None)
         if indicator is not None:
@@ -2453,6 +2497,8 @@ class MainWindow(QMainWindow):
             return
         self.update_token_check_button.setEnabled(False)
         self.update_token_status.setText("Проверяю ключ доступа к источнику обновлений…")
+        self._update_token_check_busy = True
+        self._refresh_global_operation()
         worker = UpdateTokenCheckThread(token, self)
         worker.checked.connect(self._on_update_token_check_succeeded)
         worker.failed.connect(self._on_update_token_check_failed)
@@ -2472,7 +2518,9 @@ class MainWindow(QMainWindow):
 
     def _on_update_token_check_finished(self) -> None:
         self._update_token_check_thread = None
+        self._update_token_check_busy = False
         self.update_token_check_button.setEnabled(True)
+        self._refresh_global_operation()
 
     def _remove_update_access_token(self) -> None:
         if self._update_check_busy or self._update_download_busy or self._update_token_check_thread is not None:
@@ -2516,6 +2564,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Токен не настроен", "Вставь Fine-grained Token с доступом Contents: Read-only и сохрани его.")
             return
         self._update_check_busy = True
+        self._refresh_global_operation()
         self.update_check_button.setEnabled(False)
         self.update_progress.show()
         self.update_status_label.setText("Проверяю манифест обновлений…")
@@ -2562,6 +2611,7 @@ class MainWindow(QMainWindow):
         self.update_progress.hide()
         self.update_check_button.setEnabled(not self._update_download_busy)
         self._update_check_thread = None
+        self._refresh_global_operation()
 
     def install_available_update(self) -> None:
         result = self._latest_update_result
@@ -2575,7 +2625,10 @@ class MainWindow(QMainWindow):
         if not token:
             QMessageBox.information(self, "Токен не настроен", "Сначала добавь токен доступа к обновлениям.")
             return
-        if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy or self._instructions_publish_busy or self._workspace_sync_busy:
+        if (self._sync_busy or self._github_busy or self._agent_job_busy
+                or self._instructions_sync_busy or self._instructions_publish_busy
+                or self._workspace_sync_busy or self._streams_maintenance_busy
+                or self._update_token_check_busy):
             QMessageBox.information(
                 self, "Cloud Agent занят",
                 "Дождись завершения текущего задания, проверки подключения или синхронизации. Затем повтори установку.",
@@ -2596,6 +2649,7 @@ class MainWindow(QMainWindow):
             return
 
         self._update_download_busy = True
+        self._refresh_global_operation()
         self.update_check_button.setEnabled(False)
         self.update_install_button.setEnabled(False)
         self.update_progress.setRange(0, 1000)
@@ -2716,6 +2770,7 @@ class MainWindow(QMainWindow):
     def _on_update_download_thread_finished(self) -> None:
         worker = self._update_download_thread
         self._update_download_busy = False
+        self._refresh_global_operation()
         self.update_progress.hide()
         self.update_progress.setRange(0, 0)
         self.update_progress.setTextVisible(False)
@@ -2733,7 +2788,7 @@ class MainWindow(QMainWindow):
 
     def _build_agents_page(self) -> None:
         self.agents_page = AgentsPage(self.config, self)
-        self.pages.addWidget(self.agents_page)
+        self.pages.addWidget(_scrollable_page(self.agents_page, self.pages))
 
     def open_log(self) -> None:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -2755,6 +2810,7 @@ class MainWindow(QMainWindow):
         self._restart_poll_attempts = 0
         worker.stop_event.set()
         self._agent_starting = True
+        self._refresh_global_operation()
         self.agent_progress.show()
         self.status_label.setText("Подключение сохранено. Ожидаю безопасного завершения текущего задания перед перезапуском…")
         self.sidebar_status.setText("Перезапуск…")

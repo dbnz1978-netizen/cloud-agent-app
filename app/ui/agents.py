@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -29,6 +30,8 @@ from PySide6.QtWidgets import (
     QWidget,
     QTableWidget,
     QHeaderView,
+    QStyle,
+    QScrollArea,
 )
 
 from app.core.agents import (
@@ -56,8 +59,17 @@ class AgentEditDialog(QDialog):
         super().__init__(parent)
         self.agent = deepcopy(agent or {})
         self.setWindowTitle("Изменение агента" if agent else "Создание агента")
-        self.setMinimumSize(780, 820)
-        self.resize(900, 920)
+        screen = QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else None
+        if area is not None:
+            self.setMinimumSize(min(780, area.width()), min(660, area.height()))
+            self.resize(
+                min(900, max(min(780, area.width()), int(area.width() * 0.88))),
+                min(920, max(min(660, area.height()), int(area.height() * 0.88))),
+            )
+        else:
+            self.setMinimumSize(780, 660)
+            self.resize(900, 920)
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         self._auto_id = not bool(agent)
         self._created_secret_refs: list[str] = []
@@ -71,13 +83,25 @@ class AgentEditDialog(QDialog):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(12)
 
+        body = QWidget(self)
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(12)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
+
         intro = QLabel(
             "На этой странице задаются роль специалиста, правила работы и его локальные секреты. "
             "Настоящие ключи остаются только на этом компьютере и не передаются внешним сервисам."
         )
         intro.setWordWrap(True)
         intro.setObjectName("PageSubtitle")
-        root.addWidget(intro)
+        body_layout.addWidget(intro)
 
         identity = QGroupBox("Основная информация")
         form = QFormLayout(identity)
@@ -111,7 +135,7 @@ class AgentEditDialog(QDialog):
 
         self.name_input.textChanged.connect(self._suggest_id)
         self.id_input.textEdited.connect(self._lock_id)
-        root.addWidget(identity)
+        body_layout.addWidget(identity)
 
         instructions_group = QGroupBox("Инструкция для помощника")
         instructions_layout = QVBoxLayout(instructions_group)
@@ -132,7 +156,7 @@ class AgentEditDialog(QDialog):
         note.setWordWrap(True)
         note.setObjectName("PageSubtitle")
         instructions_layout.addWidget(note)
-        root.addWidget(instructions_group, 1)
+        body_layout.addWidget(instructions_group, 1)
 
         secrets_group = QGroupBox("Секреты агента — только на этом компьютере")
         secrets_group.setObjectName("AgentSecretsGroup")
@@ -186,7 +210,7 @@ class AgentEditDialog(QDialog):
         secret_actions.addWidget(add_secret)
         secret_actions.addStretch(1)
         secrets_layout.addLayout(secret_actions)
-        root.addWidget(secrets_group)
+        body_layout.addWidget(secrets_group)
 
         for item in self.agent.get("secrets", []):
             if isinstance(item, dict):
@@ -361,7 +385,12 @@ class AgentsPage(QWidget):
         self.list_widget.currentRowChanged.connect(self._update_actions)
         root.addWidget(self.list_widget, 1)
 
-        actions = QHBoxLayout()
+        actions = QVBoxLayout()
+        actions.setSpacing(6)
+        primary_actions = QHBoxLayout()
+        primary_actions.setSpacing(6)
+        secondary_actions = QHBoxLayout()
+        secondary_actions.setSpacing(6)
         self.add_button = QPushButton("Добавить агента")
         self.add_button.setProperty("primary", True)
         self.add_button.clicked.connect(self._add)
@@ -369,23 +398,45 @@ class AgentsPage(QWidget):
         self.edit_button.clicked.connect(self._edit)
         self.toggle_button = QPushButton("Отключить")
         self.toggle_button.clicked.connect(self._toggle)
-        self.remove_button = QPushButton("Удалить")
+        self.remove_button = QPushButton()
+        self.remove_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon))
+        self.remove_button.setFixedSize(38, 38)
+        self.remove_button.setToolTip("Удалить агента")
+        self.remove_button.setAccessibleName("Удалить агента")
         self.remove_button.clicked.connect(self._remove)
-        self.open_code_button = QPushButton("Открыть код агента")
+        self.open_code_button = QPushButton("Код")
+        self.open_code_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
+        self.open_code_button.setToolTip("Открыть локальную папку с кодом агента")
         self.open_code_button.clicked.connect(self._open_code_folder)
-        self.copy_button = QPushButton("Копировать инструкцию")
+        self.copy_button = QPushButton("Инструкция")
+        self.copy_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
+        self.copy_button.setToolTip("Копировать инструкцию агента для диалога")
         self.copy_button.clicked.connect(self._copy_prompt)
-        self.export_button = QPushButton("Экспорт")
-        self.export_button.setToolTip("Сохранить выбранного агента в файл .cagent без ключей и паролей")
+        self.export_button = QPushButton()
+        self.export_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
+        self.export_button.setFixedSize(38, 38)
+        self.export_button.setToolTip("Экспортировать агента в файл .cagent без ключей и паролей")
+        self.export_button.setAccessibleName("Экспорт агента")
         self.export_button.clicked.connect(self._export)
-        self.import_button = QPushButton("Импорт")
-        self.import_button.setToolTip("Установить агента из файла .cagent")
+        self.import_button = QPushButton()
+        self.import_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
+        self.import_button.setFixedSize(38, 38)
+        self.import_button.setToolTip("Импортировать агента из файла .cagent")
+        self.import_button.setAccessibleName("Импорт агента")
         self.import_button.clicked.connect(self._import)
-        for button in (self.add_button, self.edit_button, self.toggle_button, self.remove_button, self.open_code_button, self.copy_button):
-            actions.addWidget(button)
-        actions.addStretch(1)
-        actions.addWidget(self.export_button)
-        actions.addWidget(self.import_button)
+        for button in (self.add_button, self.edit_button, self.toggle_button):
+            button.setMinimumHeight(38)
+            primary_actions.addWidget(button)
+        primary_actions.addStretch(1)
+        for button in (self.open_code_button, self.copy_button):
+            button.setMinimumHeight(38)
+            secondary_actions.addWidget(button)
+        secondary_actions.addStretch(1)
+        for button in (self.remove_button, self.export_button, self.import_button):
+            button.setIconSize(QSize(18, 18))
+            secondary_actions.addWidget(button)
+        actions.addLayout(primary_actions)
+        actions.addLayout(secondary_actions)
         root.addLayout(actions)
 
         self.status = QLabel()

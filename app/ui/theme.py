@@ -71,7 +71,7 @@ def stylesheet(theme: str = "light") -> str:
     QFrame#HeroCard {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 18px; }}
     QFrame#SoftCard {{ background: {p['surface_alt']}; border: 1px solid {p['border']}; border-radius: 12px; }}
     QFrame#WarningCard {{ background: {p['warning_soft']}; border: 1px solid {p['warning']}; border-radius: 12px; }}
-    QPushButton#HelpIcon {{ min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; border-radius: 13px; border: 1px solid {p['border']}; background: {p['surface_alt']}; color: {p['muted']}; font-weight: 700; }}
+    QPushButton#HelpIcon {{ min-width: 18px; max-width: 18px; min-height: 18px; max-height: 18px; border-radius: 9px; border: 1px solid {p['border']}; background: {p['surface_alt']}; color: {p['muted']}; padding: 0; margin: 0; font-size: 8pt; font-weight: 700; text-align: center; }}
     QPushButton#HelpIcon:hover {{ border-color: {p['accent']}; color: {p['accent']}; background: {p['accent_soft']}; }}
     QPushButton#LinkButton {{ background: transparent; border: 0; color: {p['accent']}; text-align: left; padding: 4px 2px; }}
     QPushButton#LinkButton:hover {{ color: {p['accent_hover']}; text-decoration: underline; }}
@@ -109,6 +109,8 @@ def stylesheet(theme: str = "light") -> str:
     QTabBar::tab {{ background: {p['surface_alt']}; color: {p['muted']}; padding: 10px 18px; margin-right: 4px; border-top-left-radius: 8px; border-top-right-radius: 8px; }}
     QTabBar::tab:selected {{ background: {p['surface']}; color: {p['accent']}; font-weight: 650; }}
     QScrollArea {{ border: 0; background: transparent; }}
+    QScrollArea#ScrollablePage {{ border: 0; background: transparent; }}
+    QScrollArea#ScrollablePage > QWidget > QWidget {{ background: transparent; }}
     QScrollBar:vertical {{ background: transparent; width: 7px; margin: 3px 2px; }}
     QScrollBar:horizontal {{ background: transparent; height: 7px; margin: 2px 3px; }}
     QScrollBar::handle:vertical {{ background: {p['border']}; border-radius: 3px; min-height: 26px; margin: 0; }}
