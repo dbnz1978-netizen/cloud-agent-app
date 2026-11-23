@@ -429,7 +429,7 @@ def test_additional_site_without_any_handler_key_is_explicitly_blocked():
     assert "не настроен" in stream["handler_config_error"]
 
 
-def test_stream_normalization_preserves_independent_updater_key():
+def test_stream_normalization_migrates_legacy_updater_key_to_single_site_key():
     encoded = base64.b64encode(b"updater.example").decode("ascii")
     updater_key = f"{'d' * 64}.{encoded}.{'e' * 64}"
     config = _cloud_config([{
@@ -442,5 +442,7 @@ def test_stream_normalization_preserves_independent_updater_key():
         item for item in normalize_stream_records(config)
         if item["id"] == "site_updater"
     )
-    assert record["updater_key_enc"]
-    assert record["updater_key_enc"] != updater_key
+    assert record["site_key_enc"]
+    assert unprotect_secret(record["site_key_enc"]) == updater_key
+    assert "updater_key_enc" not in record
+    assert "handler_key_enc" not in record
