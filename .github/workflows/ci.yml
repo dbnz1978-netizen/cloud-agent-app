@@ -111,6 +111,11 @@ jobs:
               throw "Required app/update component missing: $relative"
             }
           }
+          $componentRoot = Join-Path $portable '_internal/server_components/dch_site_handler'
+          python scripts/validate_server_component_bundle.py --root $componentRoot
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The portable build does not contain the complete, checksum-verified Cloud Agent PHP bundle'
+          }
           $forbidden = @('config.json', 'data', 'files', 'backups', 'cache', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json', 'sandbox/python', 'sandbox/libs', 'sandbox/browser')
           foreach ($relative in $forbidden) {
             if (Test-Path (Join-Path $portable $relative)) {

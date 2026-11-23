@@ -20,6 +20,14 @@ dch_component_files = (
     "handler/allowed_site_paths.example.json",
     "handler/README_handler_storage.txt",
     "updater/dch-updater.php",
+    # The old root endpoint files are retained as a one-time bridge for
+    # websites whose updater still speaks the v1 three-file protocol.
+    "compat/handler.php",
+    "compat/handler_security.php",
+    "compat/dch-updater.php",
+    "legacy/handler.php",
+    "legacy/handler_security.php",
+    "legacy/dch-updater.php",
     "docs/API_V2_RU.md",
     "docs/INSTALL_HOSTING_RU.md",
     "docs/API_V2_CONTRACT_RU.md",
