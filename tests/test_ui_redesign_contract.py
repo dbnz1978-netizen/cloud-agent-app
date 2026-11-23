@@ -39,15 +39,16 @@ def test_main_window_keeps_core_actions_and_adds_navigation_theme_toggle():
         assert item in source
 
 
-def test_settings_dialog_preserves_github_and_speech_controls_in_tabs():
-    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
-    for item in [
-        "class SettingsDialog(QDialog):", "self.tabs.addTab(_scrollable_page(connection_page, self.tabs), \"Подключение\")",
-        "self.tabs.addTab(_scrollable_page(voice_page, self.tabs), \"Голос\")", "self.github_token",
-        "self.repository_input", "self.speech_rate", "self.speech_volume",
-        "self._save_and_accept", "self.speech.test(volume=self.speech_volume.value(), rate=self.speech_rate.value())",
-    ]:
-        assert item in source
+def test_connection_configuration_is_only_available_under_streams():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    assert '("Подключение", "sync")' not in main
+    assert "class SettingsDialog" not in main
+    assert "class StreamEditDialog" in streams
+    assert "class PollIntervalSlider" in streams
+    assert "self._dialog(primary=True)" in streams
+    assert '("Потоки", "streams")' in main
 
 
 def test_appearance_theme_is_persisted_in_default_config():
@@ -71,19 +72,22 @@ def test_sandbox_page_removed_and_voice_settings_are_inline_and_persisted():
         assert item in source
 
 
-def test_github_fields_are_visible_on_page_and_verified_in_worker():
-    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
-    for item in [
-        "self.github_repository_input = QLineEdit",
-        "self.github_branch_input = QLineEdit",
-        "self.github_token_input = QLineEdit",
-        "self.github_host_key_input = QLineEdit",
-        "self.github_save_button.clicked.connect(self._save_github_connection)",
-        "save_key(SANDBOX_ROOT / \"sbx_config.json\", str(pending[\"host_key\"]), str(pending[\"host_domain\"]))",
-        "class GitHubVerifyThread(QThread):",
-        "self._github_verify_thread.start()",
-    ]:
-        assert item in source
+def test_github_and_optional_hosting_fields_live_in_stream_editor():
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    assert "class StreamPrimaryVerifyThread(QThread):" in streams
+    assert "self.token_input" in streams
+    assert "self.repository_input" in streams
+    assert "self.site_input" in streams
+    assert "self.site_key_input" in streams
+    assert "Необязательно — https://example.ru" in streams
+    assert "Необязательно — единый ключ из updater.php" in streams
+    assert "if not site_domain:" in streams
+    assert 'site_url = f"https://{key_domain}"' in streams
+    assert "class SettingsDialog" not in main
+    assert "def _build_github_page" not in main
+    assert "def _save_github_connection" not in main
 
 
 def test_sync_runs_in_background_and_guards_duplicate_or_exit_during_upload():
@@ -159,17 +163,18 @@ def test_long_running_local_jobs_publish_phases_and_show_global_spinner():
     assert "self.operation_banner.setVisible(busy)" not in main_source
 
 
-def test_poll_interval_range_is_visible_and_persisted():
+def test_poll_interval_and_worker_count_are_saved_from_streams_page():
     root = Path(__file__).resolve().parents[1]
-    source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
     agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
-    assert "class PollIntervalSlider(QWidget)" in source
-    assert "MIN_SECONDS = 5" in source and "MAX_SECONDS = 3600" in source
-    assert '"poll_seconds": self.poll_interval_input.value()' in source
-    assert "self.poll_interval_input.sliderReleased.connect(self._save_poll_interval)" in source
-    assert "self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)" in source
-    assert "Сохранить интервал получения заданий" not in source
-    assert "QSpinBox" not in source
+    assert "class PollIntervalSlider(QWidget)" in streams
+    assert "MIN_SECONDS = 5" in streams and "MAX_SECONDS = 3600" in streams
+    assert '"poll_seconds": value' in streams
+    assert 'self.poll_interval_input.valueChanged.connect' in streams
+    assert 'self.poll_interval_save_timer.timeout.connect(self._save_poll_interval)' in streams
+    assert 'self.config.save({"cloud_agent": {"max_concurrent_jobs": self.worker_slider.value()}})' in streams
+    assert "Сохранить интервал получения заданий" not in streams
+    assert "QSpinBox" not in streams
     assert "normalize_poll_seconds(cloud_cfg.get(\"poll_seconds\", 15))" in agent
 
 
@@ -394,7 +399,7 @@ def test_overview_removes_duplicate_executor_line_and_last_state_card():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     progress = (root / "app" / "ui" / "progress.py").read_text(encoding="utf-8")
-    overview = main.split("def _build_overview_page", 1)[1].split("def _build_github_page", 1)[0]
+    overview = main.split("def _build_overview_page", 1)[1].split("def _build_streams_page", 1)[0]
     assert '"Последнее состояние"' not in overview
     assert "overview_activity" not in main
     assert "activity_label" not in main
@@ -456,15 +461,18 @@ def test_agent_prompt_policy_is_explicit_opt_in_and_uses_live_catalog():
 
 
 
-def test_first_run_setup_keeps_repository_blank_and_offsets_tabs():
+def test_first_run_opens_without_connection_wizard_or_settings_migration():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
-    config = (root / "app" / "core" / "config.py").read_text(encoding="utf-8")
-    assert '"repository": ""' in config
-    setup = main.split("class SettingsDialog", 1)[1].split("class AgentThread", 1)[0]
-    assert "self.tabs.tabBar().setContentsMargins(19, 0, 0, 0)" in setup
-    assert 'self.repository_input.setPlaceholderText("например: организация/проект")' in setup
-    assert 'QLineEdit(str(cloud_cfg.get("repository") or APP_REPOSITORY))' not in setup
+    streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
+    assert "class SettingsDialog" not in main
+    assert "credentials_ready" not in main
+    assert "_prompt_startup_update_token(app, config) or" not in main
+    assert "migrate_legacy_secrets" not in main
+    assert "def _unlock_portable_vault" in main
+    assert "GitHub Token" in streams
+    assert "Добавить поток" in streams
+    assert "def _save_primary_stream" not in streams
 
 
 def test_agents_page_has_packaged_icon_and_updates_are_last():
@@ -799,27 +807,24 @@ def test_stream_page_does_not_allow_copy_until_all_instructions_are_verified():
     page.close()
 
 
-def test_hosted_component_updater_uses_one_key_and_a_wrapping_setup_instruction():
+def test_hosted_component_updater_is_optional_and_only_checks_configured_sites():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     streams = (root / "app" / "ui" / "streams.py").read_text(encoding="utf-8")
     bootstrap = (root / "app" / "sandbox" / "bootstrap.py").read_text(encoding="utf-8")
     manager = (root / "app" / "server_components" / "manager.py").read_text(encoding="utf-8")
-
-    assert 'form.addRow("Ключ хостинга", self.host_key)' in main
-    assert "HostingSetupHelpDialog" in main
-    assert "Инструкция первоначальной настройки хостинга" in main
-    assert "self.host_updater_key" not in main
-    assert "read_saved_updater_key" not in main
-    assert "class HostingSetupHelpDialog" in streams
-    assert "setWordWrap(True)" in streams.split("class HostingSetupHelpDialog", 1)[1].split("class StreamStorageCheckThread", 1)[0]
-    assert "self.site_key_input = QLineEdit()" in streams
+    assert "def _server_component_targets" in streams
+    assert "if hosting_key and domain:" in streams
+    assert "if configured == 0:" in streams
+    assert "ни в одном потоке не указан ключ хостинга" in streams
+    assert "HostingSetupHelpDialog" in streams
     assert "site_key_enc" in streams
     assert "self.updater_input" not in streams
     assert 'target.get("hosting_key")' in manager
     assert 'self._check_handler_api(domain, hosting_key' in manager
     assert "site_key_ref" in bootstrap
-    assert "updater_key_ref" in bootstrap  # read-only legacy migration fallback
+    assert "updater_key_ref" not in bootstrap
+    assert '("Подключение", "sync")' not in main
 
 
 def test_overview_progress_indicator_and_status_text_are_horizontally_responsive():
@@ -899,3 +904,14 @@ def test_overview_status_cards_use_larger_semantic_icons():
         assert f'"{icon}"' in spec
     assert "QSize(36, 36)" in main
     assert "QLabel#StatusCardIcon" in stylesheet("light")
+
+
+def test_input_field_focus_outlines_keep_consistent_geometry_in_both_themes():
+    for name in ("light", "dark"):
+        qss = stylesheet(name)
+        base = qss.split("QLineEdit,", 1)[1].split("}", 1)[0]
+        focus = qss.split("QLineEdit:focus", 1)[1].split("}", 1)[0]
+        assert "margin: 1px" in base
+        assert "border: 1px solid" in base
+        assert "margin: 1px" in focus
+        assert "border: 1px solid" in focus
