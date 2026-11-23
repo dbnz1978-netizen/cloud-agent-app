@@ -118,13 +118,13 @@ class SyncPlan:
         }
 
 
-def sync_workspace_to_streams(cloud_config: dict, primary_token: str, package_root: Path, backup_root: Path) -> dict[str, Any]:
+def sync_workspace_to_streams(cloud_config: dict, package_root: Path, backup_root: Path) -> dict[str, Any]:
     """Sync managed Cloud Agent files to every distinct configured stream repository."""
     from app.cloud_agent.repository_locks import repository_write_lock
     from app.cloud_agent.streams import resolve_runtime_streams
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
-    streams = resolve_runtime_streams(cloud_config, primary_token)
+    streams = resolve_runtime_streams(cloud_config)
     for stream in streams:
         repository = str(stream.get("repository") or "").strip()
         branch = str(stream.get("branch") or "").strip()
