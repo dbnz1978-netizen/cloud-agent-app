@@ -6,6 +6,7 @@ from app.cloud_agent.repository_maintenance import (
     read_completed_job_stream_ids,
     build_stream_cleanup_plan,
     read_stream_job_owners,
+    read_stream_managed_paths,
 )
 from app.core.statistics import AgentStatistics
 
@@ -169,12 +170,22 @@ def test_full_stream_cleanup_preserves_only_initial_service_skeleton_and_instruc
         "artifacts/old/report.pdf": {"type": "blob", "size": 400},
         "site/index.html": {"type": "blob", "size": 500},
         "config.json": {"type": "blob", "size": 600},
+        "package.json": {"type": "blob", "size": 90},
+        "docs/REPOSITORY_SYNC_RU.md": {"type": "blob", "size": 120},
+        "examples/job_template.json": {"type": "blob", "size": 130},
+        "prompts/README_RU.md": {"type": "blob", "size": 140},
     }
 
     plan = build_stream_cleanup_plan(
         entries,
         stream_id="site_shop",
         job_stream_ids={"queued": "site_shop", "old": "site_shop"},
+        managed_paths={
+            "package.json",
+            "docs/REPOSITORY_SYNC_RU.md",
+            "examples/job_template.json",
+            "prompts/README_RU.md",
+        },
     )
 
     assert set(plan["paths"]) == {
@@ -302,3 +313,34 @@ def test_malformed_job_metadata_is_never_guessed_on_a_shared_branch():
     )
     assert ownership == {"broken": "__unknown__"}
     assert plan["paths"] == []
+
+
+def test_stream_managed_paths_are_loaded_from_the_cloud_agent_manifest():
+    class FakeClient:
+        def read_text(self, path):
+            assert path == ".cloudagent/manifest.json"
+            return (
+                '{"schema":"cloud-agent-manifest/v1","managed_files":'
+                '{"package.json":"abc","docs/REPOSITORY_SYNC_RU.md":"def"}}',
+                "sha",
+            )
+
+    paths = read_stream_managed_paths(
+        FakeClient(),
+        {".cloudagent/manifest.json": {"type": "blob", "size": 100}},
+    )
+    assert paths == {"package.json", "docs/REPOSITORY_SYNC_RU.md"}
+
+
+def test_invalid_cloud_agent_manifest_stops_full_stream_cleanup():
+    import pytest
+
+    class FakeClient:
+        def read_text(self, path):
+            return '{"schema":"wrong","managed_files":{}}', "sha"
+
+    with pytest.raises(ValueError, match="манифеста"):
+        read_stream_managed_paths(
+            FakeClient(),
+            {".cloudagent/manifest.json": {"type": "blob", "size": 100}},
+        )
