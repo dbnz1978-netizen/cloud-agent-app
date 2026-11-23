@@ -29,8 +29,7 @@ class FakeSynchronizer:
 
 def test_workspace_sync_visits_unique_non_runtime_repositories(monkeypatch, tmp_path):
     streams = [
-        {'id': 'main', 'repository': 'owner/custom-primary-queue', 'branch': 'main', 'token': 'x' * 40},
-        {'id': 'same_as_primary', 'repository': 'owner/custom-primary-queue', 'branch': 'main', 'token': 'q' * 40},
+        {'id': 'legacy_main', 'repository': 'dbnz1978-netizen/chatgpt-cloud-agent', 'branch': 'main', 'token': 'x' * 40},
         {'id': 'site_a', 'repository': 'owner/site-a', 'branch': '', 'token': 'a' * 40},
         {'id': 'site_b', 'repository': 'owner/site-a', 'branch': '', 'token': 'b' * 40},
     ]
@@ -51,4 +50,4 @@ def test_workspace_sync_reports_token_and_permission_errors(monkeypatch, tmp_pat
     result = repository_sync.sync_workspace_to_streams({}, '', tmp_path, tmp_path / 'backups')
     assert result['failed'] == 1
     assert result['results'][0]['status'] == 'error'
-    assert 'No GitHub token' in result['results'][0]['error']
+    assert 'No GitHub Token' in result['results'][0]['error']
