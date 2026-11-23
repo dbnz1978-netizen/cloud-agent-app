@@ -828,43 +828,28 @@ class StreamsPage(QWidget):
         return f"{amount:.1f} ГиБ"
 
     def _targets(self) -> list[dict]:
-        cloud = self.config.snapshot().get("cloud_agent", {})
-        primary_repo = str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
-        primary_branch = str(cloud.get("branch") or "main")
-        primary_enc = str(cloud.get("token_enc") or "")
-        primary_token = ""
-        primary_error = ""
-        try:
-            primary_token = unprotect_secret(primary_enc).strip() if primary_enc else ""
-            if not primary_token:
-                primary_error = "Не настроен основной токен доступа."
-        except Exception as exc:
-            primary_error = f"Основной токен доступа не удалось прочитать: {exc}"
-        targets = [{
-            "id": "main", "name": "Основной поток",
-            "repository": primary_repo, "branch": primary_branch,
-            "token": primary_token, "target_error": primary_error,
-        }]
+        targets: list[dict] = []
         for record in self._records():
-            repository = str(record.get("repository") or primary_repo)
-            branch = str(record.get("branch") or (primary_branch if repository == primary_repo else ""))
-            encoded = str(record.get("token_enc") or "")
-            token = primary_token
+            repository = str(record.get("repository") or "").strip()
+            branch = str(record.get("branch") or "").strip()
+            encoded = str(record.get("token_enc") or "").strip()
+            token = ""
             target_error = ""
-            if encoded:
+            if not encoded:
+                target_error = "Для потока не задан индивидуальный GitHub Token."
+            else:
                 try:
                     token = unprotect_secret(encoded).strip()
                     if not token:
                         target_error = "Индивидуальный токен доступа пуст."
                 except Exception as exc:
-                    token = ""
                     target_error = f"Индивидуальный токен доступа не удалось прочитать: {exc}"
-            elif not token:
-                target_error = primary_error or "Не настроен токен доступа."
             targets.append({
                 "id": str(record.get("id") or ""),
                 "name": str(record.get("name") or record.get("id") or ""),
-                "repository": repository, "branch": branch, "token": token,
+                "repository": repository,
+                "branch": branch,
+                "token": token,
                 "target_error": target_error,
             })
         return targets
@@ -879,42 +864,25 @@ class StreamsPage(QWidget):
         self.sync_button.setEnabled(not busy)
         self.add_button.setEnabled(not busy)
         self.edit_button.setEnabled(not busy and self.list_widget.currentRow() >= 0)
-        self.remove_button.setEnabled(not busy and self.list_widget.currentRow() > 0)
+        self.remove_button.setEnabled(not busy and self.list_widget.currentRow() >= 0)
         self.copy_button.setEnabled(
             not busy and self._selected_instruction_readiness().get("status") == "verified"
         )
-        self.poll_interval_input.setEnabled(not busy)
-        self.worker_slider.setEnabled(not busy)
-        self.worker_save_button.setEnabled(not busy)
-        self.risk_ack_input.setEnabled(not busy)
         if message:
             self.status.setText(message)
         self._update_instruction_status_display()
 
     def _server_component_targets(self) -> list[dict]:
-        """Return only streams with a usable hosting key; site fields are optional."""
-        main_hosting = read_saved_key(SANDBOX_ROOT / "sbx_config.json")
-        main_key = main_hosting[0] if main_hosting else ""
-        main_domain = main_hosting[1] if main_hosting else ""
+        """Return only streams with their own verified hosting key."""
         targets: list[dict] = []
-        if main_key and main_domain:
-            targets.append({
-                "id": "main",
-                "name": "Основной поток",
-                "domain": main_domain,
-                "hosting_key": main_key,
-            })
         for record in self._records():
             if not record.get("enabled", True):
                 continue
             stream_id = str(record.get("id") or "")
             domain = ""
-            try:
-                domain = site_hostname(record.get("site_url"))
-            except Exception:
-                domain = ""
             hosting_key = ""
             try:
+                domain = site_hostname(record.get("site_url"))
                 key_enc = str(record.get("site_key_enc") or "").strip()
                 if key_enc:
                     hosting_key = unprotect_secret(key_enc).strip()
@@ -924,9 +892,6 @@ class StreamsPage(QWidget):
                     if domain and key_domain != domain:
                         raise ValueError("Ключ хостинга относится к другому домену.")
                     domain = key_domain
-                elif main_key and domain and main_domain == domain:
-                    hosting_key = main_key
-                    domain = main_domain
             except Exception as exc:
                 logging.warning("Could not resolve hosting key for stream %s: %s", stream_id, exc)
                 hosting_key = ""
@@ -1123,72 +1088,15 @@ class StreamsPage(QWidget):
             )
             return
         row = self.list_widget.currentRow()
-        cloud = self.config.snapshot().get("cloud_agent", {})
-        main_repository = str(cloud.get("repository") or "dbnz1978-netizen/chatgpt-cloud-agent")
-        main_branch = str(cloud.get("branch") or "main")
-        if row <= 0:
-            stream = {
-                "id": "main",
-                "name": "Основной поток",
-                "site_url": str(cloud.get("main_site_url") or ""),
-                "repository": main_repository,
-                "branch": main_branch,
-            }
-        else:
-            records = self._records()
-            if row - 1 >= len(records):
-                return
-            stream = dict(records[row - 1])
-            stream["repository"] = str(stream.get("repository") or main_repository)
-            if not stream.get("branch") and stream["repository"] == main_repository:
-                stream["branch"] = main_branch
-        payload = build_stream_chat_context(stream, main_repository, main_branch)
+        records = self._records()
+        if row < 0 or row >= len(records):
+            return
+        stream = dict(records[row])
+        payload = build_stream_chat_context(stream)
         QApplication.clipboard().setText(payload)
         self.status.setText(
             f"Параметры потока «{stream.get('name') or stream.get('id')}» скопированы. "
             "Передай этот блок в нужный ИИ-чат."
-        )
-
-    def _save_poll_interval(self) -> None:
-        value = normalize_poll_seconds(self.poll_interval_input.value())
-        current = normalize_poll_seconds(
-            self.config.snapshot().get("cloud_agent", {}).get("poll_seconds", 15)
-        )
-        if value == current:
-            return
-        try:
-            self.config.save({"cloud_agent": {"poll_seconds": value}})
-        except Exception as exc:
-            logging.exception("Could not save the work queue polling interval")
-            QMessageBox.critical(self, "Не удалось сохранить интервал", str(exc))
-            return
-        self.status.setText(f"Интервал опроса сохранён: {format_poll_seconds(value)}.")
-        self.workerSettingsChanged.emit()
-
-    def _save_risk_acknowledgement(self, checked: bool) -> None:
-        try:
-            self.config.save({"sandbox": {"risk_acknowledged": bool(checked)}})
-        except Exception as exc:
-            QMessageBox.critical(self, "Не удалось сохранить настройку безопасности", str(exc))
-            self.risk_ack_input.blockSignals(True)
-            self.risk_ack_input.setChecked(not checked)
-            self.risk_ack_input.blockSignals(False)
-            return
-        self.status.setText(
-            "Разрешение на выполнение заданий сохранено." if checked
-            else "Выполнение заданий приостановится до подтверждения безопасности."
-        )
-        self.workerSettingsChanged.emit()
-
-    def _save_workers(self) -> None:
-        try:
-            self.config.save({"cloud_agent": {"max_concurrent_jobs": self.worker_slider.value()}})
-        except Exception as exc:
-            QMessageBox.critical(self, "Не удалось сохранить", str(exc))
-            return
-        self.workerSettingsChanged.emit()
-        self.status.setText(
-            f"Сохранено: одновременно будет выполняться до {self.worker_slider.value()} заданий."
         )
 
     def _save_records(self, records: list[dict]) -> None:
