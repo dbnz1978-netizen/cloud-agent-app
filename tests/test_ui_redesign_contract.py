@@ -944,7 +944,7 @@ def test_agent_editor_and_secret_table_use_theme_aware_spacious_layout():
     assert "Qt.AlignmentFlag.AlignCenter" in agents
     assert "QDialog#AgentEditDialog" in theme_source
     assert "QWidget#AgentEditBody" in theme_source
-    assert "QPushButton#AgentSecretRemoveButton:hover {{ background: transparent; color: {p['text']};" in theme_source
+    assert 'QPushButton#AgentSecretRemoveButton:hover {{ background: transparent; color: {"#111111" if theme == "light" else "#FFFFFF"};' in theme_source
 
 
 def test_voice_notification_events_use_two_columns_without_changing_event_keys():
