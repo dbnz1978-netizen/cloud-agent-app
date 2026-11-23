@@ -196,7 +196,12 @@ def resolve_runtime_streams(
     return [stream for stream in result if stream.get("enabled", True)]
 
 
-def route_stream(streams_in_source: list[dict], requested_stream_id: object) -> dict:
+def route_stream(
+    streams_in_source: list[dict],
+    requested_stream_id: object,
+    *,
+    legacy_fallback: bool = False,
+) -> dict:
     requested = str(requested_stream_id or "").strip()
     if requested:
         for stream in streams_in_source:
@@ -204,9 +209,32 @@ def route_stream(streams_in_source: list[dict], requested_stream_id: object) -> 
             if stream.get("id") == requested or requested in aliases:
                 return stream
         raise ValueError(f"Поток {requested} не подключён к этому репозиторию и ветке.")
+    if legacy_fallback:
+        # Old v1/v2 jobs were published before stream_id existed. When they
+        # share a repository with newer streams, keep their original owner:
+        # the ordinary stream that inherited the old "main" alias.
+        for stream in streams_in_source:
+            aliases = {str(value) for value in (stream.get("legacy_ids") or [])}
+            if "main" in aliases:
+                return stream
     if len(streams_in_source) == 1:
         return streams_in_source[0]
     raise ValueError("Для этой записи необходимо указать stream_id: в репозитории несколько потоков.")
+
+
+def route_job_stream(streams_in_source: list[dict], job: object) -> dict:
+    """Route a job, retaining the old primary route only for legacy schemas."""
+    if not isinstance(job, dict):
+        raise ValueError("JSON задания должен быть объектом.")
+    requested = job.get("stream_id")
+    schema = str(job.get("schema") or "").strip().lower()
+    legacy_fallback = (
+        not str(requested or "").strip()
+        and schema in {"chat-cloud-job/v1", "chat-cloud-job/v2"}
+    )
+    return route_stream(
+        streams_in_source, requested, legacy_fallback=legacy_fallback
+    )
 
 
 def build_stream_chat_context(

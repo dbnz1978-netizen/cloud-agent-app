@@ -7,7 +7,7 @@ import time
 import pytest
 
 from app.cloud_agent.agent import _RepositoryWriteGuard, CloudAgent
-from app.cloud_agent.streams import normalize_stream_records, resolve_runtime_streams, route_stream
+from app.cloud_agent.streams import normalize_stream_records, resolve_runtime_streams, route_job_stream, route_stream
 from app.core.config import ConfigStore
 from app.core.secret_store import (
     protect_secret, unprotect_secret, configure_default_vault, create_vault, unlock_vault, lock_vault,
@@ -595,3 +595,39 @@ def test_stream_normalization_does_not_migrate_legacy_updater_key():
     )
     assert record["site_key_enc"] == ""
     assert "updater_key_enc" not in record
+
+
+
+def test_legacy_v1_and_v2_jobs_without_stream_id_keep_the_old_primary_route():
+    streams = [
+        {"id": "default", "legacy_ids": ["main"], "name": "Рабочий поток"},
+        {"id": "site_shop", "legacy_ids": [], "name": "Магазин"},
+    ]
+
+    assert route_job_stream(streams, {
+        "schema": "chat-cloud-job/v1", "job_id": "old-v1",
+    })["id"] == "default"
+    assert route_job_stream(streams, {
+        "schema": "chat-cloud-job/v2", "job_id": "old-v2",
+    })["id"] == "default"
+    assert route_job_stream(streams, {
+        "schema": "chat-cloud-job/v2", "job_id": "explicit",
+        "stream_id": "site_shop",
+    })["id"] == "site_shop"
+
+
+def test_new_job_schemas_without_stream_id_are_not_guessed_when_streams_share_a_repo():
+    streams = [
+        {"id": "default", "legacy_ids": ["main"], "name": "Рабочий поток"},
+        {"id": "site_shop", "legacy_ids": [], "name": "Магазин"},
+    ]
+    for schema in ("chat-cloud-job/v3", "chat-cloud-job/v4"):
+        with pytest.raises(ValueError, match="stream_id"):
+            route_job_stream(streams, {"schema": schema, "job_id": "ambiguous"})
+
+
+def test_legacy_job_without_stream_id_uses_only_stream_when_repository_is_unambiguous():
+    streams = [{"id": "site_shop", "legacy_ids": [], "name": "Магазин"}]
+    assert route_job_stream(
+        streams, {"schema": "chat-cloud-job/v4", "job_id": "single"}
+    )["id"] == "site_shop"
