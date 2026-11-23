@@ -7,7 +7,7 @@ import time
 import pytest
 
 from app.cloud_agent.agent import _RepositoryWriteGuard, CloudAgent
-from app.cloud_agent.streams import normalize_stream_records, resolve_runtime_streams, route_stream
+from app.cloud_agent.streams import LEGACY_MAIN_STREAM_ID, migrate_legacy_stream_records, normalize_stream_records, resolve_runtime_streams, route_stream
 from app.core.config import ConfigStore
 from app.core.secret_store import (
     protect_secret, unprotect_secret, configure_default_vault, create_vault, unlock_vault, lock_vault,
@@ -57,7 +57,7 @@ def test_stream_without_token_inherits_primary_cloud_token():
     assert shop["repository"] == "owner/main-queue"
     assert shop["branch"] == "main"
     assert shop["token"] == primary
-    assert shop["token_source"] == "primary"
+    assert shop["token_source"] == "individual"
     assert shop["handler_config"] == {}
 
 
@@ -197,12 +197,14 @@ def test_corrupt_individual_token_does_not_fall_back_to_primary():
     assert stream["credential_error"]
 
 
-def test_legacy_job_without_stream_id_routes_to_main_when_present():
+def test_legacy_main_id_routes_to_migrated_stream_and_ambiguous_jobs_are_not_guessed():
     streams = [
-        {"id": "main", "name": "Основной"},
+        {"id": LEGACY_MAIN_STREAM_ID, "name": "Перенесённый рабочий поток"},
         {"id": "site_shop", "name": "Магазин"},
     ]
-    assert route_stream(streams, None)["id"] == "main"
+    with pytest.raises(ValueError, match="stream_id"):
+        route_stream(streams, None)
+    assert route_stream(streams, "main")["id"] == LEGACY_MAIN_STREAM_ID
 
 
 def test_single_stream_legacy_job_routes_to_the_only_stream():
@@ -245,7 +247,7 @@ def test_disabled_stream_is_not_started():
         "enabled": False,
     }])
     streams = resolve_runtime_streams(config, "ghp_" + "p" * 35)
-    assert [item["id"] for item in streams] == ["main"]
+    assert [item["id"] for item in streams] == []
 
 
 def test_stream_settings_save_does_not_change_update_token(tmp_path):
@@ -354,17 +356,19 @@ def test_copyable_chat_context_has_stream_route_but_no_credentials():
     assert "Не изменяй" in context
 
 
-def test_copyable_chat_context_resolves_primary_defaults():
+def test_copyable_chat_context_uses_only_the_selected_stream_coordinates():
     from app.cloud_agent.streams import build_stream_chat_context
 
-    context = build_stream_chat_context(
-        {"id": "main", "name": "Основной поток"},
-        "owner/main-queue",
-        "work",
-    )
-    assert "stream_id: main" in context
-    assert "owner/main-queue" in context
+    context = build_stream_chat_context({
+        "id": "site_shop",
+        "name": "Магазин",
+        "repository": "owner/shop-queue",
+        "branch": "work",
+    })
+    assert "stream_id: site_shop" in context
+    assert "owner/shop-queue" in context
     assert "Ветка очереди: work" in context
+    assert "Основной поток" not in context
 
 
 
@@ -463,3 +467,46 @@ def test_stream_normalization_does_not_migrate_legacy_updater_key():
     )
     assert record["site_key_enc"] == ""
     assert "updater_key_enc" not in record
+
+
+
+def test_migration_converts_old_global_connection_to_an_ordinary_stream():
+    legacy_token = "ghp_" + "m" * 35
+    config = _cloud_config([])
+    records = migrate_legacy_stream_records(config)
+    migrated = next(item for item in records if item["id"] == LEGACY_MAIN_STREAM_ID)
+    assert migrated["repository"] == "owner/main-queue"
+    assert migrated["branch"] == "main"
+    from app.core.secret_store import unprotect_secret
+    assert unprotect_secret(migrated["token_enc"]) == legacy_token
+    assert migrated["migrated_from_main"] is True
+
+
+def test_migration_preserves_existing_secondary_stream_credentials():
+    secondary_token = "github_pat_" + "s" * 40
+    config = _cloud_config([{
+        "id": "site_shop",
+        "name": "Магазин",
+        "repository": "owner/shop-queue",
+        "branch": "production",
+        "token_enc": protect_secret(secondary_token),
+        "enabled": True,
+    }])
+    records = migrate_legacy_stream_records(config)
+    shop = next(item for item in records if item["id"] == "site_shop")
+    assert shop["repository"] == "owner/shop-queue"
+    assert shop["branch"] == "production"
+    assert shop["token_enc"] == protect_secret(secondary_token)
+
+
+def test_legacy_main_stream_id_is_migrated_in_place_without_duplicate():
+    config = _cloud_config([{
+        "id": "main",
+        "name": "Основной поток",
+        "repository": "owner/main-queue",
+        "branch": "main",
+        "token_enc": protect_secret("ghp_" + "m" * 35),
+        "enabled": True,
+    }])
+    records = migrate_legacy_stream_records(config)
+    assert [item["id"] for item in records] == [LEGACY_MAIN_STREAM_ID]
