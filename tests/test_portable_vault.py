@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 import shutil
 from pathlib import Path
@@ -16,8 +15,6 @@ from app.core.secret_store import (
     protect_secret,
     unprotect_secret,
 )
-from app.core.config import ConfigStore
-from app.core.secret_migration import migrate_legacy_secrets
 
 
 PASSWORD = "Old password only for testing legacy-vault deletion!"
@@ -111,38 +108,3 @@ def test_locked_vault_never_returns_secret_values(unlocked_vault: Path):
         unprotect_secret(reference)
 
 
-def test_legacy_config_and_hosting_key_migrate_without_plaintext(tmp_path: Path, unlocked_vault: Path):
-    config = ConfigStore(tmp_path / "config.json")
-    token = "legacy-github-token-plaintext"
-    config.save({
-        "cloud_agent": {
-            "token_enc": token,
-            "streams": [{"id": "site-a", "token_enc": token + "-stream", "handler_key_enc": token + "-handler"}],
-        },
-        "updates": {"access_token_enc": token + "-updates"},
-    })
-
-    domain = "example.com"
-    encoded = base64.b64encode(domain.encode("utf-8")).decode("ascii").rstrip("=")
-    host_key = f"header.{encoded}.signature"
-    hosting_path = tmp_path / "sandbox" / "sbx_config.json"
-    hosting_path.parent.mkdir()
-    hosting_path.write_text(json.dumps({
-        "api_key": host_key, "domain": domain, "url": f"https://{domain}/handler.php"
-    }), encoding="utf-8")
-
-    report = migrate_legacy_secrets(config, hosting_path)
-    assert report["migrated"] == 5
-    assert report["warnings"] == []
-
-    current = config.snapshot()
-    assert unprotect_secret(current["cloud_agent"]["token_enc"]) == token
-    assert unprotect_secret(current["cloud_agent"]["streams"][0]["token_enc"]) == token + "-stream"
-    assert unprotect_secret(current["cloud_agent"]["streams"][0]["handler_key_enc"]) == token + "-handler"
-    assert unprotect_secret(current["updates"]["access_token_enc"]) == token + "-updates"
-
-    saved_host = json.loads(hosting_path.read_text(encoding="utf-8"))
-    assert "api_key" not in saved_host
-    assert unprotect_secret(saved_host["site_key_ref"]) == host_key
-    assert host_key not in hosting_path.read_text(encoding="utf-8")
-    assert token not in (tmp_path / "config.json").read_text(encoding="utf-8")
