@@ -47,7 +47,7 @@ def test_workspace_sync_visits_unique_non_runtime_repositories(monkeypatch, tmp_
 def test_workspace_sync_reports_token_and_permission_errors(monkeypatch, tmp_path):
     streams = [{'id': 'site_a', 'repository': 'owner/site-a', 'branch': 'main', 'token': ''}]
     monkeypatch.setattr('app.cloud_agent.streams.resolve_runtime_streams', lambda config, token: streams)
-    result = repository_sync.sync_workspace_to_streams({}, '', tmp_path, tmp_path / 'backups')
+    result = repository_sync.sync_workspace_to_streams({}, tmp_path, tmp_path / 'backups')
     assert result['failed'] == 1
     assert result['results'][0]['status'] == 'error'
     assert 'No GitHub Token' in result['results'][0]['error']
