@@ -93,13 +93,13 @@ function dchu_validate_key(string $key): string
     $parts = explode('.', trim($key));
     if (count($parts) !== 3 || !preg_match('/^[a-f0-9]{64}$/D', $parts[0])
         || !preg_match('/^[a-f0-9]{64}$/D', $parts[2])) {
-        throw new RuntimeException('Ключ обновлятора имеет неверный формат.');
+        throw new RuntimeException('Ключ хостинга имеет неверный формат.');
     }
     $domain = base64_decode($parts[1], true);
     if (!is_string($domain) || $domain === '' || strlen($domain) > 253
         || strtolower($domain) !== $domain
         || !preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/D', $domain)) {
-        throw new RuntimeException('Домен внутри ключа обновлятора имеет неверный формат.');
+        throw new RuntimeException('Домен внутри ключа хостинга имеет неверный формат.');
     }
     return $domain;
 }
@@ -914,11 +914,11 @@ try {
         }
         $__dchuSetup = dchu_create_first_key($__dchuPrivate, dchu_domain_from_host());
         if (!empty($__dchuSetup['created'])) {
-            dchu_html(200, 'DCH Updater: ключ создан',
+            dchu_html(200, 'Cloud Agent: единый ключ хостинга создан',
                 'Первый HTTPS-переход завершил настройку. Скопируйте ключ и сохраните его в Cloud Agent.', $__dchuSetup['key']);
             exit;
         }
-        dchu_html(409, 'DCH Updater уже настроен',
+        dchu_html(409, 'Cloud Agent уже настроен',
             'Ключ уже существует. Он намеренно не показывается повторно и не заменяется.');
         exit;
     }
@@ -948,13 +948,13 @@ try {
     $__dchuStoredKey = (string) $__dchuHostingKey['key'];
     $__dchuDomain = dchu_validate_key($__dchuStoredKey);
     if (!hash_equals($__dchuStoredKey, $providedKey)) {
-        dchu_json(false, 'Неверный ключ обновлятора.', [], 403);
+        dchu_json(false, 'Неверный ключ хостинга.', [], 403);
     }
     $hostHeader = trim((string) ($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? ''));
     $hostParts = parse_url('https://' . $hostHeader);
     $requestDomain = strtolower(rtrim((string) ($hostParts['host'] ?? ''), '.'));
     if ($requestDomain === '' || !hash_equals($__dchuDomain, $requestDomain)) {
-        dchu_json(false, 'Домен запроса не совпадает с доменом ключа обновлятора.', [], 421);
+        dchu_json(false, 'Домен запроса не совпадает с доменом ключа хостинга.', [], 421);
     }
     $contentType = strtolower(trim(explode(';', (string) ($_SERVER['CONTENT_TYPE'] ?? ''))[0]));
     if ($contentType !== 'application/json') {
