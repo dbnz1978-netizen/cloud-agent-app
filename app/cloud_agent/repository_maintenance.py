@@ -144,9 +144,11 @@ def read_stream_job_owners(
     return owners
 
 
-def _is_stream_base_path(path: str) -> bool:
+def _is_stream_base_path(path: str, managed_paths: object = ()) -> bool:
     normalized = str(path or "").replace("\\", "/").casefold()
     if normalized in STREAM_BASE_FILES:
+        return True
+    if normalized in {str(value).replace("\\", "/").casefold() for value in (managed_paths or ())}:
         return True
     if normalized.startswith(SYNC_METADATA_PREFIX):
         return True
@@ -163,6 +165,7 @@ def build_stream_cleanup_plan(
     job_stream_ids: Mapping[str, str] | None = None,
     legacy_ids: object = (),
     shared_repository: bool = False,
+    managed_paths: object = (),
 ) -> dict:
     """Plan a full workspace reset while preserving the stream's original service skeleton.
 
@@ -203,7 +206,7 @@ def build_stream_cleanup_plan(
     selected: set[str] = set()
     for raw_path in entries:
         path = str(raw_path or "").replace("\\", "/")
-        if _is_stream_base_path(path):
+        if _is_stream_base_path(path, managed_paths):
             continue
 
         parts = path.split("/")
@@ -244,3 +247,33 @@ def build_stream_cleanup_plan(
         "shared_repository": bool(shared_repository),
         "preserved_service_directories": list(SERVICE_DIRECTORIES),
     }
+
+
+def read_stream_managed_paths(client, entries: Mapping[str, Mapping]) -> set[str]:
+    """Return the package files tracked as part of the original Cloud Agent workspace."""
+    manifest_path = ".cloudagent/manifest.json"
+    if manifest_path not in entries:
+        return set()
+    raw, _sha = client.read_text(manifest_path)
+    try:
+        manifest = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Манифест служебных файлов потока повреждён; очистка остановлена.") from exc
+    if not isinstance(manifest, dict) or manifest.get("schema") != "cloud-agent-manifest/v1":
+        raise ValueError("Неизвестный формат манифеста Cloud Agent; очистка остановлена.")
+    managed_files = manifest.get("managed_files")
+    if not isinstance(managed_files, dict):
+        raise ValueError("В манифесте Cloud Agent отсутствует список базовых файлов.")
+    result: set[str] = set()
+    for raw_path in managed_files:
+        path = str(raw_path or "").replace("\\", "/")
+        parts = path.split("/")
+        if (
+            not path
+            or path.startswith("/")
+            or any(part in {"", ".", ".."} for part in parts)
+            or parts[0].casefold() == ".cloudagent"
+        ):
+            raise ValueError(f"Манифест содержит небезопасный путь: {raw_path!r}")
+        result.add(path.casefold())
+    return result
