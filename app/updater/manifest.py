@@ -23,6 +23,34 @@ def _version_tuple(value: object) -> tuple[int, int, int]:
     return tuple(int(part) for part in match.groups())
 
 
+def sanitize_release_notes(value: object) -> str:
+    """Hide repository identities, pull-request attribution and source links."""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    cleaned: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if cleaned and cleaned[-1] != "":
+                cleaned.append("")
+            continue
+        lowered = line.lower()
+        if "github.com/" in lowered or "githubusercontent.com" in lowered:
+            continue
+        if re.search(r"\bby\s+@[a-z0-9-]+", lowered):
+            continue
+        line = re.sub(r"@[a-zA-Z0-9-]+", "", line)
+        line = re.sub(r"\[[^\]]*\]\((?:https?://|www\.)[^)]*\)", "", line)
+        line = re.sub(r"https?://\S+", "", line)
+        line = re.sub(r"\s{2,}", " ", line).strip(" -|")
+        if line.lower().startswith(("full changelog", "полный список изменений")):
+            continue
+        if line:
+            cleaned.append(line)
+    while cleaned and not cleaned[-1]:
+        cleaned.pop()
+    return "\n".join(cleaned)
+
+
 def parse_manifest(document: dict[str, Any]) -> UpdateManifest:
     """Parse the update manifest retrieved from the token-authenticated private repo."""
     if not isinstance(document, dict):
@@ -47,8 +75,8 @@ def parse_manifest(document: dict[str, Any]) -> UpdateManifest:
     published_at = str(document.get("published_at") or "")
     if not published_at or len(published_at) > 64:
         raise ManifestError("Не указана корректная дата публикации.")
-    notes = str(document.get("release_notes") or "")
-    release_url = str(document.get("release_url") or "")
+    notes = sanitize_release_notes(document.get("release_notes"))
+    release_url = ""  # Do not expose the private release source in the user interface.
     if len(notes) > 20_000 or len(release_url) > 500:
         raise ManifestError("Слишком большой журнал изменений или URL релиза.")
 
