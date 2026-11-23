@@ -2610,6 +2610,7 @@ class MainWindow(QMainWindow):
         self.update_progress.hide()
         self.update_check_button.setEnabled(not self._update_download_busy)
         self._update_check_thread = None
+        self._refresh_global_operation()
 
     def install_available_update(self) -> None:
         result = self._latest_update_result
@@ -2623,7 +2624,10 @@ class MainWindow(QMainWindow):
         if not token:
             QMessageBox.information(self, "Токен не настроен", "Сначала добавь токен доступа к обновлениям.")
             return
-        if self._sync_busy or self._github_busy or self._agent_job_busy or self._instructions_sync_busy or self._instructions_publish_busy or self._workspace_sync_busy:
+        if (self._sync_busy or self._github_busy or self._agent_job_busy
+                or self._instructions_sync_busy or self._instructions_publish_busy
+                or self._workspace_sync_busy or self._streams_maintenance_busy
+                or self._update_token_check_busy):
             QMessageBox.information(
                 self, "Cloud Agent занят",
                 "Дождись завершения текущего задания, проверки подключения или синхронизации. Затем повтори установку.",
@@ -2765,6 +2769,7 @@ class MainWindow(QMainWindow):
     def _on_update_download_thread_finished(self) -> None:
         worker = self._update_download_thread
         self._update_download_busy = False
+        self._refresh_global_operation()
         self.update_progress.hide()
         self.update_progress.setRange(0, 0)
         self.update_progress.setTextVisible(False)
@@ -2804,6 +2809,7 @@ class MainWindow(QMainWindow):
         self._restart_poll_attempts = 0
         worker.stop_event.set()
         self._agent_starting = True
+        self._refresh_global_operation()
         self.agent_progress.show()
         self.status_label.setText("Подключение сохранено. Ожидаю безопасного завершения текущего задания перед перезапуском…")
         self.sidebar_status.setText("Перезапуск…")
