@@ -107,6 +107,8 @@ class FakeUpdaterSession:
             else:
                 assert set(payload) == set(manager.MANAGED_FILES)
                 self.mode = "v1.2"
+                # The deliberately corrupted/missing entry is repaired by this install.
+                self.missing_file = None
                 self.files = self._status_files("v1.2")
             for name, entry in payload.items():
                 raw = base64.b64decode(entry["content_base64"], validate=True)
