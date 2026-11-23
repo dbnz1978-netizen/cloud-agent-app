@@ -125,9 +125,17 @@ def test_instruction_publisher_updates_only_files_proven_by_previous_manifest(tm
     assert first["verified"] is True
     old_data = gh.files[f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md"]
 
-    second = publish_instruction_bundle(
-        gh, _make_bundle(tmp_path / "bundle-v2", version="1.2.3"), backup_root
-    )
+    second_bundle = _make_bundle(tmp_path / "bundle-v2", version="1.2.3")
+    revised_document = b"# START_HERE.md\nUpdated verified instruction content.\n"
+    (second_bundle / "START_HERE.md").write_bytes(revised_document)
+    manifest_path = second_bundle / "manifest.json"
+    second_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for item in second_manifest["documents"]:
+        if item["path"] == "START_HERE.md":
+            item["size_bytes"] = len(revised_document)
+            item["sha256"] = hashlib.sha256(revised_document).hexdigest()
+    manifest_path.write_text(json.dumps(second_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    second = publish_instruction_bundle(gh, second_bundle, backup_root)
     assert second["verified"] is True
     assert second["instruction_version"] == "1.2.3"
     assert f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md" in second["backed_up"]
