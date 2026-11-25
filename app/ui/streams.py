@@ -36,7 +36,7 @@ def is_instruction_publication_verified(row: dict) -> bool:
         verified_documents = int(row.get("verified_documents") or 0)
     except (TypeError, ValueError):
         return False
-    return verified_documents > 0 and expected_files == verified_files and expected_files == verified_documents + 1
+    return verified_documents > 0 and expected_files == verified_files and expected_files > verified_documents
 
 
 class StreamRepositoryCreateThread(QThread):
@@ -580,7 +580,9 @@ class StreamsPage(QWidget):
         self.update_all_instructions_button.setToolTip(
             "Проверить и при необходимости обновить инструкции во всех включённых рабочих потоках."
         )
-        self.update_all_instructions_button.clicked.connect(self.retryAllInstructionsRequested.emit)
+        self.update_all_instructions_button.clicked.connect(
+            lambda _checked=False: self.retryAllInstructionsRequested.emit()
+        )
         instruction_row.addWidget(self.update_all_instructions_button)
         root.addLayout(instruction_row)
 
