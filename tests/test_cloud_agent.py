@@ -398,6 +398,70 @@ def test_rejected_job_gets_terminal_marker_and_queue_files_are_removed():
     assert set(agent.github.deletes) == {"inbox/badjob.json", "running/badjob.json"}
 
 
+
+
+def test_rejection_repairs_missing_completion_marker_without_overwriting_success():
+    job_id = "published-result"
+    result_document = {
+        "schema": "chat-cloud-result/v2",
+        "job_id": job_id,
+        "stream_id": "stream-1",
+        "status": "completed",
+        "source_sha": "source-sha",
+        "finished_at": "2026-11-25T18:00:00Z",
+        "output_files": [{"name": "report.txt"}],
+    }
+    running_document = {
+        "job_id": job_id,
+        "status": "running",
+        "source_sha": "source-sha",
+    }
+
+    class FakeGitHub:
+        repository = "owner/repo"
+        branch = "main"
+
+        def __init__(self):
+            self.writes = {}
+            self.deletes = []
+
+        def read_text(self, path):
+            if path == f"results/{job_id}.json":
+                return json.dumps(result_document), "result-sha"
+            if path == f"running/{job_id}.json":
+                return json.dumps(running_document), "running-sha"
+            raise GitHubError("not found")
+
+        def write_text_upsert(self, path, content, message):
+            self.writes[path] = json.loads(content)
+            return {"content": {"sha": path + "-sha"}}
+
+        def delete(self, path, sha, message):
+            self.deletes.append(path)
+
+    class FakeStats:
+        def __init__(self):
+            self.values = {"accepted": 0, "sent": 0, "errors": 0}
+        def increment(self, **kwargs):
+            for key, amount in kwargs.items():
+                self.values[key] += amount
+
+    agent = object.__new__(CloudAgent)
+    agent.statistics = FakeStats()
+    agent.on_status = lambda _message: None
+    github = FakeGitHub()
+
+    agent._reject_inbox_job(f"{job_id}.json", RuntimeError("transient publish issue"), github=github)
+
+    assert f"results/{job_id}.json" not in github.writes
+    repaired = github.writes[f"completed/{job_id}.json"]
+    assert repaired["status"] == "completed"
+    assert repaired["source_sha"] == "source-sha"
+    assert repaired["output_files"] == 1
+    assert github.deletes == [f"running/{job_id}.json"]
+    assert agent.statistics.values == {"accepted": 0, "sent": 0, "errors": 0}
+
+
 def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: Path):
     import threading
 
