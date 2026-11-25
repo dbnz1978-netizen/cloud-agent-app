@@ -28,6 +28,7 @@ from app.cloud_agent.instruction_publisher import (
 from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository, sync_workspace_to_streams
 from app.cloud_agent.runtime_manager import ensure_runtime
 from app.core.config import ConfigStore
+from app.core.agent_workspace import install_builtin_agent_modules
 from app.core.paths import APP_ROOT, CONTROL_PATH, LOG_PATH, SANDBOX_ROOT, VAULT_PATH
 from app.core.statistics import AgentStatistics
 from app.core.process_lifecycle import ChildProcessSupervisor, create_process_supervisor
@@ -2592,6 +2593,20 @@ def main() -> int:
         # never interpreted as "no updates", and a mandatory release blocks launch.
         if not _startup_update_gate(app, config):
             return 0
+
+        # Install bundled agent modules after the update gate. Only exact, previously
+        # shipped stock hashes can be replaced; customized modules remain untouched.
+        try:
+            cloud_agent_config = config.snapshot().get("cloud_agent", {})
+            records = cloud_agent_config.get("agents", []) if isinstance(cloud_agent_config, dict) else []
+            if not isinstance(records, list):
+                records = []
+            agent_ids = [record.get("id") for record in records if isinstance(record, dict)]
+            for result in install_builtin_agent_modules(agent_ids):
+                if result.get("status") != "up_to_date":
+                    logging.info("Bundled agent module synchronization: %s", result)
+        except Exception:
+            logging.exception("Could not synchronize bundled agent modules")
 
         try:
             ensure_runtime_with_progress(app)

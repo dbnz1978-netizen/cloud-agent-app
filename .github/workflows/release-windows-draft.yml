@@ -149,6 +149,7 @@ jobs:
             '_internal/sandbox/appcontainer_runner.py',
             '_internal/sandbox/appcontainer_broker.py',
             '_internal/sandbox/network_gateway.py',
+            '_internal/app/bundled_agents/crazyrouter-image/agent.py',
             'updates/CloudAgentUpdater.exe',
             'bootstrap/package/CHATGPT_INSTRUCTIONS/manifest.json',
             'bootstrap/package/CHATGPT_INSTRUCTIONS/START_HERE.md'
@@ -157,6 +158,11 @@ jobs:
             if (!(Test-Path (Join-Path $portable $relative))) {
               throw "Required portable component is missing: $relative"
             }
+          }
+          $bundledAgent = Join-Path $portable '_internal/app/bundled_agents/crazyrouter-image/agent.py'
+          $bundledAgentHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bundledAgent).Hash.ToLowerInvariant()
+          if ($bundledAgentHash -ne '89620d9188861ed83073eb2d035495a59c205d6263f309b621df2400c6d637cd') {
+            throw "Bundled Crazyrouter image agent has an unexpected SHA-256: $bundledAgentHash"
           }
 
           $forbidden = @('config.json', 'data', 'files', 'backups', 'cache', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json')

@@ -8,6 +8,9 @@ sandbox_files = (
     "sandbox.ico",
 )
 datas = [(f"sandbox/{name}", "sandbox") for name in sandbox_files]
+# Bundled first-party agent modules are immutable application resources; the runtime
+# copies them into a user's agent workspace using a hash-checked, backup-aware migration.
+datas += [("app/bundled_agents/crazyrouter-image/agent.py", "app/bundled_agents/crazyrouter-image")]
 # Loaded from disk relative to app.sandbox.controller.__file__ by the shared-service launcher.
 datas += [("app/sandbox/shared_service.py", "app/sandbox")]
 # Ship the exact PHP package which the runtime synchronizer installs on hosting.
