@@ -3,9 +3,14 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import re
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-from app.core.agents import AGENT_ID_RE, AGENT_SECRET_NAME_RE, normalize_agent_records
+from app.core.agents import (
+    AGENT_ID_RE, AGENT_SECRET_NAME_RE, normalize_agent_records,
+    normalize_agent_tombstones,
+)
 from app.core.agent_workspace import agent_script_path
 from app.core.paths import AGENTS_ROOT
 
@@ -13,6 +18,9 @@ from app.core.paths import AGENTS_ROOT
 AGENT_CATALOG_PATH = "agents/catalog.json"
 AGENT_CATALOG_SCHEMA = "cloud-agent-agent-catalog/v1"
 AGENT_CATALOG_MANAGED_BY = "Cloud Agent"
+AGENT_INSTANCE_CATALOG_DIR = "agents/instances"
+AGENT_INSTANCE_CATALOG_SCHEMA = "cloud-agent-agent-instance/v1"
+INSTALLATION_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 _LEGACY_ROOT_FIELDS = {"schema", "catalog_version", "agents"}
 _CURRENT_ROOT_FIELDS = _LEGACY_ROOT_FIELDS | {"managed_by"}
@@ -189,6 +197,114 @@ def is_managed_agent_catalog(content: str) -> bool:
             if agent.get("module_status") not in _MODULE_STATUSES:
                 return False
     return True
+
+
+
+def agent_instance_catalog_path(installation_id: object) -> str:
+    """Return the independent registry path for one portable installation."""
+    value = str(installation_id or "").strip().lower()
+    if not INSTALLATION_ID_RE.fullmatch(value):
+        raise ValueError("Недопустимый ID установки Cloud Agent.")
+    return f"{AGENT_INSTANCE_CATALOG_DIR}/{value}.json"
+
+
+def build_agent_instance_catalog(
+    cloud_config: dict,
+    installation_id: object,
+    *,
+    updated_at: str,
+    agents_root: Path | None = None,
+) -> dict:
+    """Build a credential-free catalog owned by exactly one installation."""
+    value = str(installation_id or "").strip().lower()
+    if not INSTALLATION_ID_RE.fullmatch(value):
+        raise ValueError("Недопустимый ID установки Cloud Agent.")
+    local_catalog = build_agent_catalog(cloud_config or {}, agents_root=agents_root)
+    return {
+        "schema": AGENT_INSTANCE_CATALOG_SCHEMA,
+        "catalog_version": 1,
+        "managed_by": AGENT_CATALOG_MANAGED_BY,
+        "installation_id": value,
+        "installation_label": f"Установка {value[:8]}",
+        "updated_at": str(updated_at or ""),
+        "agents": local_catalog["agents"],
+        "tombstones": normalize_agent_tombstones((cloud_config or {}).get("agent_tombstones")),
+    }
+
+
+def is_managed_agent_instance_catalog(content: str, installation_id: object | None = None) -> bool:
+    """Recognize only the exact instance-catalog shape before replacing a remote file."""
+    try:
+        document = json.loads(content)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(document, dict):
+        return False
+    expected_fields = {
+        "schema", "catalog_version", "managed_by", "installation_id",
+        "installation_label", "updated_at", "agents", "tombstones",
+    }
+    value = str(document.get("installation_id") or "").strip().lower()
+    if (
+        set(document) != expected_fields
+        or document.get("schema") != AGENT_INSTANCE_CATALOG_SCHEMA
+        or type(document.get("catalog_version")) is not int
+        or document.get("catalog_version") != 1
+        or document.get("managed_by") != AGENT_CATALOG_MANAGED_BY
+        or not INSTALLATION_ID_RE.fullmatch(value)
+        or (installation_id is not None and value != str(installation_id).strip().lower())
+        or not isinstance(document.get("installation_label"), str)
+        or not isinstance(document.get("updated_at"), str)
+        or not isinstance(document.get("agents"), list)
+        or not isinstance(document.get("tombstones"), list)
+    ):
+        return False
+    legacy_shape = {
+        "schema": AGENT_CATALOG_SCHEMA,
+        "catalog_version": 1,
+        "managed_by": AGENT_CATALOG_MANAGED_BY,
+        "agents": document["agents"],
+    }
+    if not is_managed_agent_catalog(json.dumps(legacy_shape, ensure_ascii=False)):
+        return False
+    try:
+        return normalize_agent_tombstones(document["tombstones"]) == document["tombstones"]
+    except (TypeError, ValueError):
+        return False
+
+
+def is_current_agent_instance_catalog(
+    content: str,
+    desired_catalog: dict,
+    *,
+    now: datetime | None = None,
+    heartbeat_seconds: int = 86400,
+) -> bool:
+    """Check content equality and require a daily heartbeat from a live installation."""
+    if not is_managed_agent_instance_catalog(
+        content, desired_catalog.get("installation_id")
+    ):
+        return False
+    try:
+        current = json.loads(content)
+        current_time = datetime.fromisoformat(
+            str(current.get("updated_at") or "").replace("Z", "+00:00")
+        )
+        if current_time.tzinfo is None:
+            current_time = current_time.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return False
+    expected = dict(desired_catalog)
+    actual = dict(current)
+    expected.pop("updated_at", None)
+    actual.pop("updated_at", None)
+    if actual != expected:
+        return False
+    reference = now or datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+    age = (reference - current_time).total_seconds()
+    return 0 <= age < max(60, int(heartbeat_seconds))
 
 
 def serialize_agent_catalog(catalog: dict) -> tuple[str, str]:

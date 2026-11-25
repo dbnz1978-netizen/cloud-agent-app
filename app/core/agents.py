@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import datetime, timezone
 
 
 AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
@@ -125,6 +126,55 @@ def normalize_agent_records(cloud_cfg: dict) -> list[dict]:
         result.append(record)
     return result
 
+
+
+def normalize_agent_tombstones(value: object) -> list[dict]:
+    """Validate durable deletion markers without retaining deleted profile data."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 10000:
+        raise ValueError("Список отметок об удалении агентов должен содержать не более 10 000 записей.")
+    latest: dict[str, dict] = {}
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("Отметка об удалении агента должна быть объектом.")
+        agent_id = str(item.get("id") or "").strip().lower()
+        deleted_at = str(item.get("deleted_at") or "").strip()
+        if not AGENT_ID_RE.fullmatch(agent_id):
+            raise ValueError("В отметке об удалении указан недопустимый ID агента.")
+        if not deleted_at or len(deleted_at) > 64:
+            raise ValueError(f"Для отметки об удалении агента {agent_id} нужна корректная дата.")
+        previous = latest.get(agent_id)
+        if previous is None or deleted_at > previous["deleted_at"]:
+            latest[agent_id] = {"id": agent_id, "deleted_at": deleted_at}
+    return [latest[key] for key in sorted(latest)]
+
+
+def reconcile_agent_tombstones(
+    existing: object,
+    previous_agents: list[dict],
+    current_agents: list[dict],
+    *,
+    deleted_at: str | None = None,
+) -> list[dict]:
+    """Add markers for deletions and clear them only after an explicit re-add."""
+    markers = {item["id"]: item for item in normalize_agent_tombstones(existing)}
+    previous_ids = {
+        str(item.get("id") or "").strip().lower()
+        for item in previous_agents if isinstance(item, dict)
+    }
+    current_ids = {
+        str(item.get("id") or "").strip().lower()
+        for item in current_agents if isinstance(item, dict)
+    }
+    timestamp = str(deleted_at or datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"))
+    for agent_id in previous_ids - current_ids:
+        if AGENT_ID_RE.fullmatch(agent_id):
+            markers[agent_id] = {"id": agent_id, "deleted_at": timestamp}
+    # Re-adding a profile is an explicit action and starts a fresh lifecycle.
+    for agent_id in current_ids - previous_ids:
+        markers.pop(agent_id, None)
+    return [markers[key] for key in sorted(markers)]
 
 def resolve_agent_for_job(
     cloud_cfg: dict,

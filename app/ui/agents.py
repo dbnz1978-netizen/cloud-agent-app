@@ -531,7 +531,15 @@ class AgentsPage(QWidget):
         normalized = normalize_agent_records({"agents": records})
         for record in normalized:
             ensure_agent_workspace(record["id"])
-        self.config.save({"cloud_agent": {"agents": normalized}})
+        from app.core.agents import reconcile_agent_tombstones
+        cloud_config = self.config.snapshot().get("cloud_agent", {})
+        tombstones = reconcile_agent_tombstones(
+            cloud_config.get("agent_tombstones"), previous, normalized,
+        )
+        self.config.save({"cloud_agent": {
+            "agents": normalized,
+            "agent_tombstones": tombstones,
+        }})
         previous_refs = self._secret_refs(previous)
         current_refs = self._secret_refs(normalized)
         for reference in previous_refs - current_refs:

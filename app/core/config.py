@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import uuid
 import tempfile
 from math import exp, log
 from copy import deepcopy
@@ -10,6 +12,7 @@ from threading import RLock
 import urllib.parse
 
 from .paths import CONFIG_PATH, SANDBOX_ROOT
+from app.core.agents import normalize_agent_tombstones
 
 DEFAULT_CONFIG = {
     "appearance": {
@@ -23,6 +26,8 @@ DEFAULT_CONFIG = {
         "poll_seconds": 5,
         "streams": [],
         "agents": [],
+        "installation_id": "",
+        "agent_tombstones": [],
     },
     "updates": {
         "access_token_enc": "",
@@ -129,6 +134,15 @@ class ConfigStore:
             raw = {}
         data = _merge(DEFAULT_CONFIG, raw)
         cloud = data.setdefault("cloud_agent", {})
+        installation_id = str(cloud.get("installation_id") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{32}", installation_id):
+            installation_id = uuid.uuid4().hex
+        cloud["installation_id"] = installation_id
+        try:
+            cloud["agent_tombstones"] = normalize_agent_tombstones(cloud.get("agent_tombstones"))
+        except (TypeError, ValueError):
+            # A malformed optional marker list must not prevent the application from starting.
+            cloud["agent_tombstones"] = []
         old_repository = str(cloud.get("repository") or "").strip()
         old_branch = str(cloud.get("branch") or "main").strip() or "main"
         old_token = str(cloud.get("token_enc") or "").strip()
@@ -238,6 +252,11 @@ class ConfigStore:
                     else:
                         self.data[key] = value
             cloud = self.data.setdefault("cloud_agent", {})
+            installation_id = str(cloud.get("installation_id") or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{32}", installation_id):
+                installation_id = uuid.uuid4().hex
+            cloud["installation_id"] = installation_id
+            cloud["agent_tombstones"] = normalize_agent_tombstones(cloud.get("agent_tombstones"))
             cloud.pop("poll_min_seconds", None)
             cloud.pop("poll_max_seconds", None)
             cloud.pop("max_concurrent_jobs", None)
