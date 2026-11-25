@@ -71,6 +71,8 @@ def _install_builtin_agent_module(
     compile(source_bytes, str(source_path), "exec")
 
     target = folder / "agent.py"
+    if folder.is_symlink():
+        return {"agent_id": agent_id, "status": "preserved_symlink_workspace"}
     if target.is_symlink():
         return {"agent_id": agent_id, "status": "preserved_symlink"}
     if target.exists() and not target.is_file():
@@ -143,6 +145,9 @@ def install_builtin_agent_modules(
             continue
         seen.add(agent_id)
         folder = agents_root / agent_id
+        if folder.is_symlink():
+            results.append({"agent_id": agent_id, "status": "preserved_symlink_workspace"})
+            continue
         folder.mkdir(parents=True, exist_ok=True)
         results.append(_install_builtin_agent_module(
             agent_id,
@@ -174,6 +179,8 @@ def ensure_agent_workspace(agent_id: object, *, root: Path | None = None) -> Pat
     safe_id = _validate_agent_id(agent_id)
     agents_root = Path(root or AGENTS_ROOT).resolve()
     folder = agents_root / safe_id
+    if folder.is_symlink():
+        raise ValueError("Папка локального агента не может быть символической ссылкой.")
     folder.mkdir(parents=True, exist_ok=True)
     script = folder / "agent.py"
     if script.is_symlink():
