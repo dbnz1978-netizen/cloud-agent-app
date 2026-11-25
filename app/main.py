@@ -2599,6 +2599,8 @@ def main() -> int:
         try:
             cloud_agent_config = config.snapshot().get("cloud_agent", {})
             records = cloud_agent_config.get("agents", []) if isinstance(cloud_agent_config, dict) else []
+            if not isinstance(records, list):
+                records = []
             agent_ids = [record.get("id") for record in records if isinstance(record, dict)]
             for result in install_builtin_agent_modules(agent_ids):
                 if result.get("status") != "up_to_date":
