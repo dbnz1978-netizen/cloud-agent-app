@@ -170,6 +170,81 @@ class GitHubClient:
             payload["sha"] = sha
         return self._request("PUT", safe_path, json=payload)
 
+    @staticmethod
+    def _is_missing_content_error(error: Exception) -> bool:
+        detail = str(error).casefold()
+        return "not found" in detail or "http 404" in detail
+
+    @staticmethod
+    def _is_content_write_conflict(error: Exception) -> bool:
+        detail = str(error).casefold()
+        if "http 409" in detail or "http 404" in detail:
+            return True
+        return "http 422" in detail and (
+            "sha" in detail or "already exists" in detail
+        )
+
+    def write_text_if_absent(self, path: str, content: str, message: str, *, max_attempts: int = 4) -> dict:
+        """Create a file only when absent; never replace an existing file.
+
+        If another Cloud Agent instance creates it between the read and PUT,
+        re-read and accept the winner rather than surfacing GitHub's 422 error.
+        """
+        safe_path = _safe_repo_path(path)
+        attempts = max(1, min(8, int(max_attempts)))
+        last_error: Exception | None = None
+        for _attempt in range(attempts):
+            try:
+                _existing, current_sha = self.read_text(safe_path)
+                return {"unchanged": True, "content": {"path": safe_path, "sha": current_sha}}
+            except GitHubError as exc:
+                if not self._is_missing_content_error(exc):
+                    raise
+            try:
+                return self.write_text(safe_path, content, message)
+            except GitHubError as exc:
+                if not self._is_content_write_conflict(exc):
+                    raise
+                last_error = exc
+        raise GitHubError(
+            f"Could not safely create {safe_path} after {attempts} attempts: {last_error}"
+        ) from last_error
+
+    def write_text_upsert(self, path: str, content: str, message: str, *, max_attempts: int = 4) -> dict:
+        """Create or replace a text file using its current blob SHA.
+
+        The read/write cycle is retried for the Contents API's 409/422 races.
+        Identical content is left untouched, avoiding a needless commit.
+        """
+        safe_path = _safe_repo_path(path)
+        attempts = max(1, min(8, int(max_attempts)))
+        last_error: Exception | None = None
+        for _attempt in range(attempts):
+            try:
+                current, current_sha = self.read_text(safe_path)
+            except GitHubError as exc:
+                if not self._is_missing_content_error(exc):
+                    raise
+                try:
+                    return self.write_text(safe_path, content, message)
+                except GitHubError as write_exc:
+                    if not self._is_content_write_conflict(write_exc):
+                        raise
+                    last_error = write_exc
+                    continue
+
+            if current == content:
+                return {"unchanged": True, "content": {"path": safe_path, "sha": current_sha}}
+            try:
+                return self.write_text(safe_path, content, message, sha=current_sha)
+            except GitHubError as write_exc:
+                if not self._is_content_write_conflict(write_exc):
+                    raise
+                last_error = write_exc
+        raise GitHubError(
+            f"Could not safely create or update {safe_path} after {attempts} attempts: {last_error}"
+        ) from last_error
+
     def write_files(self, files: dict[str, bytes], message: str, *, max_total_bytes: int = 100 * 1024 * 1024, progress: Callable[[int, int, str], None] | None = None) -> dict:
         """Commit multiple binary/text artifacts in a single Git tree update.
 
