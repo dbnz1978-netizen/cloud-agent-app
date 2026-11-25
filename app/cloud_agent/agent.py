@@ -252,6 +252,25 @@ class CloudAgent:
             return marker
         return None
 
+    def _read_terminal_result(self, client, job_id: str) -> dict | None:
+        try:
+            raw, _sha = client.read_text(f"results/{job_id}.json")
+        except GitHubError as exc:
+            if self._is_missing_github_file(exc):
+                return None
+            raise
+        try:
+            result = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        if (
+            isinstance(result, dict)
+            and str(result.get("job_id") or "") == job_id
+            and str(result.get("status") or "").casefold() in {"completed", "failed"}
+        ):
+            return result
+        return None
+
     def _delete_marker_if_present(
         self, client, path: str, message: str, *, expected_sha: str | None = None
     ) -> bool:
@@ -572,6 +591,28 @@ class CloudAgent:
                 f"Повторная обработка {job_id} остановлена: конечный результат уже опубликован."
             )
             return
+        # The result can be committed just before a transient failure prevents
+        # writing completed/<id>.json. Repair that acknowledgement instead of
+        # replacing a successful result with a synthetic failure.
+        existing_result = self._read_terminal_result(client, job_id)
+        if existing_result is not None:
+            completed_record = {
+                "job_id": job_id,
+                "status": existing_result["status"],
+                "result_path": f"results/{job_id}.json",
+                "output_files": len(existing_result.get("output_files") or []),
+                "finished_at": existing_result.get("finished_at") or _utc_now(),
+                "stream_id": str(existing_result.get("stream_id") or active_stream.get("id") or "unknown"),
+                "source_sha": existing_result.get("source_sha") or inbox_sha,
+            }
+            self._publish(f"completed/{job_id}.json", completed_record, github=client)
+            self._cleanup_completed_job_markers(
+                client, filename, inbox_sha=inbox_sha, completed=completed_record,
+            )
+            self._status(
+                f"Подтверждение завершения задания {job_id} восстановлено по ранее опубликованному результату."
+            )
+            return
         self._speak("receive_error", "Не удалось принять задание из облака. Проверьте журнал Cloud Agent.")
         source_sha = inbox_sha
         if not source_sha:
@@ -759,13 +800,14 @@ class CloudAgent:
             "stream_id": str(active_stream.get("id") or "unknown"),
             **agent_metadata,
         }, ensure_ascii=False, indent=2)
-        client.write_text_upsert(
+        running_write = client.write_text_upsert(
             running_path, running_payload, f"Claim Cloud Agent job {job_id}",
         )
-        try:
+        running_marker_sha = str(
+            ((running_write.get("content") or {}).get("sha") if isinstance(running_write, dict) else "") or ""
+        )
+        if not running_marker_sha:
             _running_text, running_marker_sha = client.read_text(running_path)
-        except GitHubError:
-            running_marker_sha = None
         try:
             client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
         except GitHubError as exc:
@@ -876,7 +918,8 @@ class CloudAgent:
                 "status": "failed",
                 "error": _redact_secret_values(f"{type(exc).__name__}: {exc}", secret_values),
                 "duration_seconds": round(time.monotonic() - started, 3),
-                "finished_at": _utc_now(), "output_files": output_files,
+                "finished_at": _utc_now(), "source_sha": source_sha,
+                "output_files": output_files,
                 "output_warnings": output_warnings,
             }
         finally:
