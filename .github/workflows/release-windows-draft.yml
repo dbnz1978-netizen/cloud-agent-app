@@ -96,9 +96,10 @@ jobs:
           }
           $force = "$env:FORCE_REBUILD" -eq "true"
           $refreshManifest = "$env:REFRESH_MANIFEST" -eq "true"
+          $pushTriggered = "$env:GITHUB_EVENT_NAME" -eq "push"
           $published = ($null -ne $release) -and (-not $release.draft)
-          $manifestOnly = $published -and $refreshManifest -and (-not $force)
-          $skip = $published -and (-not $force) -and (-not $refreshManifest)
+          $manifestOnly = $published -and ($refreshManifest -or $pushTriggered) -and (-not $force)
+          $skip = $published -and (-not $force) -and (-not $manifestOnly)
           if ($manifestOnly) {
             Write-Host "Stable release $env:RELEASE_TAG already exists. Refresh only its update manifest."
           } elseif ($skip) {
