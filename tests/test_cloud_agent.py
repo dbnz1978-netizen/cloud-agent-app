@@ -168,6 +168,109 @@ def test_contents_read_and_create_use_correct_endpoint():
         client.close()
 
 
+
+
+
+def test_github_text_upsert_recovers_when_file_appears_between_read_and_create():
+    client = GitHubClient("ghp_" + "x" * 30, "owner/repo", "main")
+    reads = iter([
+        GitHubError("GitHub resource not found: results/job.json"),
+        ("previous content", "existing-blob-sha"),
+    ])
+    writes = []
+
+    def fake_read_text(path):
+        assert path == "results/job.json"
+        value = next(reads)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def fake_write_text(path, content, message, sha=None):
+        writes.append((path, content, sha))
+        if len(writes) == 1:
+            assert sha is None
+            raise GitHubError('GitHub HTTP 422: "sha" wasn\'t supplied.')
+        return {"content": {"path": path, "sha": "updated-blob-sha"}}
+
+    client.read_text = fake_read_text
+    client.write_text = fake_write_text
+    try:
+        result = client.write_text_upsert("results/job.json", "new content", "publish result")
+        assert result["content"]["sha"] == "updated-blob-sha"
+        assert writes == [
+            ("results/job.json", "new content", None),
+            ("results/job.json", "new content", "existing-blob-sha"),
+        ]
+    finally:
+        client.close()
+
+
+def test_github_text_upsert_refreshes_sha_after_concurrent_update():
+    client = GitHubClient("ghp_" + "x" * 30, "owner/repo", "main")
+    reads = iter([("old content", "old-sha"), ("newer content", "newer-sha")])
+    writes = []
+
+    client.read_text = lambda path: next(reads)
+
+    def fake_write_text(path, content, message, sha=None):
+        writes.append(sha)
+        if len(writes) == 1:
+            raise GitHubError("GitHub HTTP 409: file sha does not match")
+        return {"content": {"sha": "final-sha"}}
+
+    client.write_text = fake_write_text
+    try:
+        result = client.write_text_upsert("results/job.json", "wanted", "publish result")
+        assert result["content"]["sha"] == "final-sha"
+        assert writes == ["old-sha", "newer-sha"]
+    finally:
+        client.close()
+
+
+def test_github_text_upsert_does_not_commit_identical_content():
+    client = GitHubClient("ghp_" + "x" * 30, "owner/repo", "main")
+    writes = []
+    client.read_text = lambda path: ("same content", "same-sha")
+    client.write_text = lambda *args, **kwargs: writes.append((args, kwargs))
+    try:
+        result = client.write_text_upsert("results/job.json", "same content", "publish result")
+        assert result["unchanged"] is True
+        assert result["content"]["sha"] == "same-sha"
+        assert writes == []
+    finally:
+        client.close()
+
+
+def test_github_text_if_absent_does_not_overwrite_file_created_by_another_writer():
+    client = GitHubClient("ghp_" + "x" * 30, "owner/repo", "main")
+    reads = iter([
+        GitHubError("GitHub resource not found: inbox/.gitkeep"),
+        ("custom marker", "custom-sha"),
+    ])
+    writes = []
+
+    def fake_read_text(path):
+        value = next(reads)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def fake_write_text(path, content, message, sha=None):
+        writes.append((path, content, sha))
+        raise GitHubError('GitHub HTTP 422: "sha" wasn\'t supplied.')
+
+    client.read_text = fake_read_text
+    client.write_text = fake_write_text
+    try:
+        result = client.write_text_if_absent("inbox/.gitkeep", "managed marker", "initialize inbox")
+        assert result["unchanged"] is True
+        assert result["content"]["sha"] == "custom-sha"
+        assert writes == [("inbox/.gitkeep", "managed marker", None)]
+    finally:
+        client.close()
+
+
 def test_github_client_raw_download_enforces_size_limit():
     client = GitHubClient("ghp_" + "x" * 30, "owner/repo")
     response = Mock()
@@ -269,6 +372,10 @@ def test_rejected_job_gets_terminal_marker_and_queue_files_are_removed():
         def write_text(self, path, content, message, sha=None):
             self.writes[path] = json.loads(content)
 
+        def write_text_upsert(self, path, content, message):
+            self.write_text(path, content, message)
+            return {"content": {"sha": path + "-sha"}}
+
         def read_text(self, path):
             if path in {"inbox/badjob.json", "running/badjob.json"}:
                 return "{}", path + "-sha"
@@ -289,6 +396,70 @@ def test_rejected_job_gets_terminal_marker_and_queue_files_are_removed():
     assert agent.github.writes["results/badjob.json"]["status"] == "failed"
     assert agent.github.writes["completed/badjob.json"]["status"] == "failed"
     assert set(agent.github.deletes) == {"inbox/badjob.json", "running/badjob.json"}
+
+
+
+
+def test_rejection_repairs_missing_completion_marker_without_overwriting_success():
+    job_id = "published-result"
+    result_document = {
+        "schema": "chat-cloud-result/v2",
+        "job_id": job_id,
+        "stream_id": "stream-1",
+        "status": "completed",
+        "source_sha": "source-sha",
+        "finished_at": "2026-11-25T18:00:00Z",
+        "output_files": [{"name": "report.txt"}],
+    }
+    running_document = {
+        "job_id": job_id,
+        "status": "running",
+        "source_sha": "source-sha",
+    }
+
+    class FakeGitHub:
+        repository = "owner/repo"
+        branch = "main"
+
+        def __init__(self):
+            self.writes = {}
+            self.deletes = []
+
+        def read_text(self, path):
+            if path == f"results/{job_id}.json":
+                return json.dumps(result_document), "result-sha"
+            if path == f"running/{job_id}.json":
+                return json.dumps(running_document), "running-sha"
+            raise GitHubError("not found")
+
+        def write_text_upsert(self, path, content, message):
+            self.writes[path] = json.loads(content)
+            return {"content": {"sha": path + "-sha"}}
+
+        def delete(self, path, sha, message):
+            self.deletes.append(path)
+
+    class FakeStats:
+        def __init__(self):
+            self.values = {"accepted": 0, "sent": 0, "errors": 0}
+        def increment(self, **kwargs):
+            for key, amount in kwargs.items():
+                self.values[key] += amount
+
+    agent = object.__new__(CloudAgent)
+    agent.statistics = FakeStats()
+    agent.on_status = lambda _message: None
+    github = FakeGitHub()
+
+    agent._reject_inbox_job(f"{job_id}.json", RuntimeError("transient publish issue"), github=github)
+
+    assert f"results/{job_id}.json" not in github.writes
+    repaired = github.writes[f"completed/{job_id}.json"]
+    assert repaired["status"] == "completed"
+    assert repaired["source_sha"] == "source-sha"
+    assert repaired["output_files"] == 1
+    assert github.deletes == [f"running/{job_id}.json"]
+    assert agent.statistics.values == {"accepted": 0, "sent": 0, "errors": 0}
 
 
 def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: Path):
@@ -323,6 +494,8 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
                 return json.dumps(job), "input-sha"
             if path == f"running/{job_id}.json":
                 return "{}", "running-sha"
+            if path in {f"completed/{job_id}.json", f"results/{job_id}.json"}:
+                raise GitHubError("not found")
             raise AssertionError(path)
 
         def read_bytes(self, path, max_bytes, progress=None):
@@ -335,6 +508,10 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
 
         def write_text(self, path, content, message, sha=None):
             self.text_writes[path] = json.loads(content) if content.startswith("{") else content
+
+        def write_text_upsert(self, path, content, message):
+            self.write_text(path, content, message)
+            return {"content": {"sha": "running-sha" if path.startswith("running/") else path + "-sha"}}
 
         def write_files(self, files, message, progress=None):
             self.binary_writes.update(files)
@@ -405,6 +582,124 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
     assert [event for event, _message in agent.speech.events] == ["receive", "send"]
     assert not (tmp_path / "jobs" / job_id).exists()
 
+
+
+
+
+def test_already_completed_job_discards_duplicate_inbox_and_stale_running_marker():
+    job_id = "already-done"
+    job_payload = json.dumps({
+        "schema": "chat-cloud-job/v2",
+        "job_id": job_id,
+        "operation": "python",
+        "python_code": "raise AssertionError('must not execute')",
+    })
+    completed_payload = json.dumps({
+        "job_id": job_id,
+        "status": "completed",
+        "source_sha": "source-blob-sha",
+    })
+    running_payload = json.dumps({
+        "job_id": job_id,
+        "status": "running",
+        "source_sha": "source-blob-sha",
+    })
+
+    class FakeGitHub:
+        repository = "owner/repo"
+        branch = "main"
+
+        def __init__(self):
+            self.deletes = []
+            self.reads = []
+
+        def read_text(self, path):
+            self.reads.append(path)
+            if path == f"inbox/{job_id}.json":
+                return job_payload, "source-blob-sha"
+            if path == f"completed/{job_id}.json":
+                return completed_payload, "completed-sha"
+            if path == f"running/{job_id}.json":
+                return running_payload, "running-sha"
+            raise AssertionError(path)
+
+        def delete(self, path, sha, message):
+            self.deletes.append((path, sha))
+
+    agent = object.__new__(CloudAgent)
+    agent.on_status = lambda _message: None
+    github = FakeGitHub()
+
+    agent._process_job({"name": f"{job_id}.json"}, github=github)
+
+    assert github.deletes == [
+        (f"inbox/{job_id}.json", "source-blob-sha"),
+        (f"running/{job_id}.json", "running-sha"),
+    ]
+    assert "completed" in " ".join(github.reads)
+
+
+
+
+def test_inbox_job_with_terminal_result_repairs_completion_without_reexecution():
+    job_id = "result-only"
+    job_payload = json.dumps({
+        "schema": "chat-cloud-job/v2",
+        "job_id": job_id,
+        "operation": "python",
+        "python_code": "raise AssertionError('must not execute')",
+    })
+    result_payload = json.dumps({
+        "schema": "chat-cloud-result/v2",
+        "job_id": job_id,
+        "stream_id": "stream-1",
+        "status": "completed",
+        "source_sha": "source-sha",
+        "finished_at": "2026-11-25T18:00:00Z",
+        "output_files": [{"name": "report.txt"}],
+    })
+    running_payload = json.dumps({
+        "job_id": job_id,
+        "status": "running",
+        "source_sha": "source-sha",
+    })
+
+    class FakeGitHub:
+        repository = "owner/repo"
+        branch = "main"
+
+        def __init__(self):
+            self.writes = {}
+            self.deletes = []
+
+        def read_text(self, path):
+            if path == f"inbox/{job_id}.json":
+                return job_payload, "source-sha"
+            if path == f"completed/{job_id}.json":
+                raise GitHubError("not found")
+            if path == f"results/{job_id}.json":
+                return result_payload, "result-sha"
+            if path == f"running/{job_id}.json":
+                return running_payload, "running-sha"
+            raise AssertionError(path)
+
+        def write_text_upsert(self, path, content, message):
+            self.writes[path] = json.loads(content)
+            return {"content": {"sha": path + "-sha"}}
+
+        def delete(self, path, sha, message):
+            self.deletes.append(path)
+
+    agent = object.__new__(CloudAgent)
+    agent.on_status = lambda _message: None
+    github = FakeGitHub()
+
+    agent._process_job({"name": f"{job_id}.json"}, github=github)
+
+    assert github.writes[f"completed/{job_id}.json"]["status"] == "completed"
+    assert github.writes[f"completed/{job_id}.json"]["source_sha"] == "source-sha"
+    assert github.writes[f"completed/{job_id}.json"]["output_files"] == 1
+    assert github.deletes == [f"inbox/{job_id}.json", f"running/{job_id}.json"]
 
 
 def test_json_task_runner_embeds_json_as_data_not_python_source():
