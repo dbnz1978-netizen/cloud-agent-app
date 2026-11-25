@@ -30,6 +30,7 @@ _MODULE_STATUSES = {
     "invalid_path",
     "entrypoint_missing",
     "async_entrypoint_unsupported",
+    "invalid_entrypoint_signature",
     "not_implemented",
 }
 
@@ -62,6 +63,15 @@ def _inspect_agent_module(script: Path) -> tuple[bool, bool, str]:
         return True, False, "entrypoint_missing"
     if isinstance(run_function, ast.AsyncFunctionDef):
         return True, False, "async_entrypoint_unsupported"
+
+    positional = [*run_function.args.posonlyargs, *run_function.args.args]
+    required_positional = len(positional) - len(run_function.args.defaults)
+    accepts_context = bool(positional or run_function.args.vararg) and required_positional <= 1
+    required_keyword_only = any(
+        default is None for default in run_function.args.kw_defaults
+    )
+    if not accepts_context or required_keyword_only:
+        return True, False, "invalid_entrypoint_signature"
 
     not_implemented = any(
         isinstance(node, ast.Raise)
