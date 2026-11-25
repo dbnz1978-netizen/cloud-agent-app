@@ -494,7 +494,7 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
                 return json.dumps(job), "input-sha"
             if path == f"running/{job_id}.json":
                 return "{}", "running-sha"
-            if path == f"completed/{job_id}.json":
+            if path in {f"completed/{job_id}.json", f"results/{job_id}.json"}:
                 raise GitHubError("not found")
             raise AssertionError(path)
 
