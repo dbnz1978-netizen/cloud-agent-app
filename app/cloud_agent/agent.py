@@ -969,9 +969,12 @@ class CloudAgent:
         self._prepare_streams()
         try:
             self._sync_agent_catalog()
-        except Exception:
+        except Exception as exc:
             LOG.exception("Could not publish the agent catalog on startup")
-            self._status("Не удалось обновить список агентов в рабочем хранилище. Очередь заданий продолжает работать.")
+            self._status(
+                "Не удалось обновить каталог агентов при запуске: "
+                f"{type(exc).__name__}: {exc}. Очередь заданий продолжает работать."
+            )
         self.sandbox.start()
         initial_limit = calculate_auto_worker_limit()
         self._status(
@@ -995,8 +998,12 @@ class CloudAgent:
                 if time.monotonic() >= next_catalog_sync:
                     try:
                         self._sync_agent_catalog()
-                    except Exception:
+                    except Exception as exc:
                         LOG.exception("Could not refresh the public agent catalog")
+                        self._status(
+                            "Не удалось обновить каталог агентов: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
                     next_catalog_sync = time.monotonic() + 15.0
                 for future, key in list(active.items()):
                     if future.done():
