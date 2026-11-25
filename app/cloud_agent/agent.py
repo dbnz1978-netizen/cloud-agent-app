@@ -800,14 +800,11 @@ class CloudAgent:
             "stream_id": str(active_stream.get("id") or "unknown"),
             **agent_metadata,
         }, ensure_ascii=False, indent=2)
-        running_write = client.write_text_upsert(
+        client.write_text_upsert(
             running_path, running_payload, f"Claim Cloud Agent job {job_id}",
         )
-        running_marker_sha = str(
-            ((running_write.get("content") or {}).get("sha") if isinstance(running_write, dict) else "") or ""
-        )
-        if not running_marker_sha:
-            _running_text, running_marker_sha = client.read_text(running_path)
+        # Confirm the marker is visible before removing the inbox source.
+        client.read_text(running_path)
         try:
             client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
         except GitHubError as exc:
@@ -949,9 +946,9 @@ class CloudAgent:
             self._speak("send_error", "Не удалось отправить отчёт о выполнении задания в облако.")
             raise
         try:
-            self._delete_marker_if_present(
-                client, running_path, f"Complete Cloud Agent job {job_id}",
-                expected_sha=running_marker_sha,
+            self._cleanup_completed_job_markers(
+                client, filename, inbox_sha=None,
+                completed={"job_id": job_id, "source_sha": source_sha},
             )
         except Exception:
             LOG.warning("Could not remove running marker for %s", job_id, exc_info=True)
