@@ -38,7 +38,7 @@ def test_public_catalog_includes_instructions_and_placeholders_but_never_secret_
     assert catalog["agents"][0]["local_module_available"] is True
     assert catalog["agents"][0]["module_ready"] is False
     assert catalog["agents"][0]["module_status"] == "not_implemented"
-    assert catalog["agents"][0]["secrets_configured"] is True
+    assert catalog["agents"][0]["secret_references_present"] is True
     assert catalog["managed_by"] == "Cloud Agent"
     assert catalog["agents"][0]["required_secrets"] == [{
         "name": "DEEPSEEK_API_KEY",
