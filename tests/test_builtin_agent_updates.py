@@ -80,7 +80,7 @@ def test_builtin_agent_rejects_corrupted_bundled_resource_before_install(tmp_pat
     specification["sha256"] = "0" * 64
     monkeypatch.setitem(agent_workspace._BUILTIN_AGENT_MODULES, "crazyrouter-image", specification)
 
-    with pytest.raises(ValueError, match="SHA-256"):
+    with pytest.raises(ValueError, match="Контрольная сумма"):
         agent_workspace.ensure_agent_workspace("crazyrouter-image", root=tmp_path / "agents")
 
     assert not (tmp_path / "agents" / "crazyrouter-image" / "agent.py").exists()
@@ -101,7 +101,7 @@ def test_other_agent_workspaces_keep_the_existing_template_behavior(tmp_path: Pa
 def test_released_bundle_contains_the_pinned_agent_module_and_hash(tmp_path: Path):
     repository_root = Path(__file__).resolve().parents[1]
     module_path = repository_root / "app" / "bundled_agents" / "crazyrouter-image" / "agent.py"
-    expected_hash = "0e48b52172d3468b210c1861b93c5b95f0b3069d7c8a93556403903b681487a7"
+    expected_hash = "89620d9188861ed83073eb2d035495a59c205d6263f309b621df2400c6d637cd"
 
     assert hashlib.sha256(module_path.read_bytes()).hexdigest() == expected_hash
     spec = (repository_root / "CloudAgent.spec").read_text(encoding="utf-8")
@@ -109,3 +109,26 @@ def test_released_bundle_contains_the_pinned_agent_module_and_hash(tmp_path: Pat
     assert "app/bundled_agents/crazyrouter-image/agent.py" in spec
     assert "_internal/app/bundled_agents/crazyrouter-image/agent.py" in workflow
     assert expected_hash in workflow
+
+
+def test_existing_verified_local_line_ending_variant_is_recognized_as_current(tmp_path: Path, monkeypatch):
+    bundled_source = b"def run(context):\n    return {'status': 'same-code'}\n"
+    local_line_ending_variant = b"def run(context):\r\n    return {'status': 'same-code'}\r\n"
+    source_hash = hashlib.sha256(bundled_source).hexdigest()
+    local_hash = hashlib.sha256(local_line_ending_variant).hexdigest()
+    _configure_bundle(tmp_path, monkeypatch, bundled_source)
+    specification = dict(agent_workspace._BUILTIN_AGENT_MODULES["crazyrouter-image"])
+    specification["equivalent_sha256s"] = (local_hash,)
+    monkeypatch.setitem(agent_workspace._BUILTIN_AGENT_MODULES, "crazyrouter-image", specification)
+
+    target = tmp_path / "agents" / "crazyrouter-image" / "agent.py"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(local_line_ending_variant)
+
+    result = agent_workspace.install_builtin_agent_modules(
+        ["crazyrouter-image"], root=tmp_path / "agents"
+    )[0]
+
+    assert source_hash == specification["sha256"]
+    assert result["status"] == "up_to_date"
+    assert target.read_bytes() == local_line_ending_variant
