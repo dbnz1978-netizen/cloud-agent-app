@@ -186,7 +186,7 @@ def test_catalog_sync_updates_existing_legacy_catalog_and_ignores_stale_revision
     legacy = build_agent_catalog({"agents": [old_profile]}, agents_root=tmp_path / "agents")
     legacy.pop("managed_by")
     for item in legacy["agents"]:
-        item.pop("secrets_configured")
+        item.pop("secret_references_present")
         item.pop("module_status")
     original = json.dumps(legacy, ensure_ascii=False, indent=2) + "\n"
 
