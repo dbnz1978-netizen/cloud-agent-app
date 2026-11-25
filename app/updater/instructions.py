@@ -30,9 +30,8 @@ MAX_DOCUMENTS = 16
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _FILENAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}\.md$")
-_REQUIRED_DOCUMENTS = {
+_LEGACY_REQUIRED_DOCUMENTS = {
     "CHATGPT_CLOUD_AGENT_PROMPT_RU.md",
-    "CATALOG_AI_WORKFLOW_RU.md",
     "CLOUD_AGENT_PROTOCOL_RU.md",
     "DB_SAFE_OPERATIONS_RU.md",
     "LARGE_BACKUP_WORKFLOW_RU.md",
@@ -41,6 +40,13 @@ _REQUIRED_DOCUMENTS = {
     "SITE_PROJECT_CONTEXT_RU.md",
     "START_HERE.md",
 }
+_CURRENT_REQUIRED_DOCUMENTS = _LEGACY_REQUIRED_DOCUMENTS | {
+    "CATALOG_AI_WORKFLOW_RU.md",
+}
+_SUPPORTED_REQUIRED_DOCUMENT_SETS = (
+    _LEGACY_REQUIRED_DOCUMENTS,
+    _CURRENT_REQUIRED_DOCUMENTS,
+)
 
 
 class InstructionsSyncError(RuntimeError):
@@ -108,9 +114,13 @@ def parse_instructions_manifest(document: object) -> InstructionManifest:
             raise InstructionsSyncError("Общий размер инструкций превышает допустимый предел.")
         parsed.append(InstructionDocument(filename, size_bytes, digest))
 
-    if seen != _REQUIRED_DOCUMENTS:
-        missing = sorted(_REQUIRED_DOCUMENTS - seen)
-        extra = sorted(seen - _REQUIRED_DOCUMENTS)
+    if not any(seen == required for required in _SUPPORTED_REQUIRED_DOCUMENT_SETS):
+        required = min(
+            _SUPPORTED_REQUIRED_DOCUMENT_SETS,
+            key=lambda candidate: len(candidate - seen) + len(seen - candidate),
+        )
+        missing = sorted(required - seen)
+        extra = sorted(seen - required)
         details = []
         if missing:
             details.append("отсутствуют: " + ", ".join(missing))
