@@ -16,7 +16,7 @@
 
 Один и тот же `agent_id` может находиться на разных компьютерах. Это независимые копии с разными ключами и локальными файлами. Не объединяй их: различай профили по паре `installation_id + agent_id` и показывай пользователю `installation_label`. Запуск должен быть направлен именно на ту установку, которую пользователь выбрал.
 
-Для явного запуска используй schema: `"chat-cloud-job/v4"` и operation: `"agent"`. В задание передаются `agent_id`, `installation_id`, `stream_id`, уникальный `job_id`, `timeout_seconds`, `input_files` (при необходимости) и JSON-объект `parameters`. Пример:
+Для явного запуска используй schema: `"chat-cloud-job/v4"` и поле operation: "agent". В задание передаются `agent_id`, `installation_id`, `stream_id`, уникальный `job_id`, `timeout_seconds`, `input_files` (при необходимости) и JSON-объект `parameters`. Пример:
 
 ```json
 {

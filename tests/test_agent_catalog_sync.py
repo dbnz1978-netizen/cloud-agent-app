@@ -134,6 +134,9 @@ def test_catalog_sync_uses_daily_heartbeat_instead_of_writing_every_poll(tmp_pat
 def test_two_installations_keep_independent_catalogs_in_the_same_repository(tmp_path: Path, monkeypatch):
     import app.core.agent_workspace as workspace_module
     import app.cloud_agent.agent_catalog as catalog_module
+    import app.cloud_agent.agent as agent_module
+
+    monkeypatch.setattr(agent_module, "unprotect_secret", lambda _reference: "local-test-secret")
 
     monkeypatch.setattr(workspace_module, "AGENTS_ROOT", tmp_path / "agents")
     monkeypatch.setattr(catalog_module, "AGENTS_ROOT", tmp_path / "agents")
