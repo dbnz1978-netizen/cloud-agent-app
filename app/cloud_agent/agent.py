@@ -681,6 +681,25 @@ class CloudAgent:
                 f"Повторное задание {job_id} пропущено: для этого ID уже есть конечный результат."
             )
             return
+        existing_result = self._read_terminal_result(client, job_id)
+        if existing_result is not None:
+            completed_record = {
+                "job_id": job_id,
+                "status": existing_result["status"],
+                "result_path": f"results/{job_id}.json",
+                "output_files": len(existing_result.get("output_files") or []),
+                "finished_at": existing_result.get("finished_at") or _utc_now(),
+                "stream_id": str(existing_result.get("stream_id") or active_stream.get("id") or "unknown"),
+                "source_sha": existing_result.get("source_sha") or source_sha,
+            }
+            self._publish(f"completed/{job_id}.json", completed_record, github=client)
+            self._cleanup_completed_job_markers(
+                client, filename, inbox_sha=source_sha, completed=completed_record,
+            )
+            self._status(
+                f"Подтверждение завершения задания {job_id} восстановлено; повторный запуск не требуется."
+            )
+            return
         if len(raw.encode("utf-8")) > MAX_JOB_BYTES:
             raise ValueError("Job JSON is larger than 900 KB")
         job = json.loads(raw)
