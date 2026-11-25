@@ -1128,11 +1128,10 @@ class CloudAgent:
                     instance_catalog["updated_at"] = _utc_now()
                     confirmed_at = max(confirmed_at, instance_catalog["updated_at"])
                     payload, _revision = serialize_agent_catalog(instance_catalog)
-                    guarded.write_text(
+                    guarded.write_text_upsert(
                         instance_path,
                         payload,
                         "Cloud Agent: update installation agent catalog",
-                        sha=sha,
                     )
                     changed = True
                     published += 1
