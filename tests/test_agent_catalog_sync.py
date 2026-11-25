@@ -37,6 +37,15 @@ class FakeGitHub:
         self.writes[path] = {"content": content, "sha": sha, "message": message}
         self.files[path] = (content, "written-" + path)
 
+    def write_text_upsert(self, path, content, message):
+        try:
+            _existing, sha = self.read_text(path)
+        except GitHubError as exc:
+            if "not found" not in str(exc).casefold() and "404" not in str(exc):
+                raise
+            sha = None
+        return self.write_text(path, content, message, sha=sha)
+
 
 def _profile():
     return {
