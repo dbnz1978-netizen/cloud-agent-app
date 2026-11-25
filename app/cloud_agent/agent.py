@@ -22,7 +22,9 @@ from app.core.config import ConfigStore
 from app.cloud_agent.resources import MAX_EXECUTOR_WORKERS, calculate_auto_worker_limit
 from app.core.agents import resolve_agent_for_job, normalize_agent_records, validate_agent_public_text
 from app.core.agent_workspace import agent_script_path, ensure_agent_workspace, build_agent_runner_code
-from app.cloud_agent.agent_catalog import AGENT_CATALOG_PATH, build_agent_catalog, serialize_agent_catalog
+from app.cloud_agent.agent_catalog import (
+    AGENT_CATALOG_PATH, build_agent_catalog, is_managed_agent_catalog, serialize_agent_catalog,
+)
 from app.core.paths import APP_ROOT, AGENTS_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH, SANDBOX_ROOT
 from app.core.statistics import AgentStatistics
 from app.cloud_agent.repository_locks import repository_write_lock
@@ -834,7 +836,7 @@ class CloudAgent:
 
 
     def _sync_agent_catalog(self) -> bool:
-        """Publish public agent metadata into every configured queue repository."""
+        """Publish current agent metadata and reconcile every configured queue copy."""
         cloud_config = self.config.snapshot().get("cloud_agent", {})
         profiles = normalize_agent_records(cloud_config)
         for profile in profiles:
@@ -855,6 +857,9 @@ class CloudAgent:
         seen: set[str] = set()
         changed = False
         published = 0
+        current_count = 0
+        conflicts = 0
+        errors = 0
         for stream in streams:
             client = stream.get("client")
             if client is None:
@@ -865,43 +870,59 @@ class CloudAgent:
             if key in seen:
                 continue
             seen.add(key)
-            if revisions.get(key) == revision:
-                continue
             guarded = self._guard_repository_writes(client, {
                 "repository": repository,
                 "branch": branch,
             })
             try:
-                current, sha = guarded.read_text(AGENT_CATALOG_PATH)
+                # Always read the remote copy. A cached local revision cannot prove
+                # that another client or a user has not changed the GitHub file.
+                try:
+                    current, sha = guarded.read_text(AGENT_CATALOG_PATH)
+                except GitHubError as exc:
+                    if "not found" not in str(exc).lower():
+                        raise
+                    current, sha = None, None
+
                 if current == payload:
                     revisions[key] = revision
+                    current_count += 1
                     continue
-                # Do not overwrite a repository file whose ownership has not
-                # been established by Cloud Agent. The user can move it or
-                # resolve the collision explicitly.
-                self._status(
-                    f"Каталог агентов в {repository}/{AGENT_CATALOG_PATH} уже существует и отличается. "
-                    "Файл оставлен без изменений."
-                )
-                continue
-            except GitHubError as exc:
-                if "not found" not in str(exc).lower():
-                    raise
-                sha = None
-            guarded.write_text(
-                AGENT_CATALOG_PATH,
-                payload,
-                "Cloud Agent: update public agent catalog",
-                sha=sha,
-            )
-            revisions[key] = revision
-            changed = True
-            published += 1
 
-        if changed:
+                if current is not None and not is_managed_agent_catalog(current):
+                    conflicts += 1
+                    self._status(
+                        f"Каталог агентов в {repository}/{AGENT_CATALOG_PATH} не распознан "
+                        "как файл Cloud Agent. Он оставлен без изменений."
+                    )
+                    continue
+
+                guarded.write_text(
+                    AGENT_CATALOG_PATH,
+                    payload,
+                    "Cloud Agent: update public agent catalog",
+                    sha=sha,
+                )
+                revisions[key] = revision
+                changed = True
+                published += 1
+            except Exception as exc:
+                errors += 1
+                LOG.exception(
+                    "Could not publish agent catalog to %s/%s",
+                    repository,
+                    branch,
+                )
+                self._status(
+                    f"Не удалось обновить каталог агентов в {repository}/{branch}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+
+        if changed or conflicts or errors:
             self._status(
-                f"Каталог агентов обновлён в очередях: {published}; "
-                f"активных агентов: {sum(1 for item in profiles if item['enabled'])}."
+                f"Синхронизация каталога агентов: обновлено {published}, "
+                f"уже актуально {current_count}, конфликтов {conflicts}, ошибок {errors}; "
+                f"включено локально: {sum(1 for item in profiles if item['enabled'])}."
             )
         return changed
 
