@@ -613,16 +613,14 @@ class CloudAgent:
                 f"Подтверждение завершения задания {job_id} восстановлено по ранее опубликованному результату."
             )
             return
+        if not inbox_sha:
+            self._status(
+                f"Задание {job_id} уже отсутствует в inbox и не имеет конечного результата; "
+                "другой исполнитель мог его забрать. Повторная публикация ошибки пропущена."
+            )
+            return
         self._speak("receive_error", "Не удалось принять задание из облака. Проверьте журнал Cloud Agent.")
         source_sha = inbox_sha
-        if not source_sha:
-            try:
-                running_raw, _running_sha = client.read_text(f"running/{filename}")
-                running_document = json.loads(running_raw)
-                if isinstance(running_document, dict):
-                    source_sha = str(running_document.get("source_sha") or "") or None
-            except (GitHubError, TypeError, ValueError):
-                source_sha = None
         finished_at = _utc_now()
         result = {
             "schema": "chat-cloud-result/v2",
@@ -671,7 +669,14 @@ class CloudAgent:
             return
         job_id = _safe_job_id(filename[:-5])
         source_path = f"inbox/{filename}"
-        raw, source_sha = client.read_text(source_path)
+        try:
+            raw, source_sha = client.read_text(source_path)
+        except GitHubError as exc:
+            if self._is_missing_github_file(exc):
+                raise JobClaimConflict(
+                    f"Задание {job_id} уже забрано другим исполнителем; запуск пропущен."
+                ) from exc
+            raise
         terminal_marker = self._read_terminal_completion(client, job_id)
         if terminal_marker is not None:
             self._cleanup_completed_job_markers(
@@ -837,17 +842,17 @@ class CloudAgent:
 
         stream_id = str(active_stream.get("id") or "unknown")
         workspace = JOBS_ROOT / "streams" / stream_id / job_id
-        if workspace.exists():
-            shutil.rmtree(workspace, ignore_errors=True)
         input_dir = workspace / "input"
         output_dir = workspace / "output"
-        input_dir.mkdir(parents=True, exist_ok=True)
-        output_dir.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
         local_sandbox_job_id: str | None = None
         phase = "receive"
         self._status(f"Выполняется задание: {job_id} — получение входных файлов…")
         try:
+            if workspace.exists():
+                shutil.rmtree(workspace, ignore_errors=True)
+            input_dir.mkdir(parents=True, exist_ok=True)
+            output_dir.mkdir(parents=True, exist_ok=True)
             sandbox_root = Path(getattr(self.sandbox, "root", JOBS_ROOT.parent / "sandbox"))
             profile_dir = sandbox_root / "browser_profiles" / stream_id
             profile_dir.mkdir(parents=True, exist_ok=True)
