@@ -839,14 +839,29 @@ class CloudAgent:
         """Publish current agent metadata and reconcile every configured queue copy."""
         cloud_config = self.config.snapshot().get("cloud_agent", {})
         profiles = normalize_agent_records(cloud_config)
+        publishable_profiles: list[dict] = []
+        blocked_profiles: list[tuple[str, str]] = []
         for profile in profiles:
-            local_values = [
-                unprotect_secret(str(item.get("reference") or ""))
-                for item in profile.get("secrets", [])
-            ]
-            validate_agent_public_text(profile, local_values)
-            ensure_agent_workspace(profile["id"])
-        catalog = build_agent_catalog(cloud_config)
+            try:
+                local_values = [
+                    unprotect_secret(str(item.get("reference") or ""))
+                    for item in profile.get("secrets", [])
+                ]
+                validate_agent_public_text(profile, local_values)
+                ensure_agent_workspace(profile["id"])
+            except Exception as exc:
+                # A damaged secret or local workspace for one profile must not
+                # prevent unrelated, healthy agents from being advertised.
+                blocked_profiles.append((
+                    profile["id"],
+                    f"{type(exc).__name__}: {exc}",
+                ))
+                continue
+            publishable_profiles.append(profile)
+
+        catalog_config = dict(cloud_config)
+        catalog_config["agents"] = publishable_profiles
+        catalog = build_agent_catalog(catalog_config)
         payload, revision = serialize_agent_catalog(catalog)
         revisions = getattr(self, "_last_agent_catalog_revisions", None)
         if not isinstance(revisions, dict):
@@ -918,12 +933,22 @@ class CloudAgent:
                     f"{type(exc).__name__}: {exc}"
                 )
 
-        if changed or conflicts or errors:
-            self._status(
+        if changed or conflicts or errors or blocked_profiles:
+            message = (
                 f"Синхронизация каталога агентов: обновлено {published}, "
                 f"уже актуально {current_count}, конфликтов {conflicts}, ошибок {errors}; "
-                f"включено локально: {sum(1 for item in profiles if item['enabled'])}."
+                f"включено локально: {sum(1 for item in profiles if item['enabled'])}; "
+                f"не опубликовано из-за локальной проверки: {len(blocked_profiles)}."
             )
+            if blocked_profiles:
+                details = "; ".join(
+                    f"{agent_id}: {error}"
+                    for agent_id, error in blocked_profiles[:5]
+                )
+                if len(blocked_profiles) > 5:
+                    details += f"; и ещё {len(blocked_profiles) - 5}"
+                message += " Проблемные профили: " + details
+            self._status(message)
         return changed
 
     def _guard_repository_writes(self, client: GitHubClient, stream: dict):
