@@ -161,7 +161,7 @@ jobs:
           }
           $bundledAgent = Join-Path $portable '_internal/app/bundled_agents/crazyrouter-image/agent.py'
           $bundledAgentHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bundledAgent).Hash.ToLowerInvariant()
-          if ($bundledAgentHash -ne '0e48b52172d3468b210c1861b93c5b95f0b3069d7c8a93556403903b681487a7') {
+          if ($bundledAgentHash -ne '89620d9188861ed83073eb2d035495a59c205d6263f309b621df2400c6d637cd') {
             throw "Bundled Crazyrouter image agent has an unexpected SHA-256: $bundledAgentHash"
           }
 
