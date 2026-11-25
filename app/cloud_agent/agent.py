@@ -23,7 +23,10 @@ from app.cloud_agent.resources import MAX_EXECUTOR_WORKERS, calculate_auto_worke
 from app.core.agents import resolve_agent_for_job, normalize_agent_records, validate_agent_public_text
 from app.core.agent_workspace import agent_script_path, ensure_agent_workspace, build_agent_runner_code
 from app.cloud_agent.agent_catalog import (
-    AGENT_CATALOG_PATH, build_agent_catalog, is_managed_agent_catalog, serialize_agent_catalog,
+    AGENT_CATALOG_PATH, agent_instance_catalog_path, build_agent_catalog,
+    build_agent_instance_catalog, is_current_agent_instance_catalog,
+    is_managed_agent_catalog, is_managed_agent_instance_catalog,
+    serialize_agent_catalog,
 )
 from app.core.paths import APP_ROOT, AGENTS_ROOT, CONTROL_PATH, JOBS_ROOT, LOG_PATH, SANDBOX_ROOT
 from app.core.statistics import AgentStatistics
@@ -537,6 +540,14 @@ class CloudAgent:
         operation = str(job.get("operation") or "")
         json_task_mode = job_schema == "chat-cloud-job/v3" and operation == "task"
         local_agent_mode = job_schema == "chat-cloud-job/v4" and operation == "agent"
+        if local_agent_mode:
+            cloud_config = self.config.snapshot().get("cloud_agent", {})
+            local_installation_id = str(cloud_config.get("installation_id") or "").strip().lower()
+            target_installation_id = str(job.get("installation_id") or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{32}", target_installation_id):
+                raise ValueError("Задание chat-cloud-job/v4 должно содержать installation_id из каталога выбранной установки.")
+            if target_installation_id != local_installation_id:
+                raise ValueError("Задание адресовано другой установке Cloud Agent; оно не может быть выполнено на этом компьютере.")
         secret_values: list[str] = []
         agent_profile = resolve_agent_for_job(
             self.config.snapshot().get("cloud_agent", {}),
@@ -836,8 +847,12 @@ class CloudAgent:
 
 
     def _sync_agent_catalog(self) -> bool:
-        """Publish current agent metadata and reconcile every configured queue copy."""
+        """Publish this installation's registry without overwriting other computers."""
         cloud_config = self.config.snapshot().get("cloud_agent", {})
+        installation_id = str(cloud_config.get("installation_id") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{32}", installation_id):
+            raise RuntimeError("Не задан уникальный ID установки Cloud Agent.")
+
         profiles = normalize_agent_records(cloud_config)
         publishable_profiles: list[dict] = []
         blocked_profiles: list[tuple[str, str]] = []
@@ -861,12 +876,10 @@ class CloudAgent:
 
         catalog_config = dict(cloud_config)
         catalog_config["agents"] = publishable_profiles
-        catalog = build_agent_catalog(catalog_config)
-        payload, revision = serialize_agent_catalog(catalog)
-        revisions = getattr(self, "_last_agent_catalog_revisions", None)
-        if not isinstance(revisions, dict):
-            revisions = {}
-            self._last_agent_catalog_revisions = revisions
+        instance_catalog = build_agent_instance_catalog(
+            catalog_config, installation_id, updated_at=_utc_now()
+        )
+        instance_path = agent_instance_catalog_path(installation_id)
 
         streams = list(getattr(self, "streams", []) or [])
         seen: set[str] = set()
@@ -875,6 +888,7 @@ class CloudAgent:
         current_count = 0
         conflicts = 0
         errors = 0
+        confirmed_at = ""
         for stream in streams:
             client = stream.get("client")
             if client is None:
@@ -890,53 +904,85 @@ class CloudAgent:
                 "branch": branch,
             })
             try:
-                # Always read the remote copy. A cached local revision cannot prove
-                # that another client or a user has not changed the GitHub file.
+                # Each installation owns one stable path. Other computers publish
+                # different paths, so concurrent updates cannot erase each other.
                 try:
-                    current, sha = guarded.read_text(AGENT_CATALOG_PATH)
+                    current, sha = guarded.read_text(instance_path)
                 except GitHubError as exc:
                     if "not found" not in str(exc).lower():
                         raise
                     current, sha = None, None
 
-                if current == payload:
-                    revisions[key] = revision
-                    current_count += 1
-                    continue
-
-                if current is not None and not is_managed_agent_catalog(current):
+                if current is not None and not is_managed_agent_instance_catalog(current, installation_id):
                     conflicts += 1
                     self._status(
-                        f"Каталог агентов в {repository}/{AGENT_CATALOG_PATH} не распознан "
-                        "как файл Cloud Agent. Он оставлен без изменений."
+                        f"Каталог установки {installation_id[:8]} в {repository}/{instance_path} "
+                        "не распознан как файл Cloud Agent. Он оставлен без изменений."
                     )
                     continue
 
-                guarded.write_text(
-                    AGENT_CATALOG_PATH,
-                    payload,
-                    "Cloud Agent: update public agent catalog",
-                    sha=sha,
-                )
-                revisions[key] = revision
-                changed = True
-                published += 1
+                if current is not None and is_current_agent_instance_catalog(current, instance_catalog):
+                    current_count += 1
+                    confirmed_at = max(
+                        confirmed_at,
+                        str(json.loads(current).get("updated_at") or ""),
+                    )
+                else:
+                    instance_catalog["updated_at"] = _utc_now()
+                    confirmed_at = max(confirmed_at, instance_catalog["updated_at"])
+                    payload, _revision = serialize_agent_catalog(instance_catalog)
+                    guarded.write_text(
+                        instance_path,
+                        payload,
+                        "Cloud Agent: update installation agent catalog",
+                        sha=sha,
+                    )
+                    changed = True
+                    published += 1
+
+                # Retire the former shared catalog. It is only cleared when it is
+                # a recognized Cloud Agent file; an unrelated user file is untouched.
+                try:
+                    legacy_content, legacy_sha = guarded.read_text(AGENT_CATALOG_PATH)
+                except GitHubError as exc:
+                    if "not found" not in str(exc).lower():
+                        raise
+                    legacy_content, legacy_sha = None, None
+                if legacy_content is not None:
+                    if not is_managed_agent_catalog(legacy_content):
+                        conflicts += 1
+                        self._status(
+                            f"Старый файл {repository}/{AGENT_CATALOG_PATH} не распознан как каталог Cloud Agent "
+                            "и оставлен без изменений."
+                        )
+                    else:
+                        legacy_document = json.loads(legacy_content)
+                        if legacy_document.get("agents"):
+                            empty_catalog = build_agent_catalog({"agents": []})
+                            empty_payload, _empty_revision = serialize_agent_catalog(empty_catalog)
+                            guarded.write_text(
+                                AGENT_CATALOG_PATH,
+                                empty_payload,
+                                "Cloud Agent: retire shared agent catalog",
+                                sha=legacy_sha,
+                            )
+                            changed = True
             except Exception as exc:
                 errors += 1
                 LOG.exception(
-                    "Could not publish agent catalog to %s/%s",
+                    "Could not publish agent instance catalog to %s/%s",
                     repository,
                     branch,
                 )
                 self._status(
-                    f"Не удалось обновить каталог агентов в {repository}/{branch}: "
+                    f"Не удалось синхронизировать агентов в {repository}/{branch}: "
                     f"{type(exc).__name__}: {exc}"
                 )
 
         if changed or conflicts or errors or blocked_profiles:
             message = (
-                f"Синхронизация каталога агентов: обновлено {published}, "
-                f"уже актуально {current_count}, конфликтов {conflicts}, ошибок {errors}; "
+                f"Каталог установки {installation_id[:8]}: опубликовано {published}, "
+                f"без изменений {current_count}, конфликтов {conflicts}, ошибок {errors}; "
                 f"включено локально: {sum(1 for item in profiles if item['enabled'])}; "
                 f"не опубликовано из-за локальной проверки: {len(blocked_profiles)}."
             )
@@ -949,6 +995,23 @@ class CloudAgent:
                     details += f"; и ещё {len(blocked_profiles) - 5}"
                 message += " Проблемные профили: " + details
             self._status(message)
+
+        sync_state = "error" if errors or conflicts else ("warning" if blocked_profiles else "synced")
+        save_config = getattr(self.config, "save", None)
+        if callable(save_config):
+            cloud_state = self.config.snapshot().get("cloud_agent", {})
+            sync_patch = {
+                "agent_catalog_sync_status": sync_state,
+                "agent_catalog_sync_message": (
+                    "Не удалось синхронизировать каталог" if sync_state == "error"
+                    else "Часть профилей не опубликована из-за локальных проверок" if sync_state == "warning"
+                    else "Каталог установки синхронизирован"
+                ),
+            }
+            if confirmed_at:
+                sync_patch["agent_catalog_sync_at"] = confirmed_at
+            if any(cloud_state.get(key) != value for key, value in sync_patch.items()):
+                save_config({"cloud_agent": sync_patch})
         return changed
 
     def _guard_repository_writes(self, client: GitHubClient, stream: dict):
@@ -1104,6 +1167,22 @@ class CloudAgent:
                             try:
                                 selected_stream = route_job_stream(source_streams, queue_job)
                                 route_error = None
+                                if (
+                                    isinstance(queue_job, dict)
+                                    and queue_job.get("schema") == "chat-cloud-job/v4"
+                                    and queue_job.get("operation") == "agent"
+                                ):
+                                    target_installation_id = str(queue_job.get("installation_id") or "").strip().lower()
+                                    local_installation_id = str(
+                                        self.config.snapshot().get("cloud_agent", {}).get("installation_id") or ""
+                                    ).strip().lower()
+                                    if not re.fullmatch(r"[0-9a-f]{32}", target_installation_id):
+                                        route_error = ValueError(
+                                            "Для chat-cloud-job/v4 обязателен корректный installation_id из каталога агента."
+                                        )
+                                    elif target_installation_id != local_installation_id:
+                                        # Another Cloud Agent installation owns this job. Leave it untouched.
+                                        continue
                             except ValueError as exc:
                                 # Ambiguous or foreign routing is not a terminal failure.
                                 # Keep the original inbox file untouched for manual correction.

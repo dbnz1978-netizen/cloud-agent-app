@@ -5,6 +5,11 @@ from pathlib import Path
 
 from app.cloud_agent.agent_catalog import (
     AGENT_CATALOG_SCHEMA,
+    AGENT_INSTANCE_CATALOG_SCHEMA,
+    agent_instance_catalog_path,
+    build_agent_instance_catalog,
+    is_managed_agent_instance_catalog,
+    is_current_agent_instance_catalog,
     build_agent_catalog,
     serialize_agent_catalog,
     is_managed_agent_catalog,
@@ -107,3 +112,55 @@ def test_catalog_rejects_local_module_with_incompatible_run_signature(tmp_path: 
     assert catalog["agents"][0]["local_module_available"] is True
     assert catalog["agents"][0]["module_ready"] is False
     assert catalog["agents"][0]["module_status"] == "invalid_entrypoint_signature"
+
+
+
+def test_instance_catalog_has_its_own_identity_and_only_safe_deletion_markers(tmp_path: Path):
+    ensure_agent_workspace("deepseek", root=tmp_path)
+    installation_id = "a" * 32
+    catalog = build_agent_instance_catalog(
+        {
+            "agents": [_profile()],
+            "agent_tombstones": [
+                {"id": "deleted-agent", "deleted_at": "2026-11-24T12:00:00Z"}
+            ],
+        },
+        installation_id,
+        updated_at="2026-11-25T12:00:00Z",
+        agents_root=tmp_path,
+    )
+    assert catalog["schema"] == AGENT_INSTANCE_CATALOG_SCHEMA
+    assert catalog["installation_id"] == installation_id
+    assert catalog["agents"][0]["id"] == "deepseek"
+    assert catalog["tombstones"] == [
+        {"id": "deleted-agent", "deleted_at": "2026-11-24T12:00:00Z"}
+    ]
+    assert agent_instance_catalog_path(installation_id) == f"agents/instances/{installation_id}.json"
+    encoded = json.dumps(catalog, ensure_ascii=False)
+    assert "vault:v1:" not in encoded
+
+
+def test_instance_catalog_detector_and_daily_heartbeat(tmp_path: Path):
+    catalog = build_agent_instance_catalog(
+        {"agents": [], "agent_tombstones": []},
+        "b" * 32,
+        updated_at="2026-11-25T12:00:00Z",
+        agents_root=tmp_path,
+    )
+    payload, _ = serialize_agent_catalog(catalog)
+    assert is_managed_agent_instance_catalog(payload, "b" * 32)
+    assert is_current_agent_instance_catalog(
+        payload,
+        catalog,
+        now=__import__("datetime").datetime(2026, 11, 25, 13, 0, tzinfo=__import__("datetime").timezone.utc),
+    )
+    assert not is_current_agent_instance_catalog(
+        payload,
+        catalog,
+        now=__import__("datetime").datetime(2026, 11, 27, 13, 0, tzinfo=__import__("datetime").timezone.utc),
+    )
+    assert not is_managed_agent_instance_catalog(payload, "c" * 32)
+
+
+def test_instance_catalog_rejects_unknown_remote_file_shape():
+    assert not is_managed_agent_instance_catalog('{"custom":"keep"}', "b" * 32)

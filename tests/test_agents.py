@@ -5,6 +5,7 @@ import pytest
 from app.core.agents import (
     build_agent_chat_prompt,
     normalize_agent_records,
+    reconcile_agent_tombstones,
     resolve_agent_for_job,
     slugify_agent_id,
     validate_agent_public_text,
@@ -156,3 +157,55 @@ def test_imported_agent_secret_can_be_unconfigured_but_cannot_run():
 
     with pytest.raises(ValueError, match="не настроены"):
         resolve_agent_for_job({"agents": [{**profile, "enabled": True}]}, "site-specialist", "main", "python")
+
+
+
+def test_agent_tombstones_record_deletions_and_clear_only_after_readd():
+    existing = [{"id": "older-agent", "deleted_at": "2026-11-20T10:00:00Z"}]
+    previous = [_profile(), _profile(id="removed-agent")]
+    current = [_profile()]
+    removed = reconcile_agent_tombstones(
+        existing, previous, current, deleted_at="2026-11-25T10:00:00Z"
+    )
+    assert removed == [
+        {"id": "older-agent", "deleted_at": "2026-11-20T10:00:00Z"},
+        {"id": "removed-agent", "deleted_at": "2026-11-25T10:00:00Z"},
+    ]
+
+    restored = reconcile_agent_tombstones(removed, [], [_profile(id="removed-agent")])
+    assert restored == [{"id": "older-agent", "deleted_at": "2026-11-20T10:00:00Z"}]
+
+
+def test_agent_job_requires_the_target_installation_id():
+    import json
+
+    from app.cloud_agent.agent import CloudAgent
+
+    class Config:
+        def snapshot(self):
+            return {"cloud_agent": {
+                "installation_id": "a" * 32,
+                "agents": [_profile()],
+            }}
+
+    class GitHub:
+        def read_text(self, path):
+            job = {
+                "schema": "chat-cloud-job/v4",
+                "job_id": "wrong-device-job",
+                "stream_id": "main",
+                "agent_id": "site-specialist",
+                "installation_id": "b" * 32,
+                "operation": "agent",
+                "parameters": {},
+            }
+            return json.dumps(job), "sha"
+
+    agent = object.__new__(CloudAgent)
+    agent.config = Config()
+    with pytest.raises(ValueError, match="другой установке"):
+        agent._process_job(
+            {"name": "wrong-device-job.json"},
+            stream={"id": "main", "name": "Main"},
+            github=GitHub(),
+        )

@@ -452,6 +452,11 @@ class AgentsPage(QWidget):
         self.status.setObjectName("PageSubtitle")
         self.status.setWordWrap(True)
         root.addWidget(self.status)
+
+        self.sync_status = QLabel()
+        self.sync_status.setObjectName("PageSubtitle")
+        self.sync_status.setWordWrap(True)
+        root.addWidget(self.sync_status)
         self.refresh()
 
     def _cloud_config(self) -> dict:
@@ -500,6 +505,22 @@ class AgentsPage(QWidget):
             if records else
             "Пока агентов нет. Добавь первого специалиста — локальная папка кода создастся автоматически."
         )
+        cloud_config = self._cloud_config()
+        installation_id = str(cloud_config.get("installation_id") or "")
+        sync_state = str(cloud_config.get("agent_catalog_sync_status") or "pending")
+        sync_message = str(cloud_config.get("agent_catalog_sync_message") or "Ожидает первой синхронизации")
+        sync_at = str(cloud_config.get("agent_catalog_sync_at") or "")
+        state_label = {
+            "synced": "Синхронизирован",
+            "warning": "Частично синхронизирован",
+            "error": "Ошибка синхронизации",
+            "pending": "Ожидает синхронизации",
+        }.get(sync_state, "Ожидает синхронизации")
+        installation_label = installation_id[:8] if installation_id else "не назначена"
+        details = f"Установка: {installation_label} · {state_label}. {sync_message}"
+        if sync_at:
+            details += f" · Последняя публикация: {sync_at}"
+        self.sync_status.setText(details)
         self._update_actions(self.list_widget.currentRow())
 
     def _selected(self) -> dict | None:
@@ -531,7 +552,15 @@ class AgentsPage(QWidget):
         normalized = normalize_agent_records({"agents": records})
         for record in normalized:
             ensure_agent_workspace(record["id"])
-        self.config.save({"cloud_agent": {"agents": normalized}})
+        from app.core.agents import reconcile_agent_tombstones
+        cloud_config = self.config.snapshot().get("cloud_agent", {})
+        tombstones = reconcile_agent_tombstones(
+            cloud_config.get("agent_tombstones"), previous, normalized,
+        )
+        self.config.save({"cloud_agent": {
+            "agents": normalized,
+            "agent_tombstones": tombstones,
+        }})
         previous_refs = self._secret_refs(previous)
         current_refs = self._secret_refs(normalized)
         for reference in previous_refs - current_refs:
