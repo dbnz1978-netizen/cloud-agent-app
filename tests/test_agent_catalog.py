@@ -7,6 +7,7 @@ from app.cloud_agent.agent_catalog import (
     AGENT_CATALOG_SCHEMA,
     build_agent_catalog,
     serialize_agent_catalog,
+    is_managed_agent_catalog,
 )
 from app.core.agent_workspace import ensure_agent_workspace
 
@@ -36,6 +37,9 @@ def test_public_catalog_includes_instructions_and_placeholders_but_never_secret_
     assert catalog["agents"][0]["enabled"] is True
     assert catalog["agents"][0]["local_module_available"] is True
     assert catalog["agents"][0]["module_ready"] is False
+    assert catalog["agents"][0]["module_status"] == "not_implemented"
+    assert catalog["agents"][0]["secrets_configured"] is True
+    assert catalog["managed_by"] == "Cloud Agent"
     assert catalog["agents"][0]["required_secrets"] == [{
         "name": "DEEPSEEK_API_KEY",
         "placeholder": "{{DEEPSEEK_API_KEY}}",
@@ -75,3 +79,18 @@ def test_catalog_marks_implemented_local_module_as_ready(tmp_path: Path):
     catalog = build_agent_catalog({"agents": [_profile()]}, agents_root=tmp_path)
     assert catalog["agents"][0]["local_module_available"] is True
     assert catalog["agents"][0]["module_ready"] is True
+    assert catalog["agents"][0]["module_status"] == "ready_static"
+
+
+
+def test_managed_catalog_detector_accepts_legacy_and_current_formats():
+    catalog = {
+        "schema": AGENT_CATALOG_SCHEMA,
+        "catalog_version": 1,
+        "agents": [],
+    }
+    assert is_managed_agent_catalog(json.dumps(catalog))
+    current = {**catalog, "managed_by": "Cloud Agent"}
+    assert is_managed_agent_catalog(json.dumps(current))
+    assert not is_managed_agent_catalog(json.dumps({**current, "custom": "keep me"}))
+    assert not is_managed_agent_catalog(json.dumps({**current, "managed_by": "someone else"}))
