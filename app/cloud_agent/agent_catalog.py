@@ -131,7 +131,11 @@ def is_managed_agent_catalog(content: str) -> bool:
     root_fields = set(document)
     if root_fields not in (_LEGACY_ROOT_FIELDS, _CURRENT_ROOT_FIELDS):
         return False
-    if document.get("schema") != AGENT_CATALOG_SCHEMA or document.get("catalog_version") != 1:
+    if (
+        document.get("schema") != AGENT_CATALOG_SCHEMA
+        or type(document.get("catalog_version")) is not int
+        or document.get("catalog_version") != 1
+    ):
         return False
     if "managed_by" in document and document.get("managed_by") != AGENT_CATALOG_MANAGED_BY:
         return False
