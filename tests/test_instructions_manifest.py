@@ -25,7 +25,7 @@ def test_canonical_instruction_manifest_matches_all_documents():
     assert document["source_repository"] == INSTRUCTIONS_REPOSITORY
     assert document["source_branch"] == INSTRUCTIONS_BRANCH
     assert document["schema"] == INSTRUCTIONS_SCHEMA
-    assert document["instruction_version"] == "1.2.5"
+    assert document["instruction_version"] == "1.2.6"
     for item in manifest.documents:
         # Git checkout on Windows may convert LF to CRLF. The Git blob and the
         # downloaded Contents API payload use LF, so normalize checkout bytes.
