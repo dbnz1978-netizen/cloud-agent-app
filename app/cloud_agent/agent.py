@@ -48,6 +48,10 @@ MAX_OUTPUT_TOTAL_BYTES = 100 * 1024 * 1024
 MAX_OUTPUT_FILES = 250
 
 
+class JobClaimConflict(RuntimeError):
+    """The inbox item was claimed elsewhere; this worker must not publish a failure."""
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -165,6 +169,14 @@ class _RepositoryWriteGuard:
         with self._lock:
             return self._client.write_text(*args, **kwargs)
 
+    def write_text_if_absent(self, *args, **kwargs):
+        with self._lock:
+            return self._client.write_text_if_absent(*args, **kwargs)
+
+    def write_text_upsert(self, *args, **kwargs):
+        with self._lock:
+            return self._client.write_text_upsert(*args, **kwargs)
+
     def write_files(self, *args, **kwargs):
         with self._lock:
             return self._client.write_files(*args, **kwargs)
@@ -216,6 +228,87 @@ class CloudAgent:
         if notifier is not None:
             notifier.notify(event, message)
 
+    @staticmethod
+    def _is_missing_github_file(error: Exception) -> bool:
+        detail = str(error).casefold()
+        return "not found" in detail or "http 404" in detail
+
+    def _read_terminal_completion(self, client, job_id: str) -> dict | None:
+        try:
+            raw, _sha = client.read_text(f"completed/{job_id}.json")
+        except GitHubError as exc:
+            if self._is_missing_github_file(exc):
+                return None
+            raise
+        try:
+            marker = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        if (
+            isinstance(marker, dict)
+            and str(marker.get("job_id") or "") == job_id
+            and str(marker.get("status") or "").casefold() in {"completed", "failed"}
+        ):
+            return marker
+        return None
+
+    def _delete_marker_if_present(
+        self, client, path: str, message: str, *, expected_sha: str | None = None
+    ) -> bool:
+        try:
+            _raw, current_sha = client.read_text(path)
+        except GitHubError as exc:
+            if self._is_missing_github_file(exc):
+                return False
+            raise
+        if expected_sha is not None and current_sha != expected_sha:
+            return False
+        try:
+            client.delete(path, current_sha, message)
+        except GitHubError as exc:
+            detail = str(exc).casefold()
+            if "http 404" in detail or "http 409" in detail or "not found" in detail:
+                return False
+            raise
+        return True
+
+    def _cleanup_completed_job_markers(
+        self, client, filename: str, *, inbox_sha: str | None, completed: dict
+    ) -> None:
+        job_id = filename[:-5] if filename.endswith(".json") else filename
+        if inbox_sha:
+            self._delete_marker_if_present(
+                client, f"inbox/{filename}", f"Discard duplicate Cloud Agent job {job_id}",
+                expected_sha=inbox_sha,
+            )
+        running_path = f"running/{filename}"
+        try:
+            raw_running, running_sha = client.read_text(running_path)
+        except GitHubError as exc:
+            if self._is_missing_github_file(exc):
+                return
+            raise
+        try:
+            running = json.loads(raw_running)
+        except (TypeError, ValueError):
+            running = {}
+        if isinstance(running, dict) and running.get("job_id") not in (None, "", job_id):
+            return
+        completed_source = str(completed.get("source_sha") or "")
+        running_source = str(running.get("source_sha") or "") if isinstance(running, dict) else ""
+        if completed_source and running_source and completed_source != running_source:
+            return
+        try:
+            client.delete(
+                running_path, running_sha,
+                f"Remove stale running marker for completed Cloud Agent job {job_id}",
+            )
+        except GitHubError as exc:
+            detail = str(exc).casefold()
+            if "http 404" in detail or "http 409" in detail or "not found" in detail:
+                return
+            raise
+
     def _progress(self, phase: str, current: int, total: int, detail: str = "") -> None:
         callback = getattr(self, "on_progress", None)
         if callback is None:
@@ -249,7 +342,7 @@ class CloudAgent:
             except GitHubError as exc:
                 if "not found" not in str(exc).lower():
                     raise
-                client.write_text(marker, "Cloud Agent managed directory.\n", f"Initialize {folder} directory")
+                client.write_text_if_absent(marker, "Cloud Agent managed directory.\n", f"Initialize {folder} directory")
 
     def _publish(self, path: str, data: dict, github: GitHubClient | None = None) -> None:
         client = github or self.github
@@ -265,11 +358,7 @@ class CloudAgent:
             compact["report"] = report
             compact["result_truncated"] = True
             payload = json.dumps(compact, ensure_ascii=False, indent=2)
-        try:
-            client.write_text(path, payload, f"Cloud Agent result: {Path(path).name}")
-        except GitHubError:
-            _old_text, sha = client.read_text(path)
-            client.write_text(path, payload, f"Cloud Agent update: {Path(path).name}", sha=sha)
+        client.write_text_upsert(path, payload, f"Cloud Agent result: {Path(path).name}")
 
     def _read_input_files(self, job_id: str, declarations: object, input_dir: Path, github: GitHubClient | None = None) -> list[dict]:
         client = github or self.github
@@ -461,13 +550,38 @@ class CloudAgent:
         }
         if not filename.endswith(".json"):
             return
-        self._speak("receive_error", "Не удалось принять задание из облака. Проверьте журнал Cloud Agent.")
         raw_job_id = filename[:-5]
         if not JOB_ID_RE.fullmatch(raw_job_id):
             return
         # A rejected Windows-reserved name may still be used in a repository path
         # to publish the failure record; it is never used for a local filesystem path.
         job_id = raw_job_id
+        try:
+            _inbox_raw, inbox_sha = client.read_text(f"inbox/{filename}")
+        except GitHubError as exc:
+            if self._is_missing_github_file(exc):
+                inbox_sha = None
+            else:
+                raise
+        terminal_marker = self._read_terminal_completion(client, job_id)
+        if terminal_marker is not None:
+            self._cleanup_completed_job_markers(
+                client, filename, inbox_sha=inbox_sha, completed=terminal_marker,
+            )
+            self._status(
+                f"Повторная обработка {job_id} остановлена: конечный результат уже опубликован."
+            )
+            return
+        self._speak("receive_error", "Не удалось принять задание из облака. Проверьте журнал Cloud Agent.")
+        source_sha = inbox_sha
+        if not source_sha:
+            try:
+                running_raw, _running_sha = client.read_text(f"running/{filename}")
+                running_document = json.loads(running_raw)
+                if isinstance(running_document, dict):
+                    source_sha = str(running_document.get("source_sha") or "") or None
+            except (GitHubError, TypeError, ValueError):
+                source_sha = None
         finished_at = _utc_now()
         result = {
             "schema": "chat-cloud-result/v2",
@@ -479,30 +593,26 @@ class CloudAgent:
             "status": "failed",
             "error": f"{type(error).__name__}: {error}",
             "finished_at": finished_at,
+            "source_sha": source_sha,
             "output_files": [],
         }
-        # Publish both records before deleting queue markers. If GitHub is unavailable,
-        # leave the marker so a later polling cycle can retry rather than lose the job.
+        # Publish both records before deleting queue markers. Safe upserts make
+        # retries idempotent and preserve the current blob SHA on the Contents API.
         self._publish(f"results/{job_id}.json", result, github=client)
-        self._publish(f"completed/{job_id}.json", {
+        completed_record = {
             "job_id": job_id,
             "status": "failed",
             "result_path": f"results/{job_id}.json",
             "output_files": 0,
             "finished_at": finished_at,
             "stream_id": str(active_stream.get("id") or "unknown"),
-        }, github=client)
+            "source_sha": source_sha,
+        }
+        self._publish(f"completed/{job_id}.json", completed_record, github=client)
         self.statistics.increment(sent=1, errors=1)
-        for folder in ("running", "inbox"):
-            path = f"{folder}/{filename}"
-            try:
-                _raw, sha = client.read_text(path)
-                client.delete(path, sha, f"Reject Cloud Agent job {job_id}")
-            except GitHubError as exc:
-                if "not found" not in str(exc).lower():
-                    LOG.warning("Could not remove rejected job marker %s", path, exc_info=True)
-            except Exception:
-                LOG.warning("Could not remove rejected job marker %s", path, exc_info=True)
+        self._cleanup_completed_job_markers(
+            client, filename, inbox_sha=inbox_sha, completed=completed_record,
+        )
         self._status(f"Задание {job_id}: failed; файлов результата: 0")
 
     def _process_job(self, entry: dict, stream: dict | None = None, github: GitHubClient | None = None) -> None:
@@ -521,6 +631,15 @@ class CloudAgent:
         job_id = _safe_job_id(filename[:-5])
         source_path = f"inbox/{filename}"
         raw, source_sha = client.read_text(source_path)
+        terminal_marker = self._read_terminal_completion(client, job_id)
+        if terminal_marker is not None:
+            self._cleanup_completed_job_markers(
+                client, filename, inbox_sha=source_sha, completed=terminal_marker,
+            )
+            self._status(
+                f"Повторное задание {job_id} пропущено: для этого ID уже есть конечный результат."
+            )
+            return
         if len(raw.encode("utf-8")) > MAX_JOB_BYTES:
             raise ValueError("Job JSON is larger than 900 KB")
         job = json.loads(raw)
@@ -634,13 +753,28 @@ class CloudAgent:
         # sandbox maximum, not by a redundant per-agent timeout setting.
         timeout = max(10, min(86400, int(job.get("timeout_seconds", 1800))))
         running_path = f"running/{filename}"
-        client.write_text(running_path, json.dumps({
+        running_payload = json.dumps({
             "job_id": job_id, "status": "running", "started_at": _utc_now(),
             "source_repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "source_branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)), "source_sha": source_sha,
             "stream_id": str(active_stream.get("id") or "unknown"),
             **agent_metadata,
-        }, ensure_ascii=False, indent=2), f"Claim Cloud Agent job {job_id}")
-        client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
+        }, ensure_ascii=False, indent=2)
+        client.write_text_upsert(
+            running_path, running_payload, f"Claim Cloud Agent job {job_id}",
+        )
+        try:
+            _running_text, running_marker_sha = client.read_text(running_path)
+        except GitHubError:
+            running_marker_sha = None
+        try:
+            client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
+        except GitHubError as exc:
+            detail = str(exc).casefold()
+            if "http 404" in detail or "http 409" in detail or "not found" in detail:
+                raise JobClaimConflict(
+                    f"Задание {job_id} уже забрал другой исполнитель; повторный запуск отменён."
+                ) from exc
+            raise
         self.statistics.increment(accepted=1)
 
         stream_id = str(active_stream.get("id") or "unknown")
@@ -713,6 +847,7 @@ class CloudAgent:
                 "status": result_status, "local_sandbox_job_id": local_job_id,
                 "duration_seconds": round(time.monotonic() - started, 3),
                 "started_at": _utc_now(), "finished_at": _utc_now(),
+                "source_sha": source_sha,
                 "input_files": input_files, "output_files": output_files,
                 "output_warnings": output_warnings,
                 "report": report,
@@ -760,6 +895,7 @@ class CloudAgent:
             self._publish(f"results/{job_id}.json", result, github=client)
             self._publish(f"completed/{job_id}.json", {
                 "job_id": job_id, "stream_id": stream_id, "status": result["status"],
+                "source_sha": source_sha,
                 **agent_metadata,
                 "result_path": f"results/{job_id}.json",
                 "output_files": len(result.get("output_files") or []),
@@ -770,8 +906,10 @@ class CloudAgent:
             self._speak("send_error", "Не удалось отправить отчёт о выполнении задания в облако.")
             raise
         try:
-            _running, running_sha = client.read_text(running_path)
-            client.delete(running_path, running_sha, f"Complete Cloud Agent job {job_id}")
+            self._delete_marker_if_present(
+                client, running_path, f"Complete Cloud Agent job {job_id}",
+                expected_sha=running_marker_sha,
+            )
         except Exception:
             LOG.warning("Could not remove running marker for %s", job_id, exc_info=True)
         if result.get("status") == "completed" and not result.get("output_warnings"):
@@ -1026,6 +1164,9 @@ class CloudAgent:
             client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
             guarded = self._guard_repository_writes(client, stream)
             self._process_job(entry, stream=stream, github=guarded)
+        except JobClaimConflict as exc:
+            LOG.info("Skipped duplicate queue claim for %s in stream %s: %s", filename, stream.get("id"), exc)
+            self._status(str(exc))
         except Exception as exc:
             LOG.exception("Could not process inbox item %s for stream %s", filename, stream.get("id"))
             try:
