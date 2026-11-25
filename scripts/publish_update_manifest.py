@@ -211,6 +211,21 @@ def main() -> int:
     payload = json.dumps(document, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     api_path = f"{API}/repos/{REPO}/contents/updater/update_manifest.json"
     current = request("GET", api_path, params={"ref": "main"}).json()
+    current_content = str(current.get("content") or "")
+    if str(current.get("encoding") or "").lower() == "base64" and current_content.strip():
+        try:
+            current_document = json.loads(
+                base64.b64decode(current_content, validate=False).decode("utf-8-sig")
+            )
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            current_document = None
+        if current_document == document:
+            current_sha = str(current.get("sha") or "")
+            if current_sha:
+                verify_manifest(api_path, document, current_sha)
+                print(f"Stable update manifest for Cloud Agent {document['latest_version']} is already current and verified.")
+                return 0
+
     encoded = base64.b64encode(payload.encode("utf-8")).decode("ascii")
     write_response = request("PUT", api_path, json={
         "message": f"Publish Cloud Agent update manifest v{document['latest_version']}",
