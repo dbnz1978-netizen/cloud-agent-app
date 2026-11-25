@@ -259,7 +259,7 @@ jobs:
             dist/SHA256SUMS.txt
 
       - name: Publish and verify stable update manifest
-        if: steps.guard.outputs.skip != 'true' && steps.guard.outputs.manifest_only != 'true'
+        if: steps.guard.outputs.skip != 'true'
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
