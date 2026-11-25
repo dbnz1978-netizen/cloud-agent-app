@@ -32,6 +32,7 @@ _VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _FILENAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}\.md$")
 _REQUIRED_DOCUMENTS = {
     "CHATGPT_CLOUD_AGENT_PROMPT_RU.md",
+    "CATALOG_AI_WORKFLOW_RU.md",
     "CLOUD_AGENT_PROTOCOL_RU.md",
     "DB_SAFE_OPERATIONS_RU.md",
     "LARGE_BACKUP_WORKFLOW_RU.md",
