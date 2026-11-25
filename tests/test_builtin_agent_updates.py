@@ -96,3 +96,16 @@ def test_other_agent_workspaces_keep_the_existing_template_behavior(tmp_path: Pa
 
     assert "NotImplementedError" in (folder / "agent.py").read_text(encoding="utf-8")
     assert not (tmp_path / "agents" / "custom-agent" / "agent.py").read_bytes().startswith(b"def run")
+
+
+def test_released_bundle_contains_the_pinned_agent_module_and_hash(tmp_path: Path):
+    repository_root = Path(__file__).resolve().parents[1]
+    module_path = repository_root / "app" / "bundled_agents" / "crazyrouter-image" / "agent.py"
+    expected_hash = "0e48b52172d3468b210c1861b93c5b95f0b3069d7c8a93556403903b681487a7"
+
+    assert hashlib.sha256(module_path.read_bytes()).hexdigest() == expected_hash
+    spec = (repository_root / "CloudAgent.spec").read_text(encoding="utf-8")
+    workflow = (repository_root / ".github" / "workflows" / "release-windows-draft.yml").read_text(encoding="utf-8")
+    assert "app/bundled_agents/crazyrouter-image/agent.py" in spec
+    assert "_internal/app/bundled_agents/crazyrouter-image/agent.py" in workflow
+    assert expected_hash in workflow
