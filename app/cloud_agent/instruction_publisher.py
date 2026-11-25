@@ -18,6 +18,16 @@ from .github_client import GitHubClient, GitHubError
 from .streams import resolve_runtime_streams
 
 
+INSTRUCTION_RETRY_BASE_MS = 15 * 60 * 1000
+INSTRUCTION_RETRY_MAX_MS = 6 * 60 * 60 * 1000
+
+
+def instruction_retry_delay_ms(attempt: int) -> int:
+    """Return bounded exponential retry delay: 15m, 30m, 1h, up to 6h."""
+    attempt = max(1, int(attempt))
+    return min(INSTRUCTION_RETRY_BASE_MS * (2 ** min(attempt - 1, 5)), INSTRUCTION_RETRY_MAX_MS)
+
+
 def _atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".instruction-backup-", suffix=".tmp", dir=str(path.parent))
@@ -235,7 +245,10 @@ def publish_instruction_bundle(
         "instruction_version": version,
         "status": "published" if changed else "current",
         "verified": True,
+        "verified_documents": len(document_files),
         "verified_files": verified_files,
+        "expected_files": len(files),
+        "manifest_verified": True,
         "written": sorted(changed),
         "backed_up": sorted(backup_files),
         "commit": commit.get("commit") if commit else None,
@@ -246,6 +259,7 @@ def publish_instructions_to_streams(
     instruction_dir: Path,
     cloud_config: dict,
     backup_root: Path,
+    stream_ids: list[str] | None = None,
 ) -> dict:
     """Publish the validated instruction bundle to every configured stream repository."""
     cloud = dict(cloud_config or {})
@@ -260,10 +274,26 @@ def publish_instructions_to_streams(
     # Validate the source bundle before opening any destination repository.
     source_version, _source_manifest, _source_files = _load_instruction_bundle(instruction_dir)
     streams = resolve_runtime_streams(cloud, primary_token)
-    results: list[dict] = []
+    scope_all = stream_ids is None
+    requested_ids = (
+        {str(item).strip().lower() for item in stream_ids if str(item).strip()}
+        if stream_ids is not None else {str(item.get("id") or "") for item in streams}
+    )
+    if not scope_all and not requested_ids:
+        raise ValueError("Для адресной публикации нужно указать ID хотя бы одного потока.")
+    target_streams = [item for item in streams if str(item.get("id") or "") in requested_ids]
+    available_ids = {str(item.get("id") or "") for item in streams}
+    results: list[dict] = [
+        {
+            "stream_id": missing_id, "repository": "", "branch": "",
+            "status": "error", "verified": False,
+            "error": "Выбранный поток не найден среди включённых и настроенных потоков.",
+        }
+        for missing_id in sorted(requested_ids - available_ids)
+    ]
     seen: dict[tuple[str, str], dict] = {}
 
-    for stream in streams:
+    for stream in target_streams:
         repository = str(stream.get("repository") or "").strip()
         requested_branch = str(stream.get("branch") or "").strip()
         stream_id = str(stream.get("id") or "unknown")
@@ -299,7 +329,11 @@ def publish_instructions_to_streams(
                     results.append({
                         "stream_id": stream_id, "repository": repository, "branch": branch,
                         "instruction_version": source_version, "status": "current",
-                        "verified": True, "verified_files": previous.get("verified_files", 0),
+                        "verified": True,
+                        "verified_documents": previous.get("verified_documents", 0),
+                        "verified_files": previous.get("verified_files", 0),
+                        "expected_files": previous.get("expected_files", previous.get("verified_files", 0)),
+                        "manifest_verified": previous.get("manifest_verified", False),
                         "written": [], "backed_up": [], "commit": previous.get("commit"),
                         "shared_with_stream_id": previous.get("stream_id"),
                     })
@@ -326,8 +360,10 @@ def publish_instructions_to_streams(
 
     return {
         "instruction_version": source_version,
-        "total": len(streams),
+        "total": len(results),
         "results": results,
+        "scope_all": scope_all,
+        "requested_stream_ids": sorted(requested_ids),
         "published": sum(bool(item.get("verified")) for item in results),
         "failed": sum(not bool(item.get("verified")) for item in results),
     }

@@ -1,7 +1,7 @@
 {
   "name": "cloud-agent-app",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "private": true,
-  "description": "Cloud Agent Windows application with per-installation agent catalogs and safe multi-device routing",
+  "description": "Cloud Agent Windows application with verified automatic instruction publishing and per-installation agent catalogs",
   "runtime_repository": "dbnz1978-netizen/chatgpt-cloud-agent"
 }
