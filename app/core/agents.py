@@ -144,6 +144,10 @@ def normalize_agent_tombstones(value: object) -> list[dict]:
             raise ValueError("В отметке об удалении указан недопустимый ID агента.")
         if not deleted_at or len(deleted_at) > 64:
             raise ValueError(f"Для отметки об удалении агента {agent_id} нужна корректная дата.")
+        try:
+            datetime.fromisoformat(deleted_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(f"Для отметки об удалении агента {agent_id} нужна дата ISO 8601.") from exc
         previous = latest.get(agent_id)
         if previous is None or deleted_at > previous["deleted_at"]:
             latest[agent_id] = {"id": agent_id, "deleted_at": deleted_at}

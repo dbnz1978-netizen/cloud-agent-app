@@ -888,6 +888,7 @@ class CloudAgent:
         current_count = 0
         conflicts = 0
         errors = 0
+        confirmed_at = ""
         for stream in streams:
             client = stream.get("client")
             if client is None:
@@ -922,8 +923,13 @@ class CloudAgent:
 
                 if current is not None and is_current_agent_instance_catalog(current, instance_catalog):
                     current_count += 1
+                    confirmed_at = max(
+                        confirmed_at,
+                        str(json.loads(current).get("updated_at") or ""),
+                    )
                 else:
                     instance_catalog["updated_at"] = _utc_now()
+                    confirmed_at = max(confirmed_at, instance_catalog["updated_at"])
                     payload, _revision = serialize_agent_catalog(instance_catalog)
                     guarded.write_text(
                         instance_path,
@@ -989,6 +995,23 @@ class CloudAgent:
                     details += f"; и ещё {len(blocked_profiles) - 5}"
                 message += " Проблемные профили: " + details
             self._status(message)
+
+        sync_state = "error" if errors or conflicts else ("warning" if blocked_profiles else "synced")
+        save_config = getattr(self.config, "save", None)
+        if callable(save_config):
+            cloud_state = self.config.snapshot().get("cloud_agent", {})
+            sync_patch = {
+                "agent_catalog_sync_status": sync_state,
+                "agent_catalog_sync_message": (
+                    "Не удалось синхронизировать каталог" if sync_state == "error"
+                    else "Часть профилей не опубликована из-за локальных проверок" if sync_state == "warning"
+                    else "Каталог установки синхронизирован"
+                ),
+            }
+            if confirmed_at:
+                sync_patch["agent_catalog_sync_at"] = confirmed_at
+            if any(cloud_state.get(key) != value for key, value in sync_patch.items()):
+                save_config({"cloud_agent": sync_patch})
         return changed
 
     def _guard_repository_writes(self, client: GitHubClient, stream: dict):
