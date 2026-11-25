@@ -94,3 +94,16 @@ def test_managed_catalog_detector_accepts_legacy_and_current_formats():
     assert is_managed_agent_catalog(json.dumps(current))
     assert not is_managed_agent_catalog(json.dumps({**current, "custom": "keep me"}))
     assert not is_managed_agent_catalog(json.dumps({**current, "managed_by": "someone else"}))
+
+
+
+def test_catalog_rejects_local_module_with_incompatible_run_signature(tmp_path: Path):
+    folder = ensure_agent_workspace("deepseek", root=tmp_path)
+    (folder / "agent.py").write_text(
+        "def run():\n    return {'status': 'ok'}\n",
+        encoding="utf-8",
+    )
+    catalog = build_agent_catalog({"agents": [_profile()]}, agents_root=tmp_path)
+    assert catalog["agents"][0]["local_module_available"] is True
+    assert catalog["agents"][0]["module_ready"] is False
+    assert catalog["agents"][0]["module_status"] == "invalid_entrypoint_signature"
