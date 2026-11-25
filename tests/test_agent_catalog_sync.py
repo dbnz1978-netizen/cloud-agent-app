@@ -251,3 +251,46 @@ def test_catalog_sync_continues_after_one_stream_fails(tmp_path: Path, monkeypat
     assert "agents/catalog.json" not in first.writes
     assert "agents/catalog.json" in second.writes
     assert any("owner/queue-one" in item and "403 Forbidden" in item for item in statuses)
+
+
+
+def test_catalog_sync_skips_one_profile_with_unavailable_secret_and_publishes_healthy_agents(tmp_path: Path, monkeypatch):
+    import app.core.agent_workspace as workspace_module
+    import app.cloud_agent.agent_catalog as catalog_module
+    import app.cloud_agent.agent as agent_module
+
+    monkeypatch.setattr(workspace_module, "AGENTS_ROOT", tmp_path / "agents")
+    monkeypatch.setattr(catalog_module, "AGENTS_ROOT", tmp_path / "agents")
+
+    broken = _profile()
+    broken["id"] = "broken"
+    broken["name"] = "Broken profile"
+    broken["secrets"][0]["reference"] = "vault:v1:" + "d" * 32
+
+    def fake_unprotect(reference):
+        if reference.endswith("d" * 32):
+            raise RuntimeError("secret reference is unavailable")
+        return "local-test-secret"
+
+    monkeypatch.setattr(agent_module, "unprotect_secret", fake_unprotect)
+
+    from app.core.agent_workspace import ensure_agent_workspace
+    ensure_agent_workspace("broken", root=tmp_path / "agents")
+    ensure_agent_workspace("ftp", root=tmp_path / "agents")
+
+    github = FakeGitHub()
+    agent = object.__new__(CloudAgent)
+    agent.config = FakeConfig({"agents": [broken, _profile()]})
+    agent.repository = "owner/queue"
+    agent.branch = "main"
+    agent.streams = [{
+        "id": "site_shop", "name": "Shop",
+        "repository": "owner/queue", "branch": "main", "client": github,
+    }]
+    statuses = []
+    agent._status = statuses.append
+
+    assert agent._sync_agent_catalog() is True
+    catalog = json.loads(github.writes["agents/catalog.json"]["content"])
+    assert [item["id"] for item in catalog["agents"]] == ["ftp"]
+    assert any("broken" in item and "secret reference is unavailable" in item for item in statuses)
