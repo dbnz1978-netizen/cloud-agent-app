@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import requests
@@ -100,6 +101,65 @@ def build_manifest(release: dict, checksum_text: str, release_notes: str) -> dic
     }
 
 
+
+def verify_manifest(
+    api_path: str,
+    expected_document: dict,
+    expected_sha: str,
+    *,
+    attempts: int = 8,
+    delay_seconds: float = 1.0,
+) -> dict:
+    """Wait for GitHub's main-ref Contents read to expose the just-written blob.
+
+    GitHub can briefly return the previous Contents representation immediately
+    after a successful PUT. Verify both the returned blob SHA and decoded JSON,
+    retrying short-lived read-after-write inconsistencies instead of failing
+    an otherwise successful release publication.
+    """
+    attempts = max(1, min(20, int(attempts)))
+    delay = max(0.0, min(5.0, float(delay_seconds)))
+    last_issue = "GitHub did not return the newly written manifest."
+    for attempt in range(attempts):
+        try:
+            verified = request(
+                "GET",
+                api_path,
+                params={"ref": "main"},
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            ).json()
+            verified_sha = str(verified.get("sha") or "")
+            if expected_sha and verified_sha != expected_sha:
+                last_issue = (
+                    f"GitHub still serves blob {verified_sha or '<missing>'}; "
+                    f"expected {expected_sha}."
+                )
+            else:
+                encoded = str(verified.get("content") or "")
+                if str(verified.get("encoding") or "").lower() != "base64" or not encoded.strip():
+                    last_issue = "GitHub returned no base64 manifest content yet."
+                else:
+                    try:
+                        actual = json.loads(
+                            base64.b64decode(encoded, validate=False).decode("utf-8-sig")
+                        )
+                    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        last_issue = f"GitHub returned unreadable manifest content: {exc}"
+                    else:
+                        if actual == expected_document:
+                            return actual
+                        last_issue = "GitHub returned the expected blob SHA but its JSON differs from the published manifest."
+        except Exception as exc:
+            last_issue = f"Could not read the published manifest: {type(exc).__name__}: {exc}"
+
+        if attempt + 1 < attempts and delay:
+            time.sleep(delay)
+
+    raise RuntimeError(
+        f"The update manifest was written but verification did not match after {attempts} reads. {last_issue}"
+    )
+
+
 def _release_tag() -> str:
     tag = os.environ.get("RELEASE_TAG", "").strip()
     if tag:
@@ -151,18 +211,34 @@ def main() -> int:
     payload = json.dumps(document, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     api_path = f"{API}/repos/{REPO}/contents/updater/update_manifest.json"
     current = request("GET", api_path, params={"ref": "main"}).json()
+    current_content = str(current.get("content") or "")
+    if str(current.get("encoding") or "").lower() == "base64" and current_content.strip():
+        try:
+            current_document = json.loads(
+                base64.b64decode(current_content, validate=False).decode("utf-8-sig")
+            )
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            current_document = None
+        if current_document == document:
+            current_sha = str(current.get("sha") or "")
+            if current_sha:
+                verify_manifest(api_path, document, current_sha)
+                print(f"Stable update manifest for Cloud Agent {document['latest_version']} is already current and verified.")
+                return 0
+
     encoded = base64.b64encode(payload.encode("utf-8")).decode("ascii")
-    request("PUT", api_path, json={
+    write_response = request("PUT", api_path, json={
         "message": f"Publish Cloud Agent update manifest v{document['latest_version']}",
         "content": encoded,
         "sha": current["sha"],
         "branch": "main",
     })
+    updated_content = write_response.json().get("content") or {}
+    updated_sha = str(updated_content.get("sha") or "")
+    if not updated_sha:
+        raise RuntimeError("GitHub accepted the update manifest write but did not return its new blob SHA.")
 
-    verified = request("GET", api_path, params={"ref": "main"}).json()
-    written = base64.b64decode(verified.get("content", ""), validate=False).decode("utf-8")
-    if json.loads(written) != document:
-        raise RuntimeError("The update manifest was written but verification did not match.")
+    verify_manifest(api_path, document, updated_sha)
     print(f"Published and verified stable update manifest for Cloud Agent {document['latest_version']}.")
     return 0
 

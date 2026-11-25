@@ -78,7 +78,13 @@ def test_workflow_artifact_storage_quota_cannot_block_ci_or_stable_release():
     release = (root / ".github" / "workflows" / "release-windows-draft.yml").read_text(encoding="utf-8")
 
     assert "      - name: Upload portable test build\n        # This CI-only convenience artifact must not block validation when GitHub storage is full.\n        continue-on-error: true" in ci
-    assert "      - name: Upload build artifacts\n        if: steps.guard.outputs.skip != 'true'\n        # Release assets are uploaded directly from dist below; this Actions artifact is optional.\n        continue-on-error: true" in release
+    # Release assets are uploaded directly to GitHub Releases. Do not duplicate them
+    # in Actions artifact storage, which may be at quota.
+    assert "      - name: Upload build artifacts" not in release
+    assert "CloudAgent_Python_Source_v${{ steps.meta.outputs.version }}.zip" in release
+    assert "CloudAgent_Windows_x64_v${{ steps.meta.outputs.version }}.zip" in release
+    assert "CloudAgentUpdater.exe" in release
+    assert "manifest_only" in release
 
 
 def test_server_components_are_bundled_in_portable_app_and_verified_by_manifest():

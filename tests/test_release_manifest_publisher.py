@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import base64
+import json
+
 import pytest
 
-from scripts.publish_update_manifest import build_manifest
+import scripts.publish_update_manifest as publisher
+from scripts.publish_update_manifest import build_manifest, verify_manifest
 
 
 def _release():
@@ -41,6 +45,78 @@ def test_build_manifest_uses_all_release_packages_and_checksums():
     assert manifest["packages"]["updater"]["sha256"] == "c" * 64
     assert manifest["release_notes"] == "Кураторские заметки для выпуска."
     assert manifest["release_url"] == ""
+
+
+
+
+def test_verify_manifest_retries_until_main_ref_exposes_the_updated_blob(monkeypatch):
+    expected = {
+        "schema": "cloud-agent-update-manifest/v2",
+        "latest_version": "1.22.1",
+        "packages": {"windows-x64": {"asset_id": 123}},
+    }
+    stale = {
+        "schema": "cloud-agent-update-manifest/v2",
+        "latest_version": "1.22.0",
+    }
+
+    def encoded(document):
+        return base64.b64encode(
+            json.dumps(document, sort_keys=True).encode("utf-8")
+        ).decode("ascii")
+
+    responses = iter([
+        {"sha": "previous-sha", "encoding": "base64", "content": encoded(stale)},
+        {"sha": "new-blob-sha", "encoding": "base64", "content": encoded(expected)},
+    ])
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, value):
+            self.value = value
+
+        def json(self):
+            return self.value
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        return FakeResponse(next(responses))
+
+    monkeypatch.setattr(publisher, "request", fake_request)
+
+    actual = verify_manifest(
+        "https://api.github.com/repos/example/app/contents/updater/update_manifest.json",
+        expected,
+        "new-blob-sha",
+        attempts=3,
+        delay_seconds=0,
+    )
+
+    assert actual == expected
+    assert len(calls) == 2
+    assert calls[-1][2]["params"] == {"ref": "main"}
+    assert calls[-1][2]["headers"]["Cache-Control"] == "no-cache"
+
+
+def test_verify_manifest_fails_with_diagnostic_after_retry_limit(monkeypatch):
+    expected = {"latest_version": "1.22.1"}
+    stale = {
+        "sha": "old-sha",
+        "encoding": "base64",
+        "content": base64.b64encode(b'{"latest_version":"1.22.0"}').decode("ascii"),
+    }
+
+    class FakeResponse:
+        def json(self):
+            return stale
+
+    monkeypatch.setattr(
+        publisher, "request",
+        lambda *_args, **_kwargs: FakeResponse(),
+    )
+
+    with pytest.raises(RuntimeError, match="after 2 reads.*old-sha"):
+        verify_manifest("https://api.github.com/manifest", expected, "new-sha", attempts=2, delay_seconds=0)
 
 
 def test_build_manifest_rejects_a_draft_release():
