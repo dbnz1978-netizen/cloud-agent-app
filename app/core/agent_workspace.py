@@ -37,7 +37,8 @@ _AGENT_TEMPLATE = "\n".join([
 _BUNDLED_AGENT_ROOT = Path(__file__).resolve().parents[1] / "bundled_agents"
 _BUILTIN_AGENT_MODULES = {
     "crazyrouter-image": {
-        "sha256": "0e48b52172d3468b210c1861b93c5b95f0b3069d7c8a93556403903b681487a7",
+        "sha256": "89620d9188861ed83073eb2d035495a59c205d6263f309b621df2400c6d637cd",
+        "equivalent_sha256s": ("0e48b52172d3468b210c1861b93c5b95f0b3069d7c8a93556403903b681487a7",),
         "previous_sha256s": (
             "e00f8d2ebb7f080ffd1954c3ca3191879a431b22b8051368788b7e023e020b8f",
         ),
@@ -79,7 +80,13 @@ def _install_builtin_agent_module(
         return {"agent_id": agent_id, "status": "preserved_non_file"}
 
     current_sha256 = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else ""
-    if current_sha256 == expected_sha256:
+    recognized_current_hashes = {expected_sha256}
+    recognized_current_hashes.update(
+        str(value).lower()
+        for value in specification.get("equivalent_sha256s", ())
+        if isinstance(value, str)
+    )
+    if current_sha256 in recognized_current_hashes:
         return {"agent_id": agent_id, "status": "up_to_date", "sha256": current_sha256}
 
     previous_hashes = {
