@@ -178,6 +178,9 @@ def test_catalog_sync_updates_existing_legacy_catalog_and_ignores_stale_revision
     monkeypatch.setattr(workspace_module, "AGENTS_ROOT", tmp_path / "agents")
     monkeypatch.setattr(catalog_module, "AGENTS_ROOT", tmp_path / "agents")
 
+    from app.core.agent_workspace import ensure_agent_workspace
+    ensure_agent_workspace("ftp", root=tmp_path / "agents")
+
     old_profile = _profile()
     old_profile["enabled"] = False
     legacy = build_agent_catalog({"agents": [old_profile]}, agents_root=tmp_path / "agents")
