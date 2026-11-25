@@ -639,6 +639,69 @@ def test_already_completed_job_discards_duplicate_inbox_and_stale_running_marker
     assert "completed" in " ".join(github.reads)
 
 
+
+
+def test_inbox_job_with_terminal_result_repairs_completion_without_reexecution():
+    job_id = "result-only"
+    job_payload = json.dumps({
+        "schema": "chat-cloud-job/v2",
+        "job_id": job_id,
+        "operation": "python",
+        "python_code": "raise AssertionError('must not execute')",
+    })
+    result_payload = json.dumps({
+        "schema": "chat-cloud-result/v2",
+        "job_id": job_id,
+        "stream_id": "stream-1",
+        "status": "completed",
+        "source_sha": "source-sha",
+        "finished_at": "2026-11-25T18:00:00Z",
+        "output_files": [{"name": "report.txt"}],
+    })
+    running_payload = json.dumps({
+        "job_id": job_id,
+        "status": "running",
+        "source_sha": "source-sha",
+    })
+
+    class FakeGitHub:
+        repository = "owner/repo"
+        branch = "main"
+
+        def __init__(self):
+            self.writes = {}
+            self.deletes = []
+
+        def read_text(self, path):
+            if path == f"inbox/{job_id}.json":
+                return job_payload, "source-sha"
+            if path == f"completed/{job_id}.json":
+                raise GitHubError("not found")
+            if path == f"results/{job_id}.json":
+                return result_payload, "result-sha"
+            if path == f"running/{job_id}.json":
+                return running_payload, "running-sha"
+            raise AssertionError(path)
+
+        def write_text_upsert(self, path, content, message):
+            self.writes[path] = json.loads(content)
+            return {"content": {"sha": path + "-sha"}}
+
+        def delete(self, path, sha, message):
+            self.deletes.append(path)
+
+    agent = object.__new__(CloudAgent)
+    agent.on_status = lambda _message: None
+    github = FakeGitHub()
+
+    agent._process_job({"name": f"{job_id}.json"}, github=github)
+
+    assert github.writes[f"completed/{job_id}.json"]["status"] == "completed"
+    assert github.writes[f"completed/{job_id}.json"]["source_sha"] == "source-sha"
+    assert github.writes[f"completed/{job_id}.json"]["output_files"] == 1
+    assert github.deletes == [f"inbox/{job_id}.json", f"running/{job_id}.json"]
+
+
 def test_json_task_runner_embeds_json_as_data_not_python_source():
     spec = {"tasks": [{"name": "filesystem.list", "parameters": {"path": "C:/Users/Test/Desktop"}}]}
     code = CloudAgent._build_json_task_runner_code(spec)
