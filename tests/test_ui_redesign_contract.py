@@ -796,11 +796,17 @@ def test_stream_page_does_not_allow_copy_until_all_instructions_are_verified():
     assert not page.copy_button.isEnabled()
 
     page.set_instruction_publication_result({
-        "instruction_version": "1.2.5",
+        "instruction_version": "1.2.7",
+        "scope_all": True,
+        "requested_stream_ids": ["stream_demo"],
         "results": [{
-            "stream_id": "main", "status": "current", "verified": True, "verified_files": 9,
-        }, {
-            "stream_id": "stream_demo", "status": "published", "verified": True, "verified_files": 9,
+            "stream_id": "stream_demo",
+            "status": "published",
+            "verified": True,
+            "verified_documents": 9,
+            "verified_files": 10,
+            "expected_files": 10,
+            "manifest_verified": True,
         }],
     })
     assert page.copy_button.isEnabled()

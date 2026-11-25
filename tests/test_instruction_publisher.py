@@ -15,6 +15,7 @@ DOCS = [
     "SANDBOX_CAPABILITIES_RU.md",
     "SECURITY_RULES_RU.md",
     "SITE_PROJECT_CONTEXT_RU.md",
+    "CATALOG_AI_WORKFLOW_RU.md",
     "START_HERE.md",
 ]
 
@@ -137,6 +138,10 @@ def test_instruction_publisher_updates_only_files_proven_by_previous_manifest(tm
     manifest_path.write_text(json.dumps(second_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     second = publish_instruction_bundle(gh, second_bundle, backup_root)
     assert second["verified"] is True
+    assert second["verified_documents"] == 9
+    assert second["verified_files"] == 10
+    assert second["expected_files"] == 10
+    assert second["manifest_verified"] is True
     assert second["instruction_version"] == "1.2.3"
     assert f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md" in second["backed_up"]
     assert gh.files[f"{INSTRUCTIONS_DIRECTORY}/START_HERE.md"] != old_data
@@ -155,7 +160,10 @@ def test_instruction_publisher_does_not_create_commit_when_bundle_is_current(tmp
 
     assert result["status"] == "current"
     assert result["verified"] is True
-    assert result["verified_files"] == 9
+    assert result["verified_documents"] == 9
+    assert result["verified_files"] == 10
+    assert result["expected_files"] == 10
+    assert result["manifest_verified"] is True
     assert result["written"] == []
     assert gh.commits == []
 
@@ -242,3 +250,84 @@ def test_instruction_publisher_refuses_readiness_when_remote_file_is_missing(tmp
     gh = MissingAfterCommitGitHub()
     with pytest.raises(GitHubError, match="не подтвердил наличие"):
         publish_instruction_bundle(gh, _make_bundle(tmp_path / "bundle"), tmp_path / "backups")
+
+
+
+def test_instruction_retry_delay_uses_bounded_exponential_backoff():
+    from app.cloud_agent.instruction_publisher import instruction_retry_delay_ms
+
+    assert instruction_retry_delay_ms(1) == 15 * 60 * 1000
+    assert instruction_retry_delay_ms(2) == 30 * 60 * 1000
+    assert instruction_retry_delay_ms(3) == 60 * 60 * 1000
+    assert instruction_retry_delay_ms(6) == 6 * 60 * 60 * 1000
+    assert instruction_retry_delay_ms(20) == 6 * 60 * 60 * 1000
+
+
+def test_instruction_publisher_can_retry_only_the_selected_stream(tmp_path, monkeypatch):
+    import app.cloud_agent.instruction_publisher as publisher_module
+
+    class FakeStreamGitHub(FakeGitHub):
+        opened_repositories = []
+
+        def __init__(self, token, repository, branch):
+            super().__init__()
+            self.repository = repository
+            self.branch = branch
+            self.__class__.opened_repositories.append(repository)
+
+        def verify(self):
+            return {"private": True, "can_write": True, "default_branch": self.branch}
+
+        def close(self):
+            return None
+
+    streams = [
+        {"id": "stream_a", "repository": "owner/queue-a", "branch": "main", "token": "token-a"},
+        {"id": "stream_b", "repository": "owner/queue-b", "branch": "stable", "token": "token-b"},
+    ]
+    monkeypatch.setattr(publisher_module, "GitHubClient", FakeStreamGitHub)
+    monkeypatch.setattr(publisher_module, "resolve_runtime_streams", lambda cloud, token: streams)
+    FakeStreamGitHub.opened_repositories.clear()
+
+    result = publisher_module.publish_instructions_to_streams(
+        _make_bundle(tmp_path / "bundle"), {}, tmp_path / "backups",
+        stream_ids=["stream_b"],
+    )
+
+    assert FakeStreamGitHub.opened_repositories == ["owner/queue-b"]
+    assert result["scope_all"] is False
+    assert result["requested_stream_ids"] == ["stream_b"]
+    assert len(result["results"]) == 1
+    row = result["results"][0]
+    assert row["stream_id"] == "stream_b"
+    assert row["verified"] is True
+    assert row["verified_documents"] == 9
+    assert row["verified_files"] == 10
+    assert row["manifest_verified"] is True
+
+
+def test_instruction_publisher_reports_missing_selected_stream_without_touching_other_repositories(
+    tmp_path, monkeypatch
+):
+    import app.cloud_agent.instruction_publisher as publisher_module
+
+    class UnexpectedGitHub:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("No repository should be opened for a missing stream")
+
+    monkeypatch.setattr(publisher_module, "GitHubClient", UnexpectedGitHub)
+    monkeypatch.setattr(
+        publisher_module, "resolve_runtime_streams",
+        lambda cloud, token: [{"id": "stream_a", "repository": "owner/queue-a", "branch": "main", "token": "token-a"}],
+    )
+
+    result = publisher_module.publish_instructions_to_streams(
+        _make_bundle(tmp_path / "bundle"), {}, tmp_path / "backups",
+        stream_ids=["deleted_stream"],
+    )
+
+    assert result["scope_all"] is False
+    assert result["requested_stream_ids"] == ["deleted_stream"]
+    assert result["failed"] == 1
+    assert result["results"][0]["stream_id"] == "deleted_stream"
+    assert result["results"][0]["verified"] is False

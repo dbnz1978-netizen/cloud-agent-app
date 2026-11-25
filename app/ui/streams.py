@@ -26,6 +26,19 @@ from app.core.secret_store import protect_secret, unprotect_secret
 from app.ui.help import help_icon
 
 
+def is_instruction_publication_verified(row: dict) -> bool:
+    """Accept only a fully verified document set plus its manifest, without a fixed count."""
+    if not isinstance(row, dict) or row.get("verified") is not True or row.get("manifest_verified") is not True:
+        return False
+    try:
+        verified_files = int(row.get("verified_files") or 0)
+        expected_files = int(row.get("expected_files") or 0)
+        verified_documents = int(row.get("verified_documents") or 0)
+    except (TypeError, ValueError):
+        return False
+    return verified_documents > 0 and expected_files == verified_files and expected_files > verified_documents
+
+
 class StreamRepositoryCreateThread(QThread):
     completed = Signal(object)
     def __init__(self, token: str, repository_name: str, parent=None):
@@ -501,7 +514,8 @@ class StreamEditDialog(QDialog):
 class StreamsPage(QWidget):
     streamsChanged = Signal()
     busyChanged = Signal(bool)
-    retryInstructionsRequested = Signal()
+    retryInstructionsRequested = Signal(str)
+    retryAllInstructionsRequested = Signal()
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -562,6 +576,14 @@ class StreamsPage(QWidget):
         self.retry_instructions_button.clicked.connect(self._retry_instruction_publication)
         self.retry_instructions_button.hide()
         instruction_row.addWidget(self.retry_instructions_button)
+        self.update_all_instructions_button = QPushButton("Обновить все потоки")
+        self.update_all_instructions_button.setToolTip(
+            "Проверить и при необходимости обновить инструкции во всех включённых рабочих потоках."
+        )
+        self.update_all_instructions_button.clicked.connect(
+            lambda _checked=False: self.retryAllInstructionsRequested.emit()
+        )
+        instruction_row.addWidget(self.update_all_instructions_button)
         root.addLayout(instruction_row)
 
         self.action_panel = QWidget(self)
@@ -726,19 +748,22 @@ class StreamsPage(QWidget):
         show_retry = state == "error" and not self._maintenance_busy
         self.retry_instructions_button.setVisible(show_retry)
         self.retry_instructions_button.setEnabled(show_retry)
+        has_enabled_streams = any(bool(item.get("enabled", True)) for item in self._records())
+        self.update_all_instructions_button.setEnabled(not self._maintenance_busy and has_enabled_streams)
 
-    def set_instruction_publication_pending(self) -> None:
+    def set_instruction_publication_pending(self, stream_ids: list[str] | None = None) -> None:
+        targets = None if stream_ids is None else {str(item) for item in stream_ids}
         records = self._records()
         for record in records:
             stream_id = str(record.get("id") or "")
-            if record.get("enabled", True):
-                self._instruction_readiness[stream_id] = {
-                    "status": "pending",
-                    "message": "Публикация и проверка 9 файлов инструкций выполняется.",
-                }
-            else:
+            if not record.get("enabled", True):
                 self._instruction_readiness[stream_id] = {
                     "status": "disabled", "message": "Поток отключён.",
+                }
+            elif targets is None or stream_id in targets:
+                self._instruction_readiness[stream_id] = {
+                    "status": "pending",
+                    "message": "Публикация и проверка комплекта инструкций выполняется.",
                 }
         self.refresh()
 
@@ -748,6 +773,10 @@ class StreamsPage(QWidget):
             for item in (result or {}).get("results", [])
         }
         records = self._records()
+        scope_all = bool((result or {}).get("scope_all", True))
+        requested_ids = {str(item) for item in (result or {}).get("requested_stream_ids", []) if str(item)}
+        if scope_all and not requested_ids:
+            requested_ids = {str(item.get("id") or "") for item in records if item.get("enabled", True)}
         for record in records:
             stream_id = str(record.get("id") or "")
             if not record.get("enabled", True):
@@ -755,13 +784,16 @@ class StreamsPage(QWidget):
                     "status": "disabled", "message": "Поток отключён.",
                 }
                 continue
+            if stream_id not in requested_ids:
+                continue
             row = rows.get(stream_id)
-            if row and row.get("verified") is True and int(row.get("verified_files") or 0) == 9:
+            if row and is_instruction_publication_verified(row):
+                documents = int(row.get("verified_documents") or 0)
                 count = int(row.get("verified_files") or 0)
                 version = str(row.get("instruction_version") or result.get("instruction_version") or "неизвестна")
                 self._instruction_readiness[stream_id] = {
                     "status": "verified",
-                    "message": f"Готово: v{version}, проверено файлов: {count}.",
+                    "message": f"Готово: v{version}, документов: {documents}, файлов с манифестом: {count}.",
                 }
             else:
                 reason = str((row or {}).get("error") or "Cloud Agent не вернул подтверждение публикации для этого потока.")
@@ -770,23 +802,29 @@ class StreamsPage(QWidget):
                 }
         self.refresh()
 
-    def set_instruction_publication_failed(self, message: str) -> None:
+    def set_instruction_publication_failed(
+        self, message: str, stream_ids: list[str] | None = None
+    ) -> None:
+        targets = None if stream_ids is None else {str(item) for item in stream_ids}
         records = self._records()
         for record in records:
             stream_id = str(record.get("id") or "")
-            if record.get("enabled", True):
-                self._instruction_readiness[stream_id] = {
-                    "status": "error", "message": str(message),
-                }
-            else:
+            if not record.get("enabled", True):
                 self._instruction_readiness[stream_id] = {
                     "status": "disabled", "message": "Поток отключён.",
+                }
+            elif targets is None or stream_id in targets:
+                self._instruction_readiness[stream_id] = {
+                    "status": "error", "message": str(message),
                 }
         self.refresh()
 
     def _retry_instruction_publication(self) -> None:
-        self.set_instruction_publication_pending()
-        self.retryInstructionsRequested.emit()
+        stream_id = self._selected_stream_id()
+        if not stream_id:
+            return
+        self.set_instruction_publication_pending([stream_id])
+        self.retryInstructionsRequested.emit(stream_id)
 
     def _update_actions(self, row: int) -> None:
         has_selection = 0 <= row < len(self._records())
@@ -842,6 +880,9 @@ class StreamsPage(QWidget):
         self.copy_button.setEnabled(not busy and has_selection and self._selected_instruction_readiness().get("status") == "verified")
         self.storage_button.setEnabled(not busy)
         self.cleanup_button.setEnabled(not busy and has_selection)
+        self.update_all_instructions_button.setEnabled(
+            not busy and any(bool(item.get("enabled", True)) for item in self._records())
+        )
         if message:
             self.status.setText(message)
         self._update_instruction_status_display()

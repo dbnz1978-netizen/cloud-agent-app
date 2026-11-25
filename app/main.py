@@ -22,7 +22,9 @@ from PySide6.QtWidgets import (
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
 from app.cloud_agent.agent import CloudAgent, configure_logging
 from app.cloud_agent.github_client import GitHubClient
-from app.cloud_agent.instruction_publisher import publish_instructions_to_streams, select_best_instruction_bundle
+from app.cloud_agent.instruction_publisher import (
+    instruction_retry_delay_ms, publish_instructions_to_streams, select_best_instruction_bundle,
+)
 from app.cloud_agent.repository_sync import RepositorySynchronizer, is_protected_runtime_repository, sync_workspace_to_streams
 from app.cloud_agent.runtime_manager import ensure_runtime
 from app.core.config import ConfigStore
@@ -36,7 +38,7 @@ from app.core.secret_store import (
 from app.core.speech import SpeechNotifier
 from app.ui.theme import stylesheet
 from app.ui.help import help_icon
-from app.ui.streams import StreamsPage
+from app.ui.streams import StreamsPage, is_instruction_publication_verified
 from app.ui.agents import AgentsPage
 from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine
 from app.updater.client import UpdateClient, UpdateError
@@ -384,16 +386,21 @@ class InstructionsPublishThread(QThread):
     published = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, instruction_dir: Path, cloud_config: dict, backup_root: Path, parent=None):
+    def __init__(
+        self, instruction_dir: Path, cloud_config: dict, backup_root: Path,
+        parent=None, stream_ids: list[str] | None = None,
+    ):
         super().__init__(parent)
         self.instruction_dir = Path(instruction_dir)
         self.cloud_config = dict(cloud_config or {})
         self.backup_root = Path(backup_root)
+        self.stream_ids = None if stream_ids is None else list(stream_ids)
 
     def run(self) -> None:
         try:
             result = publish_instructions_to_streams(
-                self.instruction_dir, self.cloud_config, self.backup_root
+                self.instruction_dir, self.cloud_config, self.backup_root,
+                stream_ids=self.stream_ids,
             )
             self.published.emit(result)
         except Exception as exc:
@@ -523,8 +530,19 @@ class MainWindow(QMainWindow):
         self._instructions_sync_busy = False
         self._instructions_sync_thread: InstructionsSyncThread | None = None
         self._instructions_publish_busy = False
-        self._instructions_publish_pending = False
+        self._instructions_publish_pending = False  # a settings change makes the running result stale
+        self._instructions_publish_pending_all = False
+        self._instructions_publish_pending_stream_ids: set[str] = set()
+        self._instructions_publish_current_stream_ids: list[str] | None = None
         self._instructions_publish_thread: InstructionsPublishThread | None = None
+        self._instruction_publish_drain_timer = QTimer(self)
+        self._instruction_publish_drain_timer.setSingleShot(True)
+        self._instruction_publish_drain_timer.timeout.connect(self._drain_queued_instruction_publication)
+        self._failed_instruction_stream_ids: set[str] = set()
+        self._instruction_retry_attempt = 0
+        self._instruction_retry_timer = QTimer(self)
+        self._instruction_retry_timer.setSingleShot(True)
+        self._instruction_retry_timer.timeout.connect(self._retry_failed_instruction_publications)
         self._workspace_sync_busy = False
         self._workspace_sync_thread: WorkspaceSyncThread | None = None
         self._streams_maintenance_busy = False
@@ -868,6 +886,7 @@ class MainWindow(QMainWindow):
         self.streams_page.streamsChanged.connect(self._on_streams_changed)
         self.streams_page.busyChanged.connect(self._on_streams_busy_changed)
         self.streams_page.retryInstructionsRequested.connect(self._retry_instruction_publication)
+        self.streams_page.retryAllInstructionsRequested.connect(self._retry_all_instruction_publications)
         self.pages.addWidget(_scrollable_page(self.streams_page, self.pages))
 
     def _on_streams_busy_changed(self, busy: bool) -> None:
@@ -879,11 +898,19 @@ class MainWindow(QMainWindow):
             self.streams_page.set_instruction_publication_pending()
         self._request_agent_restart()
         self.status_label.setText("Настройки потоков сохранены. Перезапускаю обработчик очередей…")
-        self._publish_cached_instructions()
+        self._publish_cached_instructions(config_changed=self._instructions_publish_busy)
         if hasattr(self, "streams_page"):
             QTimer.singleShot(1800, lambda: self.streams_page._sync_server_components(silent=True))
 
-    def _retry_instruction_publication(self) -> None:
+    def _retry_instruction_publication(self, stream_id: str) -> None:
+        stream_id = str(stream_id or "").strip()
+        if not stream_id:
+            return
+        if hasattr(self, "streams_page"):
+            self.streams_page.set_instruction_publication_pending([stream_id])
+        self._publish_cached_instructions(stream_ids=[stream_id])
+
+    def _retry_all_instruction_publications(self) -> None:
         if hasattr(self, "streams_page"):
             self.streams_page.set_instruction_publication_pending()
         self._publish_cached_instructions()
@@ -1299,11 +1326,46 @@ class MainWindow(QMainWindow):
         self._instructions_sync_thread = None
         self._refresh_global_operation()
 
-    def _publish_cached_instructions(self) -> None:
-        if self._instructions_publish_busy or self._sync_busy or self._github_busy:
+    def _queue_instruction_publication(
+        self, stream_ids: list[str] | None, *, config_changed: bool = False
+    ) -> None:
+        if stream_ids is None:
+            self._instructions_publish_pending_all = True
+            self._instructions_publish_pending_stream_ids.clear()
+        elif not self._instructions_publish_pending_all:
+            self._instructions_publish_pending_stream_ids.update(
+                str(item).strip() for item in stream_ids if str(item).strip()
+            )
+        if config_changed and self._instructions_publish_busy:
             self._instructions_publish_pending = True
+        if not self._instructions_publish_busy and not self._instruction_publish_drain_timer.isActive():
+            self._instruction_publish_drain_timer.start(1500)
+
+    def _drain_queued_instruction_publication(self) -> None:
+        has_all = self._instructions_publish_pending_all
+        pending_ids = set(self._instructions_publish_pending_stream_ids)
+        if not has_all and not pending_ids:
             return
-        self._instructions_publish_pending = False
+        if self._instructions_publish_busy:
+            return
+        if self._sync_busy or self._github_busy:
+            self._instruction_publish_drain_timer.start(1500)
+            return
+        self._instructions_publish_pending_all = False
+        self._instructions_publish_pending_stream_ids.clear()
+        stream_ids = None if has_all else sorted(pending_ids)
+        if hasattr(self, "streams_page"):
+            self.streams_page.set_instruction_publication_pending(stream_ids)
+        self._publish_cached_instructions(stream_ids=stream_ids)
+
+    def _publish_cached_instructions(
+        self, stream_ids: list[str] | None = None, *, config_changed: bool = False
+    ) -> None:
+        if self._instructions_publish_busy or self._sync_busy or self._github_busy:
+            self._queue_instruction_publication(stream_ids, config_changed=config_changed)
+            return
+        self._instruction_publish_drain_timer.stop()
+        self._instruction_retry_timer.stop()
         try:
             instruction_dir = select_best_instruction_bundle(
                 APP_ROOT / "instructions_cache",
@@ -1312,13 +1374,21 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             logging.warning("No verified ChatGPT instruction bundle is available for workspace publishing: %s", exc)
             if hasattr(self, "streams_page"):
-                self.streams_page.set_instruction_publication_failed(str(exc))
+                self.streams_page.set_instruction_publication_failed(str(exc), stream_ids=stream_ids)
+            if stream_ids is None:
+                self._schedule_instruction_retry_for_enabled_streams()
+            else:
+                self._failed_instruction_stream_ids.update(stream_ids)
+                self._schedule_instruction_retry(new_failure=True)
             self._refresh_instruction_cache_status(str(exc))
             return
         cloud_config = self.config.snapshot().get("cloud_agent", {})
+        self._instructions_publish_pending = False
+        self._instructions_publish_current_stream_ids = None if stream_ids is None else list(stream_ids)
         worker = InstructionsPublishThread(
             instruction_dir, cloud_config,
             APP_ROOT / "bootstrap" / "sync_backups", self,
+            stream_ids=stream_ids,
         )
         self._instructions_publish_busy = True
         worker.published.connect(self._on_instructions_published)
@@ -1327,6 +1397,48 @@ class MainWindow(QMainWindow):
         self._instructions_publish_thread = worker
         worker.start()
         self._refresh_global_operation()
+
+    def _schedule_instruction_retry_for_enabled_streams(self) -> None:
+        cloud = self.config.snapshot().get("cloud_agent", {})
+        ids = {
+            str(item.get("id") or "")
+            for item in (cloud.get("streams") or [])
+            if isinstance(item, dict) and item.get("enabled", True) and str(item.get("id") or "")
+        }
+        self._failed_instruction_stream_ids.update(ids)
+        self._schedule_instruction_retry(new_failure=bool(ids))
+
+    def _schedule_instruction_retry(self, *, new_failure: bool) -> None:
+        cloud = self.config.snapshot().get("cloud_agent", {})
+        enabled_ids = {
+            str(item.get("id") or "")
+            for item in (cloud.get("streams") or [])
+            if isinstance(item, dict) and item.get("enabled", True) and str(item.get("id") or "")
+        }
+        self._failed_instruction_stream_ids.intersection_update(enabled_ids)
+        if not self._failed_instruction_stream_ids:
+            self._instruction_retry_timer.stop()
+            self._instruction_retry_attempt = 0
+            return
+        if new_failure:
+            self._instruction_retry_attempt = min(self._instruction_retry_attempt + 1, 6)
+        delay = instruction_retry_delay_ms(max(1, self._instruction_retry_attempt))
+        self._instruction_retry_timer.start(delay)
+        logging.warning(
+            "Instruction publication retry scheduled: streams=%s attempt=%s delay_seconds=%s",
+            sorted(self._failed_instruction_stream_ids),
+            self._instruction_retry_attempt,
+            delay // 1000,
+        )
+
+    def _retry_failed_instruction_publications(self) -> None:
+        stream_ids = sorted(self._failed_instruction_stream_ids)
+        if not stream_ids:
+            return
+        if hasattr(self, "streams_page"):
+            self.streams_page.set_instruction_publication_pending(stream_ids)
+        logging.info("Automatically retrying instruction publication for streams: %s", stream_ids)
+        self._publish_cached_instructions(stream_ids=stream_ids)
 
     def _on_instructions_published(self, result: dict) -> None:
         version = str(result.get("instruction_version") or "неизвестна")
@@ -1338,6 +1450,7 @@ class MainWindow(QMainWindow):
                 self.streams_page.set_instruction_publication_pending()
             else:
                 self.streams_page.set_instruction_publication_result(result)
+                self._record_instruction_publication_outcome(result)
         published = [item for item in rows if item.get("status") in {"published", "current"}]
         errors = [item for item in rows if item.get("status") == "error"]
         skipped = [item for item in rows if item.get("status") == "skipped"]
@@ -1366,22 +1479,57 @@ class MainWindow(QMainWindow):
             version, result.get("total"), result.get("published"), result.get("failed"),
         )
 
+    def _record_instruction_publication_outcome(self, result: dict) -> None:
+        rows = {
+            str(item.get("stream_id") or ""): item
+            for item in (result or {}).get("results", [])
+        }
+        requested_ids = {
+            str(item) for item in (result or {}).get("requested_stream_ids", []) if str(item)
+        }
+        if not requested_ids:
+            requested_ids = set(rows)
+        failed_ids = {
+            stream_id for stream_id in requested_ids
+            if stream_id not in rows or not is_instruction_publication_verified(rows[stream_id])
+        }
+        if bool((result or {}).get("scope_all", True)):
+            self._failed_instruction_stream_ids = failed_ids
+        else:
+            self._failed_instruction_stream_ids.difference_update(requested_ids)
+            self._failed_instruction_stream_ids.update(failed_ids)
+        self._schedule_instruction_retry(new_failure=bool(failed_ids))
+
     def _on_instructions_publish_failed(self, message: str) -> None:
         logging.warning("Workspace instruction publishing failed: %s", message)
+        stream_ids = self._instructions_publish_current_stream_ids
         if hasattr(self, "streams_page"):
             if self._instructions_publish_pending:
                 self.streams_page.set_instruction_publication_pending()
             else:
-                self.streams_page.set_instruction_publication_failed(message)
+                self.streams_page.set_instruction_publication_failed(message, stream_ids=stream_ids)
+        if not self._instructions_publish_pending:
+            if stream_ids is None:
+                self._schedule_instruction_retry_for_enabled_streams()
+            else:
+                self._failed_instruction_stream_ids.update(stream_ids)
+                self._schedule_instruction_retry(new_failure=bool(stream_ids))
         self._refresh_instruction_cache_status(f"Не удалось опубликовать инструкции в рабочие репозитории: {message}")
 
     def _on_instructions_publish_finished(self) -> None:
         self._instructions_publish_busy = False
         self._instructions_publish_thread = None
+        self._instructions_publish_current_stream_ids = None
         self._refresh_global_operation()
-        if self._instructions_publish_pending:
-            self._publish_cached_instructions()
+        has_pending = (
+            self._instructions_publish_pending_all
+            or bool(self._instructions_publish_pending_stream_ids)
+        )
+        if has_pending:
+            self._instructions_publish_pending = False
+            self._drain_queued_instruction_publication()
         else:
+            self._instructions_publish_pending = False
             self._start_workspace_sync()
 
     def _start_workspace_sync(self) -> None:
