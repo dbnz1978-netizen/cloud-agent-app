@@ -87,6 +87,15 @@ def test_workflow_artifact_storage_quota_cannot_block_ci_or_stable_release():
     assert "manifest_only" in release
 
 
+def test_manifest_only_release_installs_its_publisher_dependency():
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github" / "workflows" / "release-windows-draft.yml").read_text(encoding="utf-8")
+
+    assert "Install manifest publisher dependency" in workflow
+    assert "steps.guard.outputs.manifest_only == 'true'" in workflow
+    assert 'python -m pip install "requests>=2.32,<3"' in workflow
+
+
 def test_server_components_are_bundled_in_portable_app_and_verified_by_manifest():
     root = Path(__file__).resolve().parents[1]
     spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")

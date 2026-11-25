@@ -259,6 +259,11 @@ jobs:
             dist/CloudAgentUpdater.exe
             dist/SHA256SUMS.txt
 
+      - name: Install manifest publisher dependency
+        if: steps.guard.outputs.skip != 'true' && steps.guard.outputs.manifest_only == 'true'
+        shell: pwsh
+        run: python -m pip install "requests>=2.32,<3"
+
       - name: Publish and verify stable update manifest
         if: steps.guard.outputs.skip != 'true'
         shell: pwsh
