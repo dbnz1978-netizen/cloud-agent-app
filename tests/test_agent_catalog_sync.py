@@ -165,3 +165,132 @@ def test_artifact_text_is_redacted_before_upload_and_binary_secret_is_skipped(tm
     assert agent.github.files["artifacts/job123/response.txt"] == b"token=[REDACTED]"
     assert "archive.bin" not in [item["name"] for item in metadata]
     assert any("бинарный формат" in item for item in warnings)
+
+
+
+def test_catalog_sync_updates_existing_legacy_catalog_and_ignores_stale_revision_cache(tmp_path: Path, monkeypatch):
+    import app.core.agent_workspace as workspace_module
+    import app.cloud_agent.agent_catalog as catalog_module
+    import app.cloud_agent.agent as agent_module
+    from app.cloud_agent.agent_catalog import build_agent_catalog, serialize_agent_catalog
+
+    monkeypatch.setattr(agent_module, "unprotect_secret", lambda _reference: "local-test-secret")
+    monkeypatch.setattr(workspace_module, "AGENTS_ROOT", tmp_path / "agents")
+    monkeypatch.setattr(catalog_module, "AGENTS_ROOT", tmp_path / "agents")
+
+    from app.core.agent_workspace import ensure_agent_workspace
+    ensure_agent_workspace("ftp", root=tmp_path / "agents")
+
+    old_profile = _profile()
+    old_profile["enabled"] = False
+    legacy = build_agent_catalog({"agents": [old_profile]}, agents_root=tmp_path / "agents")
+    legacy.pop("managed_by")
+    for item in legacy["agents"]:
+        item.pop("secret_references_present")
+        item.pop("module_status")
+    original = json.dumps(legacy, ensure_ascii=False, indent=2) + "\n"
+
+    local_catalog = build_agent_catalog({"agents": [_profile()]}, agents_root=tmp_path / "agents")
+    _local_payload, local_revision = serialize_agent_catalog(local_catalog)
+
+    agent = object.__new__(CloudAgent)
+    agent.config = FakeConfig({"agents": [_profile()]})
+    agent.github = FakeGitHub(existing=original)
+    agent.repository = "owner/queue"
+    agent.branch = "main"
+    agent.streams = [{
+        "id": "site_shop", "name": "Магазин",
+        "repository": "owner/queue", "branch": "main", "client": agent.github,
+    }]
+    # A stale cache must not suppress a read and repair of the remote catalog.
+    agent._last_agent_catalog_revisions = {"owner/queue@main": local_revision}
+    agent._status = lambda _message: None
+
+    assert agent._sync_agent_catalog() is True
+    written = agent.github.writes["agents/catalog.json"]
+    saved = json.loads(written["content"])
+    assert saved["agents"][0]["enabled"] is True
+    assert saved["managed_by"] == "Cloud Agent"
+    assert saved["agents"][0]["module_status"] == "not_implemented"
+    assert written["sha"] == "existing-sha"
+
+
+def test_catalog_sync_continues_after_one_stream_fails(tmp_path: Path, monkeypatch):
+    import app.core.agent_workspace as workspace_module
+    import app.cloud_agent.agent_catalog as catalog_module
+    import app.cloud_agent.agent as agent_module
+
+    monkeypatch.setattr(agent_module, "unprotect_secret", lambda _reference: "local-test-secret")
+    monkeypatch.setattr(workspace_module, "AGENTS_ROOT", tmp_path / "agents")
+    monkeypatch.setattr(catalog_module, "AGENTS_ROOT", tmp_path / "agents")
+
+    class FailingGitHub(FakeGitHub):
+        def read_text(self, path):
+            raise GitHubError("403 Forbidden")
+
+    first = FailingGitHub()
+    second = FakeGitHub()
+    agent = object.__new__(CloudAgent)
+    agent.config = FakeConfig({"agents": [_profile()]})
+    agent.repository = "owner/queue-one"
+    agent.branch = "main"
+    agent.streams = [
+        {
+            "id": "site_one", "name": "First",
+            "repository": "owner/queue-one", "branch": "main", "client": first,
+        },
+        {
+            "id": "site_two", "name": "Second",
+            "repository": "owner/queue-two", "branch": "main", "client": second,
+        },
+    ]
+    statuses = []
+    agent._status = statuses.append
+
+    assert agent._sync_agent_catalog() is True
+    assert "agents/catalog.json" not in first.writes
+    assert "agents/catalog.json" in second.writes
+    assert any("owner/queue-one" in item and "403 Forbidden" in item for item in statuses)
+
+
+
+def test_catalog_sync_skips_one_profile_with_unavailable_secret_and_publishes_healthy_agents(tmp_path: Path, monkeypatch):
+    import app.core.agent_workspace as workspace_module
+    import app.cloud_agent.agent_catalog as catalog_module
+    import app.cloud_agent.agent as agent_module
+
+    monkeypatch.setattr(workspace_module, "AGENTS_ROOT", tmp_path / "agents")
+    monkeypatch.setattr(catalog_module, "AGENTS_ROOT", tmp_path / "agents")
+
+    broken = _profile()
+    broken["id"] = "broken"
+    broken["name"] = "Broken profile"
+    broken["secrets"][0]["reference"] = "vault:v1:" + "d" * 32
+
+    def fake_unprotect(reference):
+        if reference.endswith("d" * 32):
+            raise RuntimeError("secret reference is unavailable")
+        return "local-test-secret"
+
+    monkeypatch.setattr(agent_module, "unprotect_secret", fake_unprotect)
+
+    from app.core.agent_workspace import ensure_agent_workspace
+    ensure_agent_workspace("broken", root=tmp_path / "agents")
+    ensure_agent_workspace("ftp", root=tmp_path / "agents")
+
+    github = FakeGitHub()
+    agent = object.__new__(CloudAgent)
+    agent.config = FakeConfig({"agents": [broken, _profile()]})
+    agent.repository = "owner/queue"
+    agent.branch = "main"
+    agent.streams = [{
+        "id": "site_shop", "name": "Shop",
+        "repository": "owner/queue", "branch": "main", "client": github,
+    }]
+    statuses = []
+    agent._status = statuses.append
+
+    assert agent._sync_agent_catalog() is True
+    catalog = json.loads(github.writes["agents/catalog.json"]["content"])
+    assert [item["id"] for item in catalog["agents"]] == ["ftp"]
+    assert any("broken" in item and "secret reference is unavailable" in item for item in statuses)
