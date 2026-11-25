@@ -20,7 +20,7 @@ _LEGACY_AGENT_FIELDS = {
     "id", "name", "role", "description", "instructions", "enabled",
     "required_secrets", "local_module_available", "module_ready",
 }
-_CURRENT_AGENT_FIELDS = _LEGACY_AGENT_FIELDS | {"secrets_configured", "module_status"}
+_CURRENT_AGENT_FIELDS = _LEGACY_AGENT_FIELDS | {"secret_references_present", "module_status"}
 _MODULE_STATUSES = {
     "ready_static",
     "missing",
@@ -102,7 +102,7 @@ def build_agent_catalog(cloud_config: dict, *, agents_root: Path | None = None) 
             "instructions": profile["instructions"],
             "enabled": profile["enabled"],
             "required_secrets": required_secrets,
-            "secrets_configured": all(bool(item.get("reference")) for item in profile.get("secrets", [])),
+            "secret_references_present": all(bool(item.get("reference")) for item in profile.get("secrets", [])),
             "local_module_available": script_available,
             "module_ready": module_ready,
             "module_status": module_status,
@@ -174,7 +174,7 @@ def is_managed_agent_catalog(content: str) -> bool:
             if not isinstance(secret.get("label"), str):
                 return False
         if fields == _CURRENT_AGENT_FIELDS:
-            if type(agent.get("secrets_configured")) is not bool:
+            if type(agent.get("secret_references_present")) is not bool:
                 return False
             if agent.get("module_status") not in _MODULE_STATUSES:
                 return False
