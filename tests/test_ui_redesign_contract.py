@@ -749,9 +749,9 @@ def test_agent_action_toolbar_uses_icon_only_delete_import_export_and_wrapped_ro
     source = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
     assert 'self.remove_button = QPushButton()' in source
     assert "standardIcon" not in source
-    assert 'self.remove_button, "trash.svg"' in source
-    assert 'self.export_button, "export.svg"' in source
-    assert 'self.import_button, "import.svg"' in source
+    assert '(self.remove_button, "trash.svg", "danger")' in source
+    assert '(self.export_button, "export.svg", "text")' in source
+    assert '(self.import_button, "import.svg", "text")' in source
     assert "def set_theme(self, theme: str)" in source
     assert "primary_actions = QHBoxLayout()" in source
     assert "secondary_actions = QHBoxLayout()" in source
