@@ -979,3 +979,23 @@ def test_stream_list_wraps_text_and_recalculates_row_heights_on_resize():
     assert "def _update_stream_item_heights(self)" in streams
     assert "def resizeEvent(self, event)" in streams
     assert 'line = "\\n".join(lines)' in streams
+
+
+def test_overview_numeric_counters_use_non_fading_minimum_width_labels():
+    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    assert "value_label = QLabel(value)" in source
+    assert "value_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)" in source
+    assert "value_label = FadeTextLabel(value, strong=True)" not in source
+
+
+def test_confirmed_orphan_deletion_is_atomic_and_job_scoped():
+    root = Path(__file__).resolve().parents[1]
+    agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
+    overview = (root / "app" / "ui" / "task_overview.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert "def delete_orphan_task(" in agent
+    assert "commit_tree_changes(" in agent
+    assert "expected_head_sha=head_sha" in agent
+    assert 'actions.append(("delete",' in overview
+    assert 'self.agent.delete_orphan_task(self.stream_id, self.job_id)' in main
+

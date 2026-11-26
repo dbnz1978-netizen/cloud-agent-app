@@ -105,7 +105,7 @@ class ActiveTasksTable(QWidget):
         "remove": QStyle.StandardPixmap.SP_TrashIcon,
         "cancel": QStyle.StandardPixmap.SP_MediaStop,
         "inspect": QStyle.StandardPixmap.SP_MessageBoxInformation,
-        "reset": QStyle.StandardPixmap.SP_BrowserReload,
+        "delete": QStyle.StandardPixmap.SP_TrashIcon,
         "retry": QStyle.StandardPixmap.SP_ArrowRight,
         "forget": QStyle.StandardPixmap.SP_DialogCloseButton,
     }
@@ -514,7 +514,7 @@ class ActiveTasksTable(QWidget):
             if local_active:
                 actions.append(("cancel", "Остановить локальный исполнитель этой задачи"))
             elif record.get("can_reset"):
-                actions.append(("reset", "Восстановить старый маркер после проверки, что прежний исполнитель закрыт"))
+                actions.append(("delete", "Удалить зависшее задание и все его файлы; доступно только для старой сессии"))
         elif state in {"failed", "cancelled"}:
             if record.get("retry_available") or record.get("safe_to_retry"):
                 actions.append(("retry", "Создать новую попытку с новым ID; исходный результат сохранится"))
@@ -531,7 +531,7 @@ class ActiveTasksTable(QWidget):
             button.setToolTip(tooltip)
             button.setAccessibleName(tooltip)
             button.setProperty("taskAction", action)
-            if action == "cancel":
+            if action in {"cancel", "delete"}:
                 button.setProperty("danger", True)
             button.clicked.connect(
                 lambda _checked=False, a=action, s=stream_id, j=job_id:
