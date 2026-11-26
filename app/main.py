@@ -42,6 +42,7 @@ from app.ui.help import help_icon
 from app.ui.streams import StreamsPage, is_instruction_publication_verified
 from app.ui.agents import AgentsPage
 from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine
+from app.ui.task_overview import ActiveTasksTable
 from app.updater.client import UpdateClient, UpdateError
 from app.updater.integrity import verify_installed_integrity
 from app.updater.instructions import get_instruction_cache_status, sync_instruction_cache
@@ -223,6 +224,7 @@ def _scrollable_page(widget: QWidget, parent=None) -> QScrollArea:
 class AgentThread(QThread):
     status = Signal(str)
     progress = Signal(str, int, int, str)
+    task_update = Signal(object)
     error = Signal(str)
 
     def __init__(self, config: ConfigStore, process_supervisor: ChildProcessSupervisor,
@@ -234,6 +236,11 @@ class AgentThread(QThread):
         self.speech = speech
         self.statistics = statistics
         self.stop_event = threading.Event()
+        self.agent: CloudAgent | None = None
+
+    def cancel_task(self, stream_id: str, job_id: str) -> bool:
+        agent = self.agent
+        return bool(agent and agent.cancel_task(stream_id, job_id))
 
     def run(self) -> None:
         agent = None
@@ -242,7 +249,9 @@ class AgentThread(QThread):
                 self.config, stop_event=self.stop_event, on_status=self.status.emit,
                 process_supervisor=self.process_supervisor, speech=self.speech,
                 on_progress=self.progress.emit, statistics=self.statistics,
+                on_task_update=self.task_update.emit,
             )
+            self.agent = agent
             agent.run_forever()
         except Exception as exc:
             logging.exception("Cloud Agent stopped with an error")
@@ -252,6 +261,35 @@ class AgentThread(QThread):
         finally:
             if agent is not None:
                 agent.close()
+            self.agent = None
+
+
+class TaskActionThread(QThread):
+    succeeded = Signal(str, str, object)
+    failed = Signal(str, str, str)
+
+    def __init__(self, agent: CloudAgent, action: str, stream_id: str, job_id: str, parent=None):
+        super().__init__(parent)
+        self.agent = agent
+        self.action = str(action)
+        self.stream_id = str(stream_id)
+        self.job_id = str(job_id)
+
+    def run(self) -> None:
+        try:
+            if self.action == "remove":
+                result = self.agent.remove_queued_task(self.stream_id, self.job_id)
+            elif self.action == "retry":
+                result = self.agent.retry_task(self.stream_id, self.job_id)
+            elif self.action == "inspect":
+                result = self.agent.inspect_task(self.stream_id, self.job_id)
+            elif self.action == "forget":
+                result = {"removed": self.agent.forget_task(self.stream_id, self.job_id)}
+            else:
+                raise ValueError("Неизвестное действие с заданием.")
+            self.succeeded.emit(self.action, self.job_id, result)
+        except Exception as exc:
+            self.failed.emit(self.action, self.job_id, f"{type(exc).__name__}: {exc}")
 
 
 class GitHubVerifyThread(QThread):
@@ -553,6 +591,9 @@ class MainWindow(QMainWindow):
         self._restart_poll_timer: QTimer | None = None
         self._restart_poll_attempts = 0
         self.statistics = AgentStatistics()
+        self._task_action_threads: set[TaskActionThread] = set()
+        self._connected_streams = 0
+        self._total_streams = 0
         self.setWindowTitle("Cloud Agent")
         screen = QApplication.primaryScreen()
         area = screen.availableGeometry() if screen is not None else None
@@ -714,7 +755,7 @@ class MainWindow(QMainWindow):
         self.start_agent()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh_state)
-        self.timer.start(1500)
+        self.timer.start(1000)
         self.update_auto_timer = QTimer(self)
         self.update_auto_timer.setInterval(updater_settings.UPDATE_CHECK_INTERVAL_MS)
         self.update_auto_timer.timeout.connect(lambda: self.check_for_updates(silent=True))
@@ -774,17 +815,17 @@ class MainWindow(QMainWindow):
         page.setMinimumWidth(0)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(18)
+        layout.setSpacing(13)
 
         hero = QFrame()
         hero.setObjectName("HeroCard")
         hero.setMinimumWidth(0)
         hero_layout = QHBoxLayout(hero)
-        hero_layout.setContentsMargins(22, 19, 22, 19)
-        hero_layout.setSpacing(16)
+        hero_layout.setContentsMargins(18, 12, 18, 12)
+        hero_layout.setSpacing(14)
         status_column = QVBoxLayout()
-        status_column.setSpacing(5)
-        eyebrow = QLabel("ЛОКАЛЬНЫЙ ИСПОЛНИТЕЛЬ")
+        status_column.setSpacing(4)
+        eyebrow = QLabel("СОСТОЯНИЕ CLOUD AGENT")
         eyebrow.setObjectName("BrandSubtitle")
         status_column.addWidget(eyebrow)
         self.status_label = FadingLabel("Подготовка к запуску…")
@@ -800,41 +841,40 @@ class MainWindow(QMainWindow):
         self.agent_progress.hide()
         status_column.addWidget(self.agent_progress)
         hero_layout.addLayout(status_column, 1)
-
-        controls = QVBoxLayout()
-        controls.setSpacing(8)
-        self.pause_button = QPushButton("Приостановить задания")
-        self.pause_button.setProperty("primary", True)
-        self.pause_button.clicked.connect(self.toggle_pause)
-        controls.addWidget(self.pause_button)
-        self.restart_button = QPushButton("Запустить агент")
-        self.restart_button.clicked.connect(lambda: self._navigate(1))
-        self.restart_button.hide()
-        controls.addWidget(self.restart_button)
-        hero_layout.addLayout(controls)
         layout.addWidget(hero)
 
         cards = QHBoxLayout()
-        cards.setSpacing(14)
+        cards.setSpacing(10)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
-        stream_records = [item for item in (cloud_cfg.get("streams") or []) if isinstance(item, dict)]
+        stream_records = [
+            item for item in (cloud_cfg.get("streams") or [])
+            if isinstance(item, dict) and item.get("enabled", True)
+        ]
+        self._total_streams = len(stream_records)
         self.github_card = self._card(
-            "Рабочие потоки", f"Подключено: {sum(1 for item in stream_records if item.get('enabled', True))}",
-            "Управление в разделе «Потоки»",
-            icon_name="status-active.svg",
-        )
-        self.sandbox_card = self._card(
-            "Локальное выполнение", "Готово", "Задания и работа с файлами",
-            icon_name="status-ready.svg",
+            "Подключено потоков", f"0 / {self._total_streams}",
+            "Проверка соединений с репозиториями", icon_name="status-active.svg",
         )
         self.queue_card = self._card(
-            "Очередь заданий", "Ожидание",
-            "Опрос рабочих репозиториев каждые 5 секунд",
+            "В очереди", "0", "Ожидают свободного исполнителя",
             icon_name="status-waiting.svg",
         )
-        for card in (self.github_card, self.sandbox_card, self.queue_card):
+        self.sandbox_card = self._card(
+            "В работе", "0", "Выполняются в локальной песочнице",
+            icon_name="status-ready.svg",
+        )
+        self.attention_card = self._card(
+            "Требуют внимания", "0", "Ошибки или отсутствие heartbeat", glyph="!",
+        )
+        for card in (self.github_card, self.queue_card, self.sandbox_card, self.attention_card):
+            card.setMinimumHeight(108)
             cards.addWidget(card, 1)
         layout.addLayout(cards)
+
+        self.active_tasks_table = ActiveTasksTable()
+        self.active_tasks_table.actionRequested.connect(self._request_task_action)
+        self.active_tasks_table.countsChanged.connect(self._update_task_summary)
+        layout.addWidget(self.active_tasks_table, 1)
 
         stats_heading = QHBoxLayout()
         stats_title = QLabel("Статистика работы")
@@ -845,42 +885,149 @@ class MainWindow(QMainWindow):
         self.reset_statistics_button.clicked.connect(self._reset_statistics)
         stats_heading.addWidget(self.reset_statistics_button)
         layout.addLayout(stats_heading)
+
         stats_row = QHBoxLayout()
-        stats_row.setSpacing(14)
+        stats_row.setSpacing(10)
         self.accepted_stat_card = self._card("Заданий принято", "0", "Всего принято локальным агентом", "✓")
         self.sent_stat_card = self._card("Отчётов отправлено", "0", "Успешная публикация результатов", "↑")
         self.errors_stat_card = self._card("Ошибок", "0", "Сбои заданий и подключения", "!")
         for stat_card in (self.accepted_stat_card, self.sent_stat_card, self.errors_stat_card):
-            stat_card.setMinimumHeight(112)
+            stat_card.setMinimumHeight(96)
             stats_row.addWidget(stat_card, 1)
         layout.addLayout(stats_row)
 
         actions = QHBoxLayout()
-        actions.setSpacing(10)
-        self.settings_button = QPushButton("Управление потоками")
-        self.settings_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "sync.svg"))))
-        self.settings_button.setIconSize(QSize(28, 28))
-        self.settings_button.clicked.connect(lambda: self._navigate(1))
-        self.log_button = QPushButton("Открыть журнал")
-        self.log_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "logs.svg"))))
-        self.log_button.setIconSize(QSize(28, 28))
-        self.log_button.clicked.connect(self.open_log)
-        self.updater_download_button = QPushButton("Скачать updater.php")
+        actions.setSpacing(9)
+        self.updater_download_button = QPushButton("Скачать обновлятор для хостинга")
         self.updater_download_button.setObjectName("DownloadUpdaterButton")
         self.updater_download_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "update.svg"))))
         self.updater_download_button.setIconSize(QSize(22, 22))
         self.updater_download_button.setToolTip(
-            "Сохранить встроенный и проверенный updater.php для первоначальной установки на новый сайт."
+            "Сохранить проверенный updater.php для установки или обновления компонента на сайте."
         )
         self.updater_download_button.clicked.connect(self._download_site_updater)
-        for button in (self.settings_button, self.log_button, self.updater_download_button):
+
+        self.log_button = QPushButton("Открыть журнал")
+        self.log_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "logs.svg"))))
+        self.log_button.setIconSize(QSize(26, 26))
+        self.log_button.clicked.connect(self.open_log)
+
+        self.settings_button = QPushButton("Управление потоками")
+        self.settings_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "sync.svg"))))
+        self.settings_button.setIconSize(QSize(26, 26))
+        self.settings_button.clicked.connect(lambda: self._navigate(1))
+
+        for button in (self.updater_download_button, self.log_button, self.settings_button):
             button.setMinimumHeight(42)
             actions.addWidget(button)
-        actions.addStretch(1)
         layout.addLayout(actions)
 
-        layout.addStretch(1)
         self.pages.addWidget(_scrollable_page(page, self.pages))
+
+    def _update_task_summary(self, _counts: object = None) -> None:
+        if not hasattr(self, "active_tasks_table"):
+            return
+        counts = self.active_tasks_table.counts()
+        self.github_card.value_label.setText(f"{self._connected_streams} / {self._total_streams}")
+        self.github_card.detail_label.setText(
+            "Доступны" if self._connected_streams == self._total_streams and self._total_streams else
+            f"Подключено потоков: {self._connected_streams} из {self._total_streams}"
+        )
+        self.queue_card.value_label.setText(str(counts["queued"]))
+        self.sandbox_card.value_label.setText(str(counts["running"]))
+        self.attention_card.value_label.setText(str(counts["attention"]))
+        self.attention_card.detail_label.setText(
+            "Всё в порядке" if counts["attention"] == 0 else "Проверь или останови эти задания"
+        )
+
+    def _on_task_update(self, event: object) -> None:
+        if not isinstance(event, dict):
+            return
+        if event.get("event") == "connections":
+            self._connected_streams = max(0, int(event.get("connected") or 0))
+            self._total_streams = max(0, int(event.get("total") or 0))
+        self.active_tasks_table.apply_event(event)
+        self._update_task_summary()
+
+    def _request_task_action(self, action: str, stream_id: str, job_id: str) -> None:
+        if action == "cancel":
+            answer = QMessageBox.question(
+                self, "Остановить задание?",
+                "Будет остановлено только это задание. Cloud Agent дождётся подтверждения остановки "
+                "локального процесса, затем опубликует статус «Остановлено».",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            worker = self.agent_thread
+            if worker is None or not worker.isRunning() or not worker.cancel_task(stream_id, job_id):
+                QMessageBox.warning(
+                    self, "Задание не найдено у исполнителя",
+                    "Локальный исполнитель уже не подтверждает это задание. Нажми «Проверить», "
+                    "чтобы сверить очередь и маркеры GitHub.",
+                )
+            return
+
+        if action == "remove":
+            answer = QMessageBox.question(
+                self, "Удалить задание из очереди?",
+                "Будет удалён только файл inbox/<job_id>.json. Перед удалением приложение проверит, "
+                "что нет маркера running и опубликованного результата. Служебные каталоги и другие задания не затрагиваются.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        elif action == "retry":
+            answer = QMessageBox.warning(
+                self, "Повторно выполнить задание?",
+                "Будет создано новое задание с новым ID. Предыдущий результат и файлы сохранятся. "
+                "Если сайт или внешняя система уже частично изменились, повтор может продублировать эти действия. Продолжить?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        elif action == "forget":
+            answer = QMessageBox.question(
+                self, "Убрать задание из списка?",
+                "Будет удалена только локальная копия для повтора. Записи, отчёты и файлы в GitHub останутся.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
+        worker = self.agent_thread
+        agent = worker.agent if worker and worker.isRunning() else None
+        if agent is None:
+            QMessageBox.warning(self, "Cloud Agent недоступен", "Дождись подключения Cloud Agent и повтори действие.")
+            return
+        action_thread = TaskActionThread(agent, action, stream_id, job_id, self)
+        action_thread.succeeded.connect(self._on_task_action_succeeded)
+        action_thread.failed.connect(self._on_task_action_failed)
+        action_thread.finished.connect(lambda thread=action_thread: self._task_action_finished(thread))
+        self._task_action_threads.add(action_thread)
+        action_thread.start()
+
+    def _on_task_action_succeeded(self, action: str, job_id: str, result: object) -> None:
+        logging.info("Task action %s completed for %s: %s", action, job_id, result)
+        if action == "retry" and isinstance(result, dict):
+            QMessageBox.information(
+                self, "Повтор поставлен в очередь",
+                f"Создано новое задание: {result.get('job_id')}. Предыдущая попытка сохранена.",
+            )
+        elif action == "remove":
+            QMessageBox.information(self, "Задание удалено", "Задание удалено из inbox. Остальные записи очереди не изменены.")
+
+    def _on_task_action_failed(self, action: str, job_id: str, message: str) -> None:
+        logging.warning("Task action %s failed for %s: %s", action, job_id, message)
+        QMessageBox.warning(self, "Не удалось выполнить действие", message)
+
+    def _task_action_finished(self, worker: TaskActionThread) -> None:
+        self._task_action_threads.discard(worker)
+        worker.deleteLater()
 
     def _build_streams_page(self) -> None:
         self.streams_page = StreamsPage(self.config, self)
@@ -1633,9 +1780,6 @@ class MainWindow(QMainWindow):
                 "Добавь хотя бы один рабочий поток с приватным GitHub-репозиторием и индивидуальным Token в разделе «Потоки»."
             )
             self.sidebar_status.setText("Ожидает настройки")
-            self.pause_button.setEnabled(False)
-            self.restart_button.setText("Настроить потоки")
-            self.restart_button.show()
             self.restart_action.setText("Настроить потоки")
             self.restart_action.setVisible(True)
             return
@@ -1643,6 +1787,7 @@ class MainWindow(QMainWindow):
         worker = AgentThread(self.config, self.process_supervisor, self.speech, self, statistics=self.statistics)
         worker.status.connect(self._set_status)
         worker.progress.connect(self._on_agent_progress)
+        worker.task_update.connect(self._on_task_update)
         worker.error.connect(self._agent_error)
         worker.finished.connect(self._agent_finished)
         self.agent_thread = worker
@@ -1651,8 +1796,6 @@ class MainWindow(QMainWindow):
         self.agent_progress.show()
         self.status_label.setText("Подключаюсь к рабочему хранилищу и запускаю локальную песочницу…")
         self.sidebar_status.setText("Подключение…")
-        self.pause_button.setEnabled(True)
-        self.restart_button.hide()
         self.restart_action.setVisible(False)
         worker.start()
 
@@ -1696,8 +1839,6 @@ class MainWindow(QMainWindow):
             message = "Агент остановлен. Можно запустить его снова или проверить журнал."
             self.status_label.setText(message)
             self.sidebar_status.setText("Остановлен")
-            self.pause_button.setEnabled(False)
-            self.restart_button.show()
             self.restart_action.setVisible(True)
 
     def _reset_statistics(self) -> None:
@@ -1727,9 +1868,10 @@ class MainWindow(QMainWindow):
         except Exception:
             logging.debug("Could not refresh overview statistics", exc_info=True)
         running = bool(self.agent_thread and self.agent_thread.isRunning())
-        self.pause_button.setEnabled(running)
-        self.restart_button.setVisible(not running)
         self.restart_action.setVisible(not running)
+        if hasattr(self, "active_tasks_table"):
+            self.active_tasks_table.tick()
+            self._update_task_summary()
         if running and self._paused:
             self.status_label.setText("Получение новых заданий приостановлено. Агент остаётся подключённым.")
             self.sidebar_status.setText("На паузе")
@@ -1750,16 +1892,18 @@ class MainWindow(QMainWindow):
             return
         self._paused = not self._paused
         write_control(paused=self._paused)
-        text = "Возобновить получение заданий" if self._paused else "Приостановить задания"
-        self.pause_button.setText(text)
         self.pause_action.setText("Возобновить получение заданий" if self._paused else "Приостановить получение заданий")
         message = "Получение заданий приостановлено." if self._paused else "Получение заданий возобновлено."
         self.status_label.setText(message)
         self.sidebar_status.setText("На паузе" if self._paused else "Работает")
 
     def _refresh_global_operation(self) -> None:
+        task_activity = bool(
+            getattr(self, "active_tasks_table", None)
+            and self.active_tasks_table.counts().get("running", 0)
+        )
         busy = (
-            self._sync_busy or self._github_busy or self._agent_job_busy
+            self._sync_busy or self._github_busy or self._agent_job_busy or task_activity
             or self._agent_starting or self._update_check_busy or self._update_download_busy
             or self._instructions_sync_busy or self._instructions_publish_busy
             or self._workspace_sync_busy or self._streams_maintenance_busy

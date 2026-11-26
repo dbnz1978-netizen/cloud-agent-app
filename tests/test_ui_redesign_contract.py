@@ -910,11 +910,11 @@ def test_updater_php_download_remains_on_overview_and_integrity_checked():
     assert "def _download_site_updater(self)" in main
     assert "QSaveFile" in main and "QFileDialog.getSaveFileName" in main
     assert "hashlib.sha256(contents).hexdigest()" in main
-    assert 'self.updater_download_button = QPushButton("Скачать updater.php")' in main
+    assert 'self.updater_download_button = QPushButton("Скачать обновлятор для хостинга")' in main
     assert "downloadUpdaterRequested.connect(self._download_site_updater)" not in main
     assert "downloadUpdaterRequested" not in streams
-    assert 'self.download_updater_button = QPushButton("Скачать updater.php")' not in streams
-    assert 'self.updater_download_button = QPushButton("Скачать updater.php")' in main
+    assert 'self.download_updater_button = QPushButton("Скачать обновлятор для хостинга")' not in streams
+    assert 'self.updater_download_button = QPushButton("Скачать обновлятор для хостинга")' in main
 
 
 def test_overview_status_cards_use_larger_semantic_icons():

@@ -1,0 +1,371 @@
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+from app.cloud_agent.agent import CloudAgent, GitHubError, _CombinedStopSignal
+from app.ui.task_overview import ActiveTasksTable
+
+
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def test_live_table_adds_queue_running_transfer_and_removes_confirmed_completion():
+    _app()
+    table = ActiveTasksTable()
+    common = {
+        "stream_id": "stream_one",
+        "stream_name": "Сайт",
+        "repository": "owner/site",
+        "branch": "main",
+        "job_id": "job_one",
+        "title": "Изменение главной страницы",
+    }
+
+    table.apply_event({**common, "event": "queued", "state": "queued", "stage": "Ожидает исполнителя"})
+    assert table.table.rowCount() == 1
+    assert table.counts() == {"active": 1, "queued": 1, "running": 0, "attention": 0}
+
+    table.apply_event({**common, "event": "started", "state": "running", "local_active": True})
+    assert table.counts()["running"] == 1
+
+    table.apply_event({
+        **common, "event": "progress", "state": "downloading",
+        "direction": "download", "current_bytes": 1_572_864,
+        "total_bytes": 3_145_728, "detail": "Файл 1/2 · page.png",
+        "local_active": True,
+    })
+    record = table._tasks["stream_one::job_one"]
+    assert record["state"] == "downloading"
+    assert record["current_bytes"] == 1_572_864
+    assert table.counts()["running"] == 1
+
+    table.apply_event({**common, "event": "completed", "state": "completed"})
+    assert table.table.rowCount() == 0
+    assert table.counts()["active"] == 0
+    assert not table.empty_label.isHidden()
+    table.close()
+
+
+def test_stale_running_task_becomes_attention_without_disappearing():
+    _app()
+    table = ActiveTasksTable()
+    table.apply_event({
+        "event": "started", "stream_id": "stream_a", "stream_name": "Сайт",
+        "repository": "owner/site", "branch": "main", "job_id": "job_a",
+        "title": "Синхронизация", "state": "running", "local_active": True,
+    })
+    table._tasks["stream_a::job_a"]["last_activity_monotonic"] = time.monotonic() - 100
+    assert table.counts()["attention"] == 1
+    assert table.table.rowCount() == 1
+    table.tick()
+    assert table.table.cellWidget(0, 2).property("taskEffectiveState") == "attention"
+    table.close()
+
+
+def test_repeated_queue_poll_does_not_downgrade_a_running_task():
+    _app()
+    table = ActiveTasksTable()
+    task = {
+        "stream_id": "stream_a", "stream_name": "Сайт",
+        "repository": "owner/site", "branch": "main",
+        "job_id": "job_a", "title": "Синхронизация",
+    }
+    table.apply_event({**task, "event": "started", "state": "running", "local_active": True})
+    table.apply_event({**task, "event": "queued", "state": "queued", "stage": "Ожидает исполнителя"})
+    assert table._tasks["stream_a::job_a"]["state"] == "running"
+    assert table.counts()["running"] == 1
+    table.close()
+
+
+def test_transfer_format_is_always_megabytes():
+    assert ActiveTasksTable._format_bytes(1_572_864) == "1,50 МБ"
+
+
+def test_cancel_task_only_sets_the_selected_stream_job_event():
+    agent = CloudAgent.__new__(CloudAgent)
+    agent._task_lock = threading.RLock()
+    first = threading.Event()
+    second = threading.Event()
+    agent._task_events = {
+        ("stream_a", "job_a"): first,
+        ("stream_b", "job_b"): second,
+    }
+    agent._task_metadata = {
+        ("stream_a", "job_a"): {"stream": {"id": "stream_a", "name": "Поток A"}},
+        ("stream_b", "job_b"): {"stream": {"id": "stream_b", "name": "Поток B"}},
+    }
+    agent.session_id = "test-session"
+    updates = []
+    agent.on_task_update = updates.append
+
+    assert agent.cancel_task("stream_a", "job_a") is True
+    assert first.is_set()
+    assert not second.is_set()
+    assert updates[-1]["event"] == "cancel_requested"
+    assert updates[-1]["stream_id"] == "stream_a"
+    assert updates[-1]["job_id"] == "job_a"
+    assert agent.cancel_task("stream_missing", "job_missing") is False
+
+
+def test_progress_events_keep_stream_and_job_identity_separate():
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.on_progress = lambda *_args: None
+    agent.on_task_update = lambda event: events.append(event)
+    agent.stop_event = threading.Event()
+    agent._task_context = threading.local()
+    agent.session_id = "test-session"
+    events = []
+    first_cancel = threading.Event()
+    second_cancel = threading.Event()
+
+    agent._task_context.data = {
+        "stream": {"id": "stream_a", "name": "Поток A", "repository": "owner/a", "branch": "main"},
+        "job_id": "job_a", "cancel_event": first_cancel,
+    }
+    agent._progress("Получение входных файлов", 1_048_576, 2_097_152, "Файл 1/2")
+    agent._task_context.data = {
+        "stream": {"id": "stream_b", "name": "Поток B", "repository": "owner/b", "branch": "main"},
+        "job_id": "job_b", "cancel_event": second_cancel,
+    }
+    agent._progress("Передача результатов в хранилище", 524_288, 1_048_576, "Файл 1/1")
+
+    assert [(event["stream_id"], event["job_id"]) for event in events] == [
+        ("stream_a", "job_a"), ("stream_b", "job_b"),
+    ]
+    assert events[0]["direction"] == "download"
+    assert events[1]["direction"] == "upload"
+
+
+def test_overview_uses_live_tasks_and_has_no_pause_or_restart_button():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    overview = source.split("def _build_overview_page", 1)[1].split("def _build_streams_page", 1)[0]
+    assert "ActiveTasksTable()" in overview
+    assert "task_update.connect(self._on_task_update)" in source
+    assert "Скачать обновлятор для хостинга" in overview
+    assert "Открыть журнал" in overview
+    assert "Управление потоками" in overview
+    assert "pause_button" not in overview
+    assert "restart_button" not in overview
+
+
+def test_application_shutdown_and_individual_task_cancel_are_distinguishable():
+    shutdown = threading.Event()
+    cancel_one = threading.Event()
+    signal = _CombinedStopSignal(shutdown, cancel_one)
+
+    assert not signal.is_set()
+    assert not signal.is_task_cancelled()
+
+    shutdown.set()
+    assert signal.is_set()
+    assert not signal.is_task_cancelled()
+
+    cancel_one.set()
+    assert signal.is_set()
+    assert signal.is_task_cancelled()
+
+
+def test_queue_delete_refuses_to_remove_a_job_with_running_marker(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+
+    class FakeClient:
+        def __init__(self):
+            self.files = {
+                "inbox/job_a.json": ('{"job_id":"job_a","stream_id":"stream_a"}', "inbox-sha"),
+                "running/job_a.json": ('{"job_id":"job_a","status":"running"}', "running-sha"),
+            }
+            self.deleted = []
+
+        def read_text(self, path):
+            if path not in self.files:
+                raise GitHubError(f"GitHub HTTP 404: {path} not found")
+            return self.files[path]
+
+        def delete(self, path, sha, message):
+            self.deleted.append(path)
+            self.files.pop(path, None)
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.streams = [{
+        "id": "stream_a", "token": "x" * 24,
+        "repository": "owner/site", "branch": "main",
+    }]
+    agent.on_task_update = lambda _event: None
+    agent.session_id = "test-session"
+    monkeypatch.setattr(agent, "_remove_retry_cache", lambda *_args: None)
+
+    import pytest
+    with pytest.raises(RuntimeError, match="маркер выполнения"):
+        agent.remove_queued_task("stream_a", "job_a")
+
+    assert "inbox/job_a.json" in client.files
+    assert client.deleted == []
+
+
+def test_cancelled_terminal_markers_are_recognized_as_terminal():
+    class FakeClient:
+        def read_text(self, path):
+            return ('{"job_id":"job_a","status":"cancelled"}', "sha")
+
+    agent = CloudAgent.__new__(CloudAgent)
+    assert agent._read_terminal_completion(FakeClient(), "job_a")["status"] == "cancelled"
+    assert agent._read_terminal_result(FakeClient(), "job_a")["status"] == "cancelled"
+
+
+def test_orphan_reset_records_terminal_state_before_removing_running_marker(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+
+    class FakeClient:
+        def __init__(self):
+            self.files = {
+                "running/job_a.json": (
+                    '{"job_id":"job_a","worker_session_id":"old-session","status":"running"}',
+                    "running-sha",
+                )
+            }
+
+        def read_text(self, path):
+            if path not in self.files:
+                raise GitHubError(f"GitHub HTTP 404: {path} not found")
+            return self.files[path]
+
+        def write_text_if_absent(self, path, content, message):
+            if path not in self.files:
+                self.files[path] = (content, f"sha-{path}")
+            return {"created": path in self.files}
+
+        def delete(self, path, sha, message):
+            assert self.files[path][1] == sha
+            self.files.pop(path)
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.streams = [{
+        "id": "stream_a", "name": "Поток A", "token": "x" * 24,
+        "repository": "owner/site", "branch": "main",
+    }]
+    agent._task_events = {}
+    agent.session_id = "current-session"
+    updates = []
+    agent.on_task_update = updates.append
+    monkeypatch.setattr(agent, "_retry_cache_path", lambda *_args: Path("/not-existing-retry-cache.json"))
+
+    result = agent.reset_orphan_task("stream_a", "job_a")
+
+    assert result["status"] == "cancelled"
+    assert "running/job_a.json" not in client.files
+    assert "results/job_a.json" in client.files
+    assert "completed/job_a.json" in client.files
+    assert json.loads(client.files["completed/job_a.json"][0])["status"] == "cancelled"
+    assert updates[-1]["event"] == "cancelled"
+
+
+def test_orphan_reset_refuses_a_running_marker_owned_by_current_session(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+    import pytest
+
+    class FakeClient:
+        def __init__(self):
+            self.files = {
+                "running/job_a.json": (
+                    '{"job_id":"job_a","worker_session_id":"current-session","status":"running"}',
+                    "running-sha",
+                )
+            }
+
+        def read_text(self, path):
+            if path not in self.files:
+                raise GitHubError(f"GitHub HTTP 404: {path} not found")
+            return self.files[path]
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.streams = [{
+        "id": "stream_a", "token": "x" * 24,
+        "repository": "owner/site", "branch": "main",
+    }]
+    agent._task_events = {}
+    agent.session_id = "current-session"
+
+    with pytest.raises(RuntimeError, match="текущей сессии"):
+        agent.reset_orphan_task("stream_a", "job_a")
+    assert set(client.files) == {"running/job_a.json"}
+
+
+def test_orphan_reset_can_resume_a_partial_recovery(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+
+    recovery_id = "recovery-123"
+    result = {
+        "job_id": "job_a", "status": "cancelled",
+        "error": "Зависший маркер сброшен пользователем после проверки старой сессии Cloud Agent.",
+        "recovery_id": recovery_id,
+    }
+
+    class FakeClient:
+        def __init__(self):
+            self.files = {
+                "running/job_a.json": (
+                    '{"job_id":"job_a","worker_session_id":"current-session","status":"running"}',
+                    "running-sha",
+                ),
+                "results/job_a.json": (json.dumps(result, ensure_ascii=False), "result-sha"),
+            }
+
+        def read_text(self, path):
+            if path not in self.files:
+                raise GitHubError(f"GitHub HTTP 404: {path} not found")
+            return self.files[path]
+
+        def write_text_if_absent(self, path, content, message):
+            if path not in self.files:
+                self.files[path] = (content, f"sha-{path}")
+            return {"created": path in self.files}
+
+        def delete(self, path, sha, message):
+            assert self.files[path][1] == sha
+            self.files.pop(path)
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.streams = [{
+        "id": "stream_a", "name": "Поток A", "token": "x" * 24,
+        "repository": "owner/site", "branch": "main",
+    }]
+    agent._task_events = {}
+    agent.session_id = "current-session"
+    updates = []
+    agent.on_task_update = updates.append
+    monkeypatch.setattr(agent, "_retry_cache_path", lambda *_args: Path("/not-existing-retry-cache.json"))
+
+    result = agent.reset_orphan_task("stream_a", "job_a")
+
+    assert result["status"] == "cancelled"
+    assert "running/job_a.json" not in client.files
+    assert "completed/job_a.json" in client.files
+    assert json.loads(client.files["completed/job_a.json"][0])["recovery_id"] == recovery_id

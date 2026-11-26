@@ -11,6 +11,7 @@ import shutil
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Callable
@@ -50,6 +51,23 @@ MAX_OUTPUT_FILES = 250
 
 class JobClaimConflict(RuntimeError):
     """The inbox item was claimed elsewhere; this worker must not publish a failure."""
+
+
+class _CombinedStopSignal:
+    """Keep application shutdown and individual task cancellation distinguishable."""
+
+    def __init__(self, global_event=None, *task_events):
+        self.global_event = global_event
+        self.task_events = tuple(event for event in task_events if event is not None)
+
+    def is_set(self) -> bool:
+        return bool(
+            (self.global_event is not None and self.global_event.is_set())
+            or self.is_task_cancelled()
+        )
+
+    def is_task_cancelled(self) -> bool:
+        return any(bool(event.is_set()) for event in self.task_events)
 
 
 def _utc_now() -> str:
@@ -194,11 +212,18 @@ class CloudAgent:
                  process_supervisor: ChildProcessSupervisor | None = None,
                  speech: SpeechNotifier | None = None,
                  on_progress: Callable[[str, int, int, str], None] | None = None,
-                 statistics: AgentStatistics | None = None):
+                 statistics: AgentStatistics | None = None,
+                 on_task_update: Callable[[dict], None] | None = None):
         self.config = config or ConfigStore()
         self.stop_event = stop_event or threading.Event()
         self.on_status = on_status or (lambda _message: None)
         self.on_progress = on_progress or (lambda _phase, _current, _total, _detail: None)
+        self.on_task_update = on_task_update or (lambda _event: None)
+        self._task_lock = threading.RLock()
+        self._task_events: dict[tuple[str, str], threading.Event] = {}
+        self._task_metadata: dict[tuple[str, str], dict] = {}
+        self._task_context = threading.local()
+        self.session_id = uuid.uuid4().hex
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         self.repository = ""
         self.branch = DEFAULT_BRANCH
@@ -247,7 +272,7 @@ class CloudAgent:
         if (
             isinstance(marker, dict)
             and str(marker.get("job_id") or "") == job_id
-            and str(marker.get("status") or "").casefold() in {"completed", "failed"}
+            and str(marker.get("status") or "").casefold() in {"completed", "failed", "cancelled"}
         ):
             return marker
         return None
@@ -266,7 +291,7 @@ class CloudAgent:
         if (
             isinstance(result, dict)
             and str(result.get("job_id") or "") == job_id
-            and str(result.get("status") or "").casefold() in {"completed", "failed"}
+            and str(result.get("status") or "").casefold() in {"completed", "failed", "cancelled"}
         ):
             return result
         return None
@@ -330,12 +355,486 @@ class CloudAgent:
 
     def _progress(self, phase: str, current: int, total: int, detail: str = "") -> None:
         callback = getattr(self, "on_progress", None)
-        if callback is None:
-            return
+        if callback is not None:
+            try:
+                callback(str(phase), max(0, int(current)), max(0, int(total)), str(detail))
+            except Exception:
+                LOG.debug("Progress callback failed", exc_info=True)
+        task_context = getattr(self, "_task_context", None)
+        context = getattr(task_context, "data", None) or {}
+        if context:
+            phase_text = str(phase)
+            if "Получение" in phase_text:
+                state, direction = "downloading", "download"
+            elif "Передача" in phase_text or "отправ" in phase_text.casefold():
+                state, direction = "uploading", "upload"
+            else:
+                state, direction = "running", ""
+            self._ensure_task_active()
+            self._emit_task_update(
+                "progress", stream=context.get("stream"), job_id=context.get("job_id", ""),
+                state=state, stage=phase_text, detail=str(detail), direction=direction,
+                current_bytes=max(0, int(current)), total_bytes=max(0, int(total)),
+                local_active=True,
+            )
+
+    def _emit_task_update(self, event: str, *, stream: dict | None = None,
+                          job_id: str = "", **fields) -> None:
+        payload = {
+            "event": str(event), "job_id": str(job_id or ""),
+            "updated_at": _utc_now(), "worker_session_id": self.session_id,
+        }
+        if isinstance(stream, dict):
+            payload.update({
+                "stream_id": str(stream.get("id") or ""),
+                "stream_name": str(stream.get("name") or stream.get("id") or "Рабочий поток"),
+                "repository": str(stream.get("repository") or ""),
+                "branch": str(stream.get("branch") or DEFAULT_BRANCH),
+            })
+        payload.update(fields)
         try:
-            callback(str(phase), max(0, int(current)), max(0, int(total)), str(detail))
+            self.on_task_update(payload)
         except Exception:
-            LOG.debug("Progress callback failed", exc_info=True)
+            LOG.debug("Task update callback failed", exc_info=True)
+
+    @staticmethod
+    def _task_title(job: object, fallback: str) -> str:
+        if not isinstance(job, dict):
+            return fallback
+        for key in ("title", "name", "summary"):
+            value = str(job.get(key) or "").strip()
+            if value:
+                return value[:180]
+        task = job.get("task")
+        if isinstance(task, dict):
+            for key in ("title", "description", "name", "operation"):
+                value = str(task.get(key) or "").strip()
+                if value:
+                    return value[:180]
+        tasks = job.get("tasks")
+        if isinstance(tasks, list) and tasks and isinstance(tasks[0], dict):
+            first = tasks[0]
+            value = str(first.get("title") or first.get("description") or first.get("name") or "").strip()
+            if value:
+                return value[:180]
+        description = str(job.get("description") or "").strip()
+        if description:
+            return description.splitlines()[0][:180]
+        operation = str(job.get("operation") or "").strip()
+        return operation[:180] if operation else fallback
+
+    @staticmethod
+    def _safe_task_cache_key(value: object) -> str:
+        text = str(value or "").strip()
+        if not JOB_ID_RE.fullmatch(text):
+            raise ValueError("Invalid task cache identifier")
+        return text
+
+    def _retry_cache_path(self, stream_id: str, job_id: str) -> Path:
+        stream_key = self._safe_task_cache_key(stream_id)
+        job_key = self._safe_task_cache_key(job_id)
+        return JOBS_ROOT / "retry_cache" / stream_key / f"{job_key}.json"
+
+    def _save_retry_cache(self, stream_id: str, job_id: str, job: dict,
+                          *, retry_parent: str = "") -> None:
+        try:
+            path = self._retry_cache_path(stream_id, job_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                "schema": "cloud-agent-retry-cache/v1", "stream_id": stream_id,
+                "job_id": job_id, "retry_parent": str(retry_parent or ""),
+                "saved_at": _utc_now(), "payload": job,
+            }
+            temporary = path.with_suffix(path.suffix + ".tmp")
+            temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary, path)
+        except Exception:
+            LOG.warning("Could not save retry data for %s/%s", stream_id, job_id, exc_info=True)
+
+    def _remove_retry_cache(self, stream_id: str, job_id: str) -> None:
+        try:
+            self._retry_cache_path(stream_id, job_id).unlink(missing_ok=True)
+        except Exception:
+            LOG.debug("Could not remove retry cache for %s/%s", stream_id, job_id, exc_info=True)
+
+    def _ensure_task_active(self) -> None:
+        task_context = getattr(self, "_task_context", None)
+        context = getattr(task_context, "data", None) or {}
+        cancel_event = context.get("cancel_event")
+        preserve_on_close = bool(getattr(getattr(self, "sandbox", None), "_preserve_jobs_on_close", False))
+        global_stop = bool(self.stop_event.is_set() and not preserve_on_close)
+        if global_stop or (cancel_event is not None and cancel_event.is_set()):
+            raise InterruptedError("Выполнение задания отменено пользователем.")
+
+    def cancel_task(self, stream_id: str, job_id: str) -> bool:
+        key = (str(stream_id or ""), str(job_id or ""))
+        with self._task_lock:
+            event = self._task_events.get(key)
+            metadata = dict(self._task_metadata.get(key) or {})
+            if event is None:
+                return False
+            event.set()
+        self._emit_task_update(
+            "cancel_requested", stream=metadata.get("stream"), job_id=job_id,
+            state="cancelling", stage="Остановка задания…", local_active=True,
+        )
+        return True
+
+    def forget_task(self, stream_id: str, job_id: str) -> bool:
+        """Forget local retry metadata only; GitHub queue and result markers are retained."""
+        self._remove_retry_cache(stream_id, job_id)
+        self._emit_task_update("removed", stream={"id": stream_id}, job_id=job_id)
+        return True
+
+    def _find_stream(self, stream_id: str) -> dict:
+        for stream in self.streams:
+            if str(stream.get("id") or "") == str(stream_id or ""):
+                return stream
+        raise RuntimeError("Выбранный рабочий поток больше не подключён.")
+
+    def remove_queued_task(self, stream_id: str, job_id: str) -> dict:
+        """Remove only inbox JSON after confirming no running/result marker exists."""
+        stream = self._find_stream(stream_id)
+        safe_id = _safe_job_id(job_id)
+        client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
+        try:
+            with repository_write_lock(stream["repository"], stream["branch"]):
+                inbox_path = f"inbox/{safe_id}.json"
+                try:
+                    raw, inbox_sha = client.read_text(inbox_path)
+                except GitHubError as exc:
+                    raise RuntimeError("Задание уже забрано из очереди или удалено. Обнови список.") from exc
+                for marker in (f"running/{safe_id}.json", f"completed/{safe_id}.json", f"results/{safe_id}.json"):
+                    try:
+                        client.read_text(marker)
+                    except GitHubError as exc:
+                        if not self._is_missing_github_file(exc):
+                            raise
+                    else:
+                        raise RuntimeError("У задания уже есть маркер выполнения или результат. Удаление запрещено.")
+                payload = json.loads(raw)
+                if not isinstance(payload, dict) or str(payload.get("job_id") or "") != safe_id:
+                    raise RuntimeError("Идентификатор задания не совпадает с файлом очереди.")
+                routed = str(payload.get("stream_id") or "")
+                if routed and routed != stream_id:
+                    raise RuntimeError("Задание принадлежит другому потоку; удаление запрещено.")
+                client.delete(inbox_path, inbox_sha, f"Remove queued Cloud Agent job {safe_id}")
+            self._remove_retry_cache(stream_id, safe_id)
+            self._emit_task_update("removed", stream=stream, job_id=safe_id)
+            return {"removed": True, "job_id": safe_id}
+        finally:
+            client.close()
+
+    def inspect_task(self, stream_id: str, job_id: str) -> dict:
+        """Read remote markers to reconcile a suspicious row without modifying GitHub."""
+        stream = self._find_stream(stream_id)
+        safe_id = _safe_job_id(job_id)
+        client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
+        try:
+            try:
+                raw, _sha = client.read_text(f"completed/{safe_id}.json")
+                completed = json.loads(raw)
+                status = str(completed.get("status") or "").lower() if isinstance(completed, dict) else ""
+                if status == "completed":
+                    self._emit_task_update("completed", stream=stream, job_id=safe_id, state="completed")
+                elif status in {"failed", "cancelled"}:
+                    try:
+                        client.read_text(f"running/{safe_id}.json")
+                    except GitHubError as running_exc:
+                        if not self._is_missing_github_file(running_exc):
+                            raise
+                        self._emit_task_update(
+                            status, stream=stream, job_id=safe_id, state=status,
+                            stage="Получено подтверждение завершения",
+                            retry_available=self._retry_cache_path(stream_id, safe_id).is_file(),
+                        )
+                    else:
+                        # A terminal result makes a matching running marker stale.
+                        # Use the existing SHA-checked cleanup; never delete it blindly.
+                        self._cleanup_completed_job_markers(
+                            client, f"{safe_id}.json", inbox_sha=None, completed=completed,
+                        )
+                        try:
+                            client.read_text(f"running/{safe_id}.json")
+                        except GitHubError as running_exc:
+                            if not self._is_missing_github_file(running_exc):
+                                raise
+                            self._emit_task_update(
+                                status, stream=stream, job_id=safe_id, state=status,
+                                stage="Подтверждение завершения получено, старый маркер очищен",
+                                retry_available=self._retry_cache_path(stream_id, safe_id).is_file(),
+                            )
+                        else:
+                            self._emit_task_update(
+                                "attention", stream=stream, job_id=safe_id, state="attention",
+                                stage="Есть незакрытый running-маркер; повтор пока запрещён",
+                                detail="Не удалось безопасно сверить или удалить старый маркер.",
+                                retry_available=False, safe_to_retry=False,
+                            )
+                else:
+                    self._emit_task_update("attention", stream=stream, job_id=safe_id,
+                                           state="attention", stage="Неизвестный конечный статус")
+                return {"status": status or "unknown"}
+            except GitHubError as exc:
+                if not self._is_missing_github_file(exc):
+                    raise
+            try:
+                raw, _sha = client.read_text(f"running/{safe_id}.json")
+                marker = json.loads(raw)
+                local_active = (str(stream_id), safe_id) in self._task_events
+                worker_session_id = str(marker.get("worker_session_id") or "")
+                recovery_pending = False
+                try:
+                    result_raw, _result_sha = client.read_text(f"results/{safe_id}.json")
+                    result = json.loads(result_raw)
+                    recovery_pending = bool(
+                        isinstance(result, dict)
+                        and result.get("status") == "cancelled"
+                        and str(result.get("error") or "").startswith(
+                            "Зависший маркер сброшен пользователем после проверки старой сессии"
+                        )
+                        and result.get("recovery_id")
+                    )
+                except GitHubError as result_exc:
+                    if not self._is_missing_github_file(result_exc):
+                        raise
+                can_reset = bool(
+                    worker_session_id
+                    and (worker_session_id != self.session_id or recovery_pending)
+                    and not local_active
+                )
+                self._emit_task_update(
+                    "attention", stream=stream, job_id=safe_id, state="attention",
+                    stage="Остался маркер running; требуется проверить исполнителя",
+                    started_at=str(marker.get("started_at") or ""),
+                    worker_session_id=worker_session_id,
+                    local_active=local_active, can_reset=can_reset,
+                    retry_available=False, safe_to_retry=False,
+                )
+                return {"status": "running_marker", "local_active": local_active, "can_reset": can_reset}
+            except GitHubError as exc:
+                if not self._is_missing_github_file(exc):
+                    raise
+            try:
+                raw, _sha = client.read_text(f"inbox/{safe_id}.json")
+                job = json.loads(raw)
+                self._emit_task_update(
+                    "queued", stream=stream, job_id=safe_id, state="queued",
+                    title=self._task_title(job, safe_id), stage="Задание находится в очереди",
+                )
+                return {"status": "queued"}
+            except GitHubError as exc:
+                if not self._is_missing_github_file(exc):
+                    raise
+            self._emit_task_update(
+                "attention", stream=stream, job_id=safe_id, state="attention",
+                stage="Не найдены inbox, running и completed маркеры",
+                local_active=False, retry_available=False, safe_to_retry=False,
+            )
+            return {"status": "missing"}
+        finally:
+            client.close()
+
+    def reset_orphan_task(self, stream_id: str, job_id: str) -> dict:
+        """Explicitly close an orphan marker after a user confirms the old worker is gone.
+
+        This does not kill a process on another computer. The UI requires explicit
+        confirmation and the operation is idempotent if GitHub transiently fails.
+        """
+        stream = self._find_stream(stream_id)
+        safe_id = _safe_job_id(job_id)
+        if (str(stream_id), safe_id) in self._task_events:
+            raise RuntimeError("У этого задания есть локальный исполнитель; используй «Остановить».")
+        client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
+        try:
+            with repository_write_lock(stream["repository"], stream["branch"]):
+                try:
+                    raw_running, running_sha = client.read_text(f"running/{safe_id}.json")
+                except GitHubError as exc:
+                    raise RuntimeError("Маркер running уже отсутствует. Сначала нажми «Проверить».") from exc
+                marker = json.loads(raw_running)
+                old_session = str(marker.get("worker_session_id") or "")
+                if not old_session:
+                    raise RuntimeError(
+                        "Маркер не содержит ID сессии Cloud Agent. Сброс автоматически запрещён; проверь его вручную."
+                    )
+                try:
+                    client.read_text(f"inbox/{safe_id}.json")
+                except GitHubError as exc:
+                    if not self._is_missing_github_file(exc):
+                        raise
+                else:
+                    raise RuntimeError("Для этого ID снова найден inbox. Сброс running-маркера запрещён.")
+
+                # Reuse a result created by an earlier interrupted recovery attempt.
+                # This makes recovery restartable without ever replacing a real result.
+                recovery_id = ""
+                try:
+                    result_raw, _result_sha = client.read_text(f"results/{safe_id}.json")
+                    saved_result = json.loads(result_raw)
+                    if (
+                        isinstance(saved_result, dict)
+                        and saved_result.get("status") == "cancelled"
+                        and str(saved_result.get("error") or "").startswith(
+                            "Зависший маркер сброшен пользователем после проверки старой сессии"
+                        )
+                        and str(saved_result.get("recovery_id") or "")
+                    ):
+                        recovery_id = str(saved_result["recovery_id"])
+                    else:
+                        raise RuntimeError("Для задания уже существует результат. Он не будет заменён.")
+                except GitHubError as exc:
+                    if not self._is_missing_github_file(exc):
+                        raise
+
+                if old_session == self.session_id and not recovery_id:
+                    raise RuntimeError(
+                        "Маркер принадлежит текущей сессии и не является незавершённым восстановлением; сброс запрещён."
+                    )
+
+                finished_at = _utc_now()
+                if not recovery_id:
+                    recovery_id = uuid.uuid4().hex
+                    result = {
+                        "schema": "chat-cloud-result/v2", "job_id": safe_id,
+                        "stream_id": str(stream_id), "stream_name": str(stream.get("name") or "Рабочий поток"),
+                        "repository": str(stream.get("repository") or ""),
+                        "branch": str(stream.get("branch") or DEFAULT_BRANCH),
+                        "status": "cancelled",
+                        "error": "Зависший маркер сброшен пользователем после проверки старой сессии Cloud Agent.",
+                        "finished_at": finished_at, "output_files": [],
+                        "recovery_id": recovery_id,
+                    }
+                    client.write_text_if_absent(
+                        f"results/{safe_id}.json", json.dumps(result, ensure_ascii=False, indent=2),
+                        f"Record manual recovery for Cloud Agent job {safe_id}",
+                    )
+                    result_raw, _result_sha = client.read_text(f"results/{safe_id}.json")
+                    saved_result = json.loads(result_raw)
+                    if str(saved_result.get("recovery_id") or "") != recovery_id:
+                        raise RuntimeError("Для задания уже появился другой результат; running-маркер оставлен без изменений.")
+
+                try:
+                    completed_raw, _completed_sha = client.read_text(f"completed/{safe_id}.json")
+                    saved_completed = json.loads(completed_raw)
+                    if str(saved_completed.get("recovery_id") or "") != recovery_id:
+                        raise RuntimeError("Для задания уже есть другое подтверждение завершения; running-маркер оставлен без изменений.")
+                except GitHubError as exc:
+                    if not self._is_missing_github_file(exc):
+                        raise
+                    completed = {
+                        "job_id": safe_id, "stream_id": str(stream_id), "status": "cancelled",
+                        "result_path": f"results/{safe_id}.json", "output_files": 0,
+                        "finished_at": finished_at, "recovery_id": recovery_id,
+                        "recovery_reason": "user_confirmed_orphaned_worker_session",
+                    }
+                    client.write_text_if_absent(
+                        f"completed/{safe_id}.json", json.dumps(completed, ensure_ascii=False, indent=2),
+                        f"Confirm manual recovery for Cloud Agent job {safe_id}",
+                    )
+                    completed_raw, _completed_sha = client.read_text(f"completed/{safe_id}.json")
+                    saved_completed = json.loads(completed_raw)
+                    if str(saved_completed.get("recovery_id") or "") != recovery_id:
+                        raise RuntimeError("GitHub подтвердил другой конечный результат; running-маркер не удалён.")
+
+                _verify_raw, verify_sha = client.read_text(f"running/{safe_id}.json")
+                if verify_sha != running_sha:
+                    raise RuntimeError("Маркер running изменился во время сброса; его удаление отменено.")
+                client.delete(
+                    f"running/{safe_id}.json", running_sha,
+                    f"Remove user-confirmed orphan marker for Cloud Agent job {safe_id}",
+                )
+            retry_available = self._retry_cache_path(stream_id, safe_id).is_file()
+            self._emit_task_update(
+                "cancelled", stream=stream, job_id=safe_id, state="cancelled",
+                stage="Старый маркер сброшен; задание завершено как остановленное",
+                detail="Результаты и история сохранены. Повтор создаст новый ID.",
+                local_active=False, retry_available=retry_available,
+            )
+            return {"status": "cancelled", "job_id": safe_id, "retry_available": retry_available}
+        finally:
+            client.close()
+
+    def retry_task(self, stream_id: str, job_id: str) -> dict:
+        """Requeue a failed/cancelled job with a new ID and verified copies of input files."""
+        stream = self._find_stream(stream_id)
+        old_id = _safe_job_id(job_id)
+        cache_path = self._retry_cache_path(stream_id, old_id)
+        if not cache_path.is_file():
+            raise RuntimeError("Локальная копия задания для повтора отсутствует. Без неё повтор небезопасен.")
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        if not isinstance(cache, dict) or not isinstance(cache.get("payload"), dict):
+            raise RuntimeError("Локальная копия задания повреждена.")
+        original_job = dict(cache["payload"])
+        if str(original_job.get("job_id") or "") != old_id:
+            raise RuntimeError("Идентификатор локальной копии задания не совпадает.")
+        client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
+        try:
+            try:
+                raw, _sha = client.read_text(f"completed/{old_id}.json")
+                completed = json.loads(raw)
+            except GitHubError as exc:
+                if self._is_missing_github_file(exc):
+                    raise RuntimeError("GitHub ещё не подтвердил завершение предыдущей попытки; повтор запрещён.") from exc
+                raise
+            terminal_status = str(completed.get("status") or "").lower() if isinstance(completed, dict) else ""
+            if terminal_status not in {"failed", "cancelled"}:
+                raise RuntimeError("Повтор разрешён только после подтверждённой ошибки или отмены.")
+            try:
+                client.read_text(f"running/{old_id}.json")
+            except GitHubError as exc:
+                if not self._is_missing_github_file(exc):
+                    raise
+            else:
+                raise RuntimeError("У предыдущей попытки всё ещё есть маркер running. Сначала проверь её состояние.")
+            new_id = uuid.uuid4().hex
+            retry_job = dict(original_job)
+            retry_job["job_id"] = new_id
+            blobs: dict[str, bytes] = {}
+            rewritten_inputs: list[dict] = []
+            input_files = retry_job.get("input_files") or []
+            if not isinstance(input_files, list) or len(input_files) > MAX_OUTPUT_FILES:
+                raise RuntimeError("Список входных файлов не прошёл проверку.")
+            for item in input_files:
+                if not isinstance(item, dict):
+                    raise RuntimeError("Описание входного файла повреждено.")
+                old_path = _safe_input_path(item.get("path"), old_id)
+                data = client.read_bytes(old_path, max_bytes=MAX_INPUT_FILE_BYTES)
+                name = _safe_filename(item.get("name") or PurePosixPath(old_path).name)
+                new_path = f"uploads/{new_id}/{name}"
+                metadata = dict(item)
+                metadata.update({
+                    "name": name, "path": new_path, "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                })
+                rewritten_inputs.append(metadata)
+                blobs[new_path] = data
+            retry_job["input_files"] = rewritten_inputs
+            if blobs:
+                client.write_files(blobs, f"Upload retry attachments for {new_id}")
+            with repository_write_lock(stream["repository"], stream["branch"]):
+                for marker in (f"inbox/{new_id}.json", f"running/{new_id}.json", f"completed/{new_id}.json"):
+                    try:
+                        client.read_text(marker)
+                    except GitHubError as exc:
+                        if not self._is_missing_github_file(exc):
+                            raise
+                    else:
+                        raise RuntimeError("Коллизия ID нового задания; повтори действие.")
+                client.write_text_if_absent(
+                    f"inbox/{new_id}.json",
+                    json.dumps(retry_job, ensure_ascii=False, indent=2),
+                    f"Retry Cloud Agent job {old_id} as {new_id}",
+                )
+            self._save_retry_cache(stream_id, new_id, retry_job, retry_parent=old_id)
+            self._emit_task_update(
+                "queued", stream=stream, job_id=new_id, state="queued",
+                title=self._task_title(retry_job, new_id), stage=f"Повтор задания {old_id}",
+                retry_parent=old_id, attempt_of=old_id,
+            )
+            return {"queued": True, "job_id": new_id, "retry_of": old_id}
+        finally:
+            client.close()
 
     def _control(self) -> dict:
         try:
@@ -418,9 +917,9 @@ class CloudAgent:
                 if all_sizes_known:
                     self._progress("Получение входных файлов", completed_declared_bytes + received, expected_total, detail)
                 elif response_total > 0:
-                    self._progress("Получение входного файла", received, response_total, detail)
+                    self._progress("Получение входного файла", total + received, 0, detail)
                 else:
-                    self._progress("Получение входных файлов", index, len(declarations), detail)
+                    self._progress("Получение входных файлов", total + received, 0, detail)
 
             data = client.read_bytes(
                 repo_path, max_bytes=MAX_INPUT_FILE_BYTES, progress=report_read_progress
@@ -441,7 +940,7 @@ class CloudAgent:
             if all_sizes_known:
                 self._progress("Получение входных файлов", completed_declared_bytes, expected_total, f"Файл {index + 1}/{len(declarations)} получен")
             else:
-                self._progress("Получение входных файлов", index + 1, len(declarations), f"Файлов: {index + 1}/{len(declarations)}")
+                self._progress("Получение входных файлов", total, 0, f"Файлов: {index + 1}/{len(declarations)}")
         return saved
 
     @staticmethod
@@ -817,30 +1316,80 @@ class CloudAgent:
         # Execution time is governed by the job request and the global
         # sandbox maximum, not by a redundant per-agent timeout setting.
         timeout = max(10, min(86400, int(job.get("timeout_seconds", 1800))))
+        stream_id = str(active_stream.get("id") or "unknown")
         running_path = f"running/{filename}"
+        claim_id = uuid.uuid4().hex
         running_payload = json.dumps({
             "job_id": job_id, "status": "running", "started_at": _utc_now(),
-            "source_repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "source_branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)), "source_sha": source_sha,
-            "stream_id": str(active_stream.get("id") or "unknown"),
+            "source_repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)),
+            "source_branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
+            "source_sha": source_sha, "stream_id": stream_id,
+            "worker_session_id": self.session_id, "claim_id": claim_id,
             **agent_metadata,
         }, ensure_ascii=False, indent=2)
-        client.write_text_upsert(
-            running_path, running_payload, f"Claim Cloud Agent job {job_id}",
-        )
-        # Confirm the marker is visible before removing the inbox source.
-        client.read_text(running_path)
-        try:
-            client.delete(source_path, source_sha, f"Move Cloud Agent job {job_id} to running")
-        except GitHubError as exc:
-            detail = str(exc).casefold()
-            if "http 404" in detail or "http 409" in detail or "not found" in detail:
-                raise JobClaimConflict(
-                    f"Задание {job_id} уже забрал другой исполнитель; повторный запуск отменён."
-                ) from exc
-            raise
+        # Re-read and claim under the same branch lock used by queue maintenance.
+        # The create-only marker prevents an executor from overwriting an existing claim.
+        with repository_write_lock(
+            str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)),
+            str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
+        ):
+            try:
+                _fresh_raw, fresh_sha = client.read_text(source_path)
+            except GitHubError as exc:
+                raise JobClaimConflict(f"Задание {job_id} уже забрано из очереди.") from exc
+            if fresh_sha != source_sha:
+                raise JobClaimConflict(f"Задание {job_id} изменилось во время запуска; повторный захват запрещён.")
+            try:
+                client.read_text(running_path)
+            except GitHubError as exc:
+                if not self._is_missing_github_file(exc):
+                    raise
+            else:
+                raise JobClaimConflict(f"У задания {job_id} уже есть маркер running; второй запуск запрещён.")
+            client.write_text_if_absent(
+                running_path, running_payload, f"Claim Cloud Agent job {job_id}",
+            )
+            marker_raw, marker_sha = client.read_text(running_path)
+            marker = json.loads(marker_raw)
+            if str(marker.get("claim_id") or "") != claim_id:
+                raise JobClaimConflict(f"Задание {job_id} уже захвачено другим исполнителем.")
+            try:
+                client.delete(source_path, fresh_sha, f"Move Cloud Agent job {job_id} to running")
+            except GitHubError as exc:
+                try:
+                    client.delete(running_path, marker_sha, f"Rollback incomplete claim for {job_id}")
+                except Exception:
+                    LOG.warning("Could not roll back incomplete running marker for %s", job_id, exc_info=True)
+                detail = str(exc).casefold()
+                if "http 404" in detail or "http 409" in detail or "not found" in detail:
+                    raise JobClaimConflict(
+                        f"Задание {job_id} уже забрал другой исполнитель; повторный запуск отменён."
+                    ) from exc
+                raise
         self.statistics.increment(accepted=1)
-
-        stream_id = str(active_stream.get("id") or "unknown")
+        cancel_event = threading.Event()
+        task_key = (stream_id, job_id)
+        with self._task_lock:
+            self._task_events[task_key] = cancel_event
+            self._task_metadata[task_key] = {"stream": active_stream, "title": self._task_title(job, job_id)}
+        retry_parent = ""
+        try:
+            retry_cache = self._retry_cache_path(stream_id, job_id)
+            if retry_cache.is_file():
+                cached = json.loads(retry_cache.read_text(encoding="utf-8"))
+                retry_parent = str(cached.get("retry_parent") or "") if isinstance(cached, dict) else ""
+        except Exception:
+            retry_parent = ""
+        self._save_retry_cache(stream_id, job_id, job, retry_parent=retry_parent)
+        self._task_context.data = {
+            "stream": active_stream, "job_id": job_id,
+            "cancel_event": cancel_event, "retry_parent": retry_parent,
+        }
+        self._emit_task_update(
+            "started", stream=active_stream, job_id=job_id, state="running",
+            title=self._task_title(job, job_id), stage="Получение входных файлов",
+            started_at=_utc_now(), local_active=True,
+        )
         workspace = JOBS_ROOT / "streams" / stream_id / job_id
         input_dir = workspace / "input"
         output_dir = workspace / "output"
@@ -859,6 +1408,7 @@ class CloudAgent:
             active_stream["browser_profile_dir"] = str(profile_dir.resolve())
             (output_dir / "downloads").mkdir(parents=True, exist_ok=True)
             input_files = self._read_input_files(job_id, job.get("input_files", []), input_dir, github=client)
+            self._ensure_task_active()
             if input_files:
                 self._speak("receive", f"Получено новое задание. Входных файлов: {len(input_files)}. Начинаю обработку.")
             else:
@@ -879,10 +1429,16 @@ class CloudAgent:
                 filename=task_filename,
                 timeout_seconds=timeout,
                 output_policy="artifacts",
-                stop_event=self.stop_event,
+                stop_event=_CombinedStopSignal(self.stop_event, cancel_event),
                 project_domain=str(active_stream.get("project_domain") or ""),
                 handler_config=dict(active_stream.get("handler_config") or {}),
                 handler_config_error=str(active_stream.get("handler_config_error") or ""),
+                on_state=lambda state: self._emit_task_update(
+                    "heartbeat", stream=active_stream, job_id=job_id,
+                    state="running", stage="Выполнение локального сценария",
+                    detail=str(state.get("status") or "running") if isinstance(state, dict) else "",
+                    local_active=True,
+                ),
             )
             local_sandbox_job_id = local_job_id
             stage_warnings = self._stage_sandbox_artifacts(self.sandbox.result_dir(local_job_id), output_dir)
@@ -936,7 +1492,7 @@ class CloudAgent:
                 "stream_name": str(active_stream.get("name") or "Рабочий поток"),
                 **agent_metadata,
                 "repository": str(active_stream.get("repository") or getattr(self, "repository", APP_REPOSITORY)), "branch": str(active_stream.get("branch") or getattr(self, "branch", DEFAULT_BRANCH)),
-                "status": "failed",
+                "status": "cancelled" if isinstance(exc, InterruptedError) else "failed",
                 "error": _redact_secret_values(f"{type(exc).__name__}: {exc}", secret_values),
                 "duration_seconds": round(time.monotonic() - started, 3),
                 "finished_at": _utc_now(), "source_sha": source_sha,
@@ -976,6 +1532,24 @@ class CloudAgent:
             )
         except Exception:
             LOG.warning("Could not remove running marker for %s", job_id, exc_info=True)
+        if result.get("status") == "completed":
+            self._remove_retry_cache(stream_id, job_id)
+            retry_parent = str((getattr(self._task_context, "data", None) or {}).get("retry_parent") or "")
+            if retry_parent:
+                self._remove_retry_cache(stream_id, retry_parent)
+            terminal_event = "completed"
+        elif result.get("status") == "cancelled":
+            terminal_event = "cancelled"
+        else:
+            terminal_event = "failed"
+        self._emit_task_update(
+            terminal_event, stream=active_stream, job_id=job_id,
+            state=result.get("status"), title=self._task_title(job, job_id),
+            stage=("Задание завершено" if terminal_event == "completed" else
+                   "Задание остановлено" if terminal_event == "cancelled" else "Задание завершилось с ошибкой"),
+            detail=str(result.get("error") or ""), local_active=False,
+            retry_available=terminal_event in {"failed", "cancelled"},
+        )
         if result.get("status") == "completed" and not result.get("output_warnings"):
             self._speak("send", "Результаты и отчёт успешно отправлены в облако.")
         else:
@@ -1045,8 +1619,123 @@ class CloudAgent:
         if not available:
             raise RuntimeError("Нет ни одного доступного рабочего потока. Добавь поток с приватным GitHub-репозиторием и индивидуальным Token.")
         self.streams = available
+        self._emit_task_update(
+            "connections", connected=len(available),
+            total=sum(1 for item in (cloud_cfg.get("streams") or []) if isinstance(item, dict) and item.get("enabled", True)),
+        )
+        self._restore_retry_cache()
         return available
 
+
+    def _restore_retry_cache(self) -> None:
+        """Restore unresolved task attempts from the local cache after an app restart."""
+        for stream in self.streams:
+            stream_id = str(stream.get("id") or "")
+            try:
+                folder = JOBS_ROOT / "retry_cache" / self._safe_task_cache_key(stream_id)
+                for path in (sorted(folder.glob("*.json"))[:100] if folder.is_dir() else []):
+                    try:
+                        cached = json.loads(path.read_text(encoding="utf-8"))
+                        job = cached.get("payload") if isinstance(cached, dict) else None
+                        job_id = _safe_job_id(cached.get("job_id") or path.stem)
+                        if not isinstance(job, dict) or str(job.get("job_id") or "") != job_id:
+                            continue
+                        try:
+                            raw, _sha = stream["client"].read_text(f"completed/{job_id}.json")
+                            completed = json.loads(raw)
+                            status = str(completed.get("status") or "").lower()
+                        except GitHubError as exc:
+                            if not self._is_missing_github_file(exc):
+                                raise
+                            status = ""
+                        if status == "completed":
+                            self._remove_retry_cache(stream_id, job_id)
+                            parent = str(cached.get("retry_parent") or "")
+                            if parent:
+                                self._remove_retry_cache(stream_id, parent)
+                            continue
+                        if status in {"failed", "cancelled"}:
+                            try:
+                                stream["client"].read_text(f"running/{job_id}.json")
+                            except GitHubError as running_exc:
+                                if not self._is_missing_github_file(running_exc):
+                                    raise
+                                event, stage, retryable, can_reset = (
+                                    status, "Предыдущая попытка завершилась; можно повторить", True, False
+                                )
+                            else:
+                                self._cleanup_completed_job_markers(
+                                    stream["client"], f"{job_id}.json",
+                                    inbox_sha=None, completed=completed,
+                                )
+                                try:
+                                    stream["client"].read_text(f"running/{job_id}.json")
+                                except GitHubError as running_exc:
+                                    if not self._is_missing_github_file(running_exc):
+                                        raise
+                                    event, stage, retryable, can_reset = (
+                                        status, "Старый маркер очищен; можно повторить", True, False
+                                    )
+                                else:
+                                    event, stage, retryable, can_reset = (
+                                        "attention", "Незакрытый running-маркер; повтор пока запрещён", False, False
+                                    )
+                        else:
+                            event, stage, retryable, can_reset = (
+                                "attention", "Предыдущая попытка не подтвердила завершение; сначала проверь состояние", False, False
+                            )
+                            try:
+                                running_raw, _running_sha = stream["client"].read_text(f"running/{job_id}.json")
+                                running = json.loads(running_raw)
+                                old_session = str(running.get("worker_session_id") or "")
+                                can_reset = bool(old_session and old_session != self.session_id)
+                                stage = "Маркер running остался от предыдущей сессии"
+                            except GitHubError as marker_exc:
+                                if not self._is_missing_github_file(marker_exc):
+                                    raise
+                                try:
+                                    inbox_raw, _inbox_sha = stream["client"].read_text(f"inbox/{job_id}.json")
+                                    event, stage = "queued", "Повтор ожидает запуска из inbox"
+                                except GitHubError as inbox_exc:
+                                    if not self._is_missing_github_file(inbox_exc):
+                                        raise
+                        self._emit_task_update(
+                            event, stream=stream, job_id=job_id, state=status or event,
+                            title=self._task_title(job, job_id), stage=stage,
+                            detail="Восстановлено из локального кэша заданий",
+                            retry_available=retryable, safe_to_retry=retryable,
+                            can_reset=can_reset, local_active=False,
+                            retry_parent=str(cached.get("retry_parent") or ""),
+                        )
+                    except Exception:
+                        LOG.warning("Could not restore retry cache entry %s", path, exc_info=True)
+                # Running markers left by older versions may not have a retry cache.
+                # Show them as attention items but never clear them automatically.
+                try:
+                    for item in stream["client"].list_dir("running"):
+                        marker_name = str(item.get("name") or "")
+                        if not marker_name.endswith(".json"):
+                            continue
+                        marker_job_id = _safe_job_id(marker_name[:-5])
+                        if self._retry_cache_path(stream_id, marker_job_id).is_file():
+                            continue
+                        marker_raw, _marker_sha = stream["client"].read_text(f"running/{marker_name}")
+                        marker = json.loads(marker_raw)
+                        old_session = str(marker.get("worker_session_id") or "")
+                        self._emit_task_update(
+                            "attention", stream=stream, job_id=marker_job_id,
+                            state="attention",
+                            title=self._task_title(marker, marker_job_id),
+                            stage="Найден оставшийся маркер running",
+                            detail="Сверь состояние исполнителя перед любым сбросом.",
+                            local_active=False,
+                            can_reset=bool(old_session and old_session != self.session_id),
+                            retry_available=False,
+                        )
+                except Exception:
+                    LOG.warning("Could not inspect orphan running markers for stream %s", stream_id, exc_info=True)
+            except Exception:
+                LOG.warning("Could not scan retry cache for stream %s", stream_id, exc_info=True)
 
     def _sync_agent_catalog(self) -> bool:
         """Publish this installation's registry without overwriting other computers."""
@@ -1238,10 +1927,32 @@ class CloudAgent:
                     client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
                 guarded = self._guard_repository_writes(client, stream)
                 self._reject_inbox_job(filename, exc, github=guarded, stream=stream)
+                rejected_id = filename[:-5] if filename.endswith(".json") else filename
+                self._emit_task_update(
+                    "failed", stream=stream, job_id=rejected_id, state="failed",
+                    title=rejected_id, stage="Задание отклонено до запуска",
+                    detail=f"{type(exc).__name__}: {exc}", local_active=False,
+                    retry_available=False,
+                )
             except Exception:
                 self.statistics.increment(errors=1)
                 LOG.exception("Could not publish terminal failure for inbox item %s", filename)
+                failed_id = filename[:-5] if filename.endswith(".json") else filename
+                self._emit_task_update(
+                    "attention", stream=stream, job_id=failed_id, state="attention",
+                    stage="Не удалось опубликовать результат; проверь журнал",
+                    detail=f"{type(exc).__name__}: {exc}", local_active=False,
+                    retry_available=False,
+                )
         finally:
+            stream_id = str(stream.get("id") or "")
+            job_id = filename[:-5] if filename.endswith(".json") else ""
+            if stream_id and job_id:
+                with self._task_lock:
+                    self._task_events.pop((stream_id, job_id), None)
+                    self._task_metadata.pop((stream_id, job_id), None)
+            if getattr(self._task_context, "data", None):
+                self._task_context.data = {}
             if client is not None:
                 client.close()
 
@@ -1356,6 +2067,7 @@ class CloudAgent:
                         key = (source_key[0], source_key[1], filename)
                         if key in active_keys:
                             continue
+                        queue_job: object = {}
                         try:
                             raw, _sha = poll_stream["client"].read_text(f"inbox/{filename}")
                         except Exception:
@@ -1396,6 +2108,14 @@ class CloudAgent:
                                 )
                                 continue
                         stream_id = str(selected_stream["id"])
+                        queue_payload = queue_job if isinstance(queue_job, dict) else {}
+                        self._emit_task_update(
+                            "queued", stream=selected_stream, job_id=filename[:-5],
+                            state="queued", title=self._task_title(queue_payload, filename[:-5]),
+                            stage="Ожидает свободного исполнителя",
+                            queued_at=str(queue_payload.get("created_at") or ""),
+                            local_active=False,
+                        )
                         if stream_id in active_stream_ids:
                             continue
                         if route_error is not None:

@@ -114,6 +114,11 @@ def stylesheet(theme: str = "light") -> str:
     QGroupBox#AgentSecretsGroup {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 12px; }}
     QTableWidget#AgentSecretsTable {{ background: {p['input']}; alternate-background-color: {p['surface_alt']}; color: {p['text']}; gridline-color: {p['border']}; border: 1px solid {p['border']}; border-radius: 8px; selection-background-color: {p['selection']}; selection-color: {p['text']}; }}
     QTableWidget#AgentSecretsTable::item {{ padding: 5px; }}
+    QTableWidget#ActiveTaskTable {{ background: {p['input']}; alternate-background-color: {p['surface_alt']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 10px; selection-background-color: {p['selection']}; selection-color: {p['text']}; }}
+    QTableWidget#ActiveTaskTable::item {{ padding: 5px 7px; border-bottom: 1px solid {p['border']}; }}
+    QTableWidget#ActiveTaskTable QHeaderView::section {{ padding: 9px 7px; }}
+    QLabel#TaskTableLegend {{ color: {p['muted']}; font-size: 8pt; }}
+    QLabel#TaskTableEmpty {{ color: {p['muted']}; background: {p['surface']}; border: 1px dashed {p['border']}; border-radius: 10px; font-size: 10pt; }}
     QTableWidget#AgentSecretsTable QLineEdit {{ margin: 3px 4px; min-height: 22px; }}
     QWidget#AgentSecretRemoveCell {{ background: transparent; }}
     QHeaderView::section {{ background: {p['surface_alt']}; color: {p['muted']}; border: 0; border-bottom: 1px solid {p['border']}; padding: 8px; font-weight: 600; }}
