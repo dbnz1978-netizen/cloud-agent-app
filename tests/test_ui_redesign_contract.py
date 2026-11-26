@@ -544,7 +544,9 @@ def test_agent_secret_block_places_note_before_add_button_and_uses_remove_glyph(
     assert 'button.setToolTip("Удалить секрет")' in agents
     assert 'self.export_button = QPushButton()' in agents
     assert 'self.import_button = QPushButton()' in agents
-    assert "SP_DialogSaveButton" in agents and "SP_DialogOpenButton" in agents
+    assert 'self.set_theme(self.theme)' in agents
+    assert 'themed_icon(icon_root / filename, self.theme' in agents
+    assert 'icon_root / "export.svg"' in agents and 'icon_root / "import.svg"' in agents
     assert 'self.export_button.setAccessibleName("Экспорт агента")' in agents
     assert 'self.import_button.setAccessibleName("Импорт агента")' in agents
 
@@ -746,9 +748,11 @@ def test_agent_action_toolbar_uses_icon_only_delete_import_export_and_wrapped_ro
     root = Path(__file__).resolve().parents[1]
     source = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
     assert 'self.remove_button = QPushButton()' in source
-    assert "SP_TrashIcon" in source
-    assert "SP_DialogSaveButton" in source
-    assert "SP_DialogOpenButton" in source
+    assert "standardIcon" not in source
+    assert '("remove_button, " in source or 'self.remove_button, "trash.svg"' in source
+    assert 'self.export_button, "export.svg"' in source
+    assert 'self.import_button, "import.svg"' in source
+    assert "def set_theme(self, theme: str)" in source
     assert "primary_actions = QHBoxLayout()" in source
     assert "secondary_actions = QHBoxLayout()" in source
     assert 'self.open_code_button = QPushButton("Код")' in source

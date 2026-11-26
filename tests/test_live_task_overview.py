@@ -150,7 +150,7 @@ def test_overview_uses_live_tasks_and_has_no_pause_or_restart_button():
     root = Path(__file__).resolve().parents[1]
     source = (root / "app" / "main.py").read_text(encoding="utf-8")
     overview = source.split("def _build_overview_page", 1)[1].split("def _build_streams_page", 1)[0]
-    assert "ActiveTasksTable()" in overview
+    assert "ActiveTasksTable(theme=self.theme)" in overview
     assert "task_update.connect(self._on_task_update)" in source
     assert "Скачать обновлятор для хостинга" in overview
     assert "Открыть журнал" in overview

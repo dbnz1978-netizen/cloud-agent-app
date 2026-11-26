@@ -794,15 +794,16 @@ class MainWindow(QMainWindow):
         icon.setObjectName("StatusCardIcon")
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon.setFixedSize(32, 32)
+        active_theme = getattr(self, "theme", "light")
         if icon_name:
             icon_path = resource_path("app", "ui", "icons", icon_name)
             icon.setProperty("themeIconPath", str(icon_path))
             icon.setProperty("themeIconColorToken", "accent")
-            icon.setPixmap(themed_icon(icon_path, self.theme).pixmap(QSize(28, 28)))
+            icon.setPixmap(themed_icon(icon_path, active_theme).pixmap(QSize(28, 28)))
         else:
             icon.setText(glyph)
             icon.setProperty("themeGlyphColorToken", "accent")
-            icon.setStyleSheet(f"font-size: 19pt; color: {THEMES[self.theme]['accent']}; font-weight: 650;")
+            icon.setStyleSheet(f"font-size: 19pt; color: {THEMES[active_theme]['accent']}; font-weight: 650;")
         layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
 
         content = QVBoxLayout()
