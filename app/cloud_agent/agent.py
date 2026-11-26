@@ -837,95 +837,95 @@ class CloudAgent:
         task_key = (str(stream_id), safe_id)
         client = GitHubClient(stream["token"], stream["repository"], stream["branch"])
         try:
-            # Prevent this process from starting/cancelling the same task while its
-            # remote job files are being checked and removed.
+            # Keep the global task lock short; repository_write_lock protects the
+            # remote claim/cleanup transaction while other tasks remain responsive.
             with self._task_lock:
                 if task_key in self._task_events:
                     raise RuntimeError("У этого задания ещё есть локальный исполнитель. Сначала останови его.")
-                with repository_write_lock(stream["repository"], stream["branch"]):
-                    head_sha, entries = client.get_recursive_tree()
-                    if not head_sha:
-                        raise RuntimeError("Рабочая ветка пуста; удалять нечего.")
+            with repository_write_lock(stream["repository"], stream["branch"]):
+                head_sha, entries = client.get_recursive_tree()
+                if not head_sha:
+                    raise RuntimeError("Рабочая ветка пуста; удалять нечего.")
 
-                    running_path = f"running/{safe_id}.json"
-                    running_entry = entries.get(running_path)
-                    if not running_entry or running_entry.get("type") != "blob":
-                        raise RuntimeError("Маркер running уже отсутствует. Сначала нажми «Проверить».")
+                running_path = f"running/{safe_id}.json"
+                running_entry = entries.get(running_path)
+                if not running_entry or running_entry.get("type") != "blob":
+                    raise RuntimeError("Маркер running уже отсутствует. Сначала нажми «Проверить».")
 
-                    raw_running, running_sha = client.read_text(running_path)
-                    if str(running_entry.get("sha") or "") != running_sha:
-                        raise RuntimeError("Маркер running изменился во время проверки. Обнови список и повтори.")
-                    try:
-                        marker = json.loads(raw_running)
-                    except (TypeError, ValueError) as exc:
-                        raise RuntimeError("Маркер running повреждён; безопасно определить задание не удалось.") from exc
-                    if not isinstance(marker, dict):
-                        raise RuntimeError("Содержимое running-маркера имеет неверный формат.")
-                    marker_job_id = str(marker.get("job_id") or "").strip()
-                    if marker_job_id and marker_job_id != safe_id:
-                        raise RuntimeError("ID внутри running-маркера не совпадает с выбранным заданием.")
-                    marker_stream_id = str(marker.get("stream_id") or "").strip()
-                    if marker_stream_id and marker_stream_id != str(stream_id):
-                        raise RuntimeError("Маркер принадлежит другому рабочему потоку; удаление запрещено.")
+                raw_running, running_sha = client.read_text(running_path)
+                if str(running_entry.get("sha") or "") != running_sha:
+                    raise RuntimeError("Маркер running изменился во время проверки. Обнови список и повтори.")
+                try:
+                    marker = json.loads(raw_running)
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError("Маркер running повреждён; безопасно определить задание не удалось.") from exc
+                if not isinstance(marker, dict):
+                    raise RuntimeError("Содержимое running-маркера имеет неверный формат.")
+                marker_job_id = str(marker.get("job_id") or "").strip()
+                if marker_job_id and marker_job_id != safe_id:
+                    raise RuntimeError("ID внутри running-маркера не совпадает с выбранным заданием.")
+                marker_stream_id = str(marker.get("stream_id") or "").strip()
+                if marker_stream_id and marker_stream_id != str(stream_id):
+                    raise RuntimeError("Маркер принадлежит другому рабочему потоку; удаление запрещено.")
 
-                    old_session = str(marker.get("worker_session_id") or "").strip()
-                    legacy_orphan = self._is_legacy_orphan_marker(marker)
-                    if old_session == self.session_id:
-                        raise RuntimeError("Маркер принадлежит текущей сессии Cloud Agent. Удаление запрещено.")
-                    if not old_session and not legacy_orphan:
-                        raise RuntimeError(
-                            "Не удалось подтвердить, что маркер остался от старой сессии. "
-                            "Без подтверждённого старого маркера удаление запрещено."
-                        )
-
-                    inbox_path = f"inbox/{safe_id}.json"
-                    if inbox_path in entries:
-                        raise RuntimeError("Для этого ID снова найдено задание в inbox. Удаление запрещено.")
-                    completed_path = f"completed/{safe_id}.json"
-                    if completed_path in entries:
-                        raise RuntimeError(
-                            "Для задания уже найден конечный маркер completed. "
-                            "Сначала нажми «Проверить», чтобы сверить завершение."
-                        )
-
-                    exact_paths = {
-                        inbox_path, running_path,
-                        f"results/{safe_id}.json", completed_path,
-                    }
-                    upload_prefix = f"uploads/{safe_id}/"
-                    artifact_prefix = f"artifacts/{safe_id}/"
-                    delete_paths = sorted(
-                        path for path, entry in entries.items()
-                        if entry.get("type") == "blob" and (
-                            path in exact_paths
-                            or path.startswith(upload_prefix)
-                            or path.startswith(artifact_prefix)
-                        )
+                old_session = str(marker.get("worker_session_id") or "").strip()
+                legacy_orphan = self._is_legacy_orphan_marker(marker)
+                if old_session == self.session_id:
+                    raise RuntimeError("Маркер принадлежит текущей сессии Cloud Agent. Удаление запрещено.")
+                if not old_session and not legacy_orphan:
+                    raise RuntimeError(
+                        "Не удалось подтвердить, что маркер остался от старой сессии. "
+                        "Без подтверждённого старого маркера удаление запрещено."
                     )
-                    if running_path not in delete_paths:
-                        raise RuntimeError("Не удалось включить running-маркер в план удаления.")
 
-                    commit_result = client.commit_tree_changes(
-                        {}, delete_paths,
-                        f"Permanently delete orphaned Cloud Agent job {safe_id}",
-                        expected_head_sha=head_sha,
+                inbox_path = f"inbox/{safe_id}.json"
+                if inbox_path in entries:
+                    raise RuntimeError("Для этого ID снова найдено задание в inbox. Удаление запрещено.")
+                completed_path = f"completed/{safe_id}.json"
+                if completed_path in entries:
+                    raise RuntimeError(
+                        "Для задания уже найден конечный маркер completed. "
+                        "Сначала нажми «Проверить», чтобы сверить завершение."
                     )
-                    _verified_head, verified_entries = client.get_recursive_tree()
-                    remaining = [path for path in delete_paths if path in verified_entries]
-                    if remaining:
-                        raise RuntimeError(
-                            "GitHub не подтвердил полное удаление файлов задания. "
-                            "Запись не будет скрыта; нажми «Проверить» и повтори диагностику."
-                        )
 
-                self._remove_retry_cache(stream_id, safe_id)
-                self._emit_task_update("removed", stream=stream, job_id=safe_id)
-                return {
-                    "removed": True,
-                    "job_id": safe_id,
-                    "deleted_count": len(delete_paths),
-                    "commit": str(commit_result.get("commit") or ""),
+                exact_paths = {
+                    inbox_path, running_path,
+                    f"results/{safe_id}.json", completed_path,
                 }
+                upload_prefix = f"uploads/{safe_id}/"
+                artifact_prefix = f"artifacts/{safe_id}/"
+                delete_paths = sorted(
+                    path for path, entry in entries.items()
+                    if entry.get("type") == "blob" and (
+                        path in exact_paths
+                        or path.startswith(upload_prefix)
+                        or path.startswith(artifact_prefix)
+                    )
+                )
+                if running_path not in delete_paths:
+                    raise RuntimeError("Не удалось включить running-маркер в план удаления.")
+
+                commit_result = client.commit_tree_changes(
+                    {}, delete_paths,
+                    f"Permanently delete orphaned Cloud Agent job {safe_id}",
+                    expected_head_sha=head_sha,
+                )
+                _verified_head, verified_entries = client.get_recursive_tree()
+                remaining = [path for path in delete_paths if path in verified_entries]
+                if remaining:
+                    raise RuntimeError(
+                        "GitHub не подтвердил полное удаление файлов задания. "
+                        "Запись не будет скрыта; нажми «Проверить» и повтори диагностику."
+                    )
+
+            self._remove_retry_cache(stream_id, safe_id)
+            self._emit_task_update("removed", stream=stream, job_id=safe_id)
+            return {
+                "removed": True,
+                "job_id": safe_id,
+                "deleted_count": len(delete_paths),
+                "commit": str(commit_result.get("commit") or ""),
+            }
         finally:
             client.close()
 
