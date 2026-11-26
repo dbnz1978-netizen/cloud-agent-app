@@ -1105,10 +1105,22 @@ class MainWindow(QMainWindow):
         elif action == "delete" and isinstance(result, dict):
             deleted_count = int(result.get("deleted_count") or 0)
             QMessageBox.information(
-                self, "Зависшее задание удалено",
+                self, "Задание удалено",
                 f"Удалено файлов из текущего состояния GitHub: {deleted_count}. "
                 "Задание и его данные больше не участвуют в очереди.",
             )
+        elif action == "inspect" and isinstance(result, dict):
+            status = str(result.get("status") or "unknown").lower()
+            messages = {
+                "completed": "Задание уже успешно завершено. Его строка удалена из списка активных заданий.",
+                "failed": "Проверка подтвердила ошибочное завершение. Теперь это задание можно удалить значком корзины.",
+                "cancelled": "Проверка подтвердила остановку. Теперь это задание можно удалить значком корзины.",
+                "running_marker": "Маркер выполнения всё ещё существует. Удаление возможно только после подтверждения, что старый исполнитель завершён.",
+                "terminal_with_running_marker": "Результат уже опубликован, но остался running-маркер. Сверь исполнителя перед удалением.",
+                "queued": "Задание всё ещё находится в очереди. Удаление из раздела зависших заданий не выполнялось.",
+                "missing": "Не найдено ни одного маркера задания. Запись оставлена для диагностики; автоматическое удаление не выполнялось.",
+            }
+            QMessageBox.information(self, "Проверка задания", messages.get(status, f"Текущий статус: {status}."))
 
     def _on_task_action_failed(self, action: str, job_id: str, message: str) -> None:
         logging.warning("Task action %s failed for %s: %s", action, job_id, message)

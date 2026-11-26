@@ -510,7 +510,7 @@ class ActiveTasksTable(QWidget):
         elif state in {"running", "downloading", "uploading", "cancelling"}:
             actions.append(("cancel", "Остановить только это задание"))
         elif state == "attention":
-            actions.append(("inspect", "Сверить running/inbox/completed в GitHub; файлы не изменяются"))
+            actions.append(("inspect", "Проверить задание в GitHub и обновить его фактический статус"))
             if local_active:
                 actions.append(("cancel", "Остановить локальный исполнитель этой задачи"))
             elif record.get("can_reset"):
@@ -518,7 +518,7 @@ class ActiveTasksTable(QWidget):
         elif state in {"failed", "cancelled"}:
             if record.get("retry_available") or record.get("safe_to_retry"):
                 actions.append(("retry", "Создать новую попытку с новым ID; исходный результат сохранится"))
-            actions.append(("forget", "Убрать строку и локальные данные повтора; GitHub-история останется"))
+            actions.append(("delete", "Безвозвратно удалить неуспешное задание и все его файлы"))
 
         for action, tooltip in actions:
             button = QToolButton(cell)

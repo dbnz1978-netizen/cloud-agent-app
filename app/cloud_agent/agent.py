@@ -827,10 +827,10 @@ class CloudAgent:
             client.close()
 
     def delete_orphan_task(self, stream_id: str, job_id: str) -> dict:
-        """Permanently remove one confirmed orphaned job and all of its job-scoped files.
+        """Permanently remove one confirmed orphaned or failed job and its scoped files.
 
         The branch update is one Git tree commit, so the queue cannot be left half-cleaned.
-        The current local worker and any inbox entry are protected from deletion.
+        Successful completions and jobs still in inbox are deliberately protected.
         """
         stream = self._find_stream(stream_id)
         safe_id = _safe_job_id(job_id)
@@ -847,45 +847,79 @@ class CloudAgent:
                 if not head_sha:
                     raise RuntimeError("Рабочая ветка пуста; удалять нечего.")
 
-                running_path = f"running/{safe_id}.json"
-                running_entry = entries.get(running_path)
-                if not running_entry or running_entry.get("type") != "blob":
-                    raise RuntimeError("Маркер running уже отсутствует. Сначала нажми «Проверить».")
-
-                raw_running, running_sha = client.read_text(running_path)
-                if str(running_entry.get("sha") or "") != running_sha:
-                    raise RuntimeError("Маркер running изменился во время проверки. Обнови список и повтори.")
-                try:
-                    marker = json.loads(raw_running)
-                except (TypeError, ValueError) as exc:
-                    raise RuntimeError("Маркер running повреждён; безопасно определить задание не удалось.") from exc
-                if not isinstance(marker, dict):
-                    raise RuntimeError("Содержимое running-маркера имеет неверный формат.")
-                marker_job_id = str(marker.get("job_id") or "").strip()
-                if marker_job_id and marker_job_id != safe_id:
-                    raise RuntimeError("ID внутри running-маркера не совпадает с выбранным заданием.")
-                marker_stream_id = str(marker.get("stream_id") or "").strip()
-                if marker_stream_id and marker_stream_id != str(stream_id):
-                    raise RuntimeError("Маркер принадлежит другому рабочему потоку; удаление запрещено.")
-
-                old_session = str(marker.get("worker_session_id") or "").strip()
-                legacy_orphan = self._is_legacy_orphan_marker(marker)
-                if old_session == self.session_id:
-                    raise RuntimeError("Маркер принадлежит текущей сессии Cloud Agent. Удаление запрещено.")
-                if not old_session and not legacy_orphan:
-                    raise RuntimeError(
-                        "Не удалось подтвердить, что маркер остался от старой сессии. "
-                        "Без подтверждённого старого маркера удаление запрещено."
-                    )
-
                 inbox_path = f"inbox/{safe_id}.json"
                 if inbox_path in entries:
                     raise RuntimeError("Для этого ID снова найдено задание в inbox. Удаление запрещено.")
+
+                running_path = f"running/{safe_id}.json"
+                running_entry = entries.get(running_path)
+                running_present = bool(running_entry and running_entry.get("type") == "blob")
                 completed_path = f"completed/{safe_id}.json"
-                if completed_path in entries:
+                completed_entry = entries.get(completed_path)
+                completed_status = ""
+
+                # A terminal marker may already exist because the executor finished
+                # with a failure/cancellation before the Overview row was refreshed.
+                # Reconcile the actual terminal status instead of rejecting every
+                # completed marker as if it represented a successful result.
+                if completed_entry:
+                    raw_completed, completed_sha = client.read_text(completed_path)
+                    if str(completed_entry.get("sha") or "") != completed_sha:
+                        raise RuntimeError("Маркер completed изменился во время проверки. Обнови список и повтори.")
+                    try:
+                        completed = json.loads(raw_completed)
+                    except (TypeError, ValueError) as exc:
+                        raise RuntimeError("Маркер completed повреждён; безопасно определить статус не удалось.") from exc
+                    if not isinstance(completed, dict):
+                        raise RuntimeError("Содержимое completed-маркера имеет неверный формат.")
+                    completed_job_id = str(completed.get("job_id") or "").strip()
+                    if completed_job_id and completed_job_id != safe_id:
+                        raise RuntimeError("ID внутри completed-маркера не совпадает с выбранным заданием.")
+                    completed_stream_id = str(completed.get("stream_id") or "").strip()
+                    if completed_stream_id and completed_stream_id != str(stream_id):
+                        raise RuntimeError("completed-маркер принадлежит другому рабочему потоку.")
+                    completed_status = str(completed.get("status") or "").strip().lower()
+                    if completed_status == "completed":
+                        raise RuntimeError(
+                            "Задание уже успешно завершено. Нажми значок «i» в колонке «Действия», "
+                            "чтобы обновить список. Успешный результат удалять нельзя."
+                        )
+                    if completed_status not in {"failed", "cancelled"}:
+                        raise RuntimeError(
+                            "У задания есть completed-маркер с неподдерживаемым конечным статусом. "
+                            "Сначала нажми значок «i», чтобы сверить его состояние."
+                        )
+
+                if running_present:
+                    raw_running, running_sha = client.read_text(running_path)
+                    if str(running_entry.get("sha") or "") != running_sha:
+                        raise RuntimeError("Маркер running изменился во время проверки. Обнови список и повтори.")
+                    try:
+                        marker = json.loads(raw_running)
+                    except (TypeError, ValueError) as exc:
+                        raise RuntimeError("Маркер running повреждён; безопасно определить задание не удалось.") from exc
+                    if not isinstance(marker, dict):
+                        raise RuntimeError("Содержимое running-маркера имеет неверный формат.")
+                    marker_job_id = str(marker.get("job_id") or "").strip()
+                    if marker_job_id and marker_job_id != safe_id:
+                        raise RuntimeError("ID внутри running-маркера не совпадает с выбранным заданием.")
+                    marker_stream_id = str(marker.get("stream_id") or "").strip()
+                    if marker_stream_id and marker_stream_id != str(stream_id):
+                        raise RuntimeError("Маркер принадлежит другому рабочему потоку; удаление запрещено.")
+
+                    old_session = str(marker.get("worker_session_id") or "").strip()
+                    legacy_orphan = self._is_legacy_orphan_marker(marker)
+                    if old_session == self.session_id:
+                        raise RuntimeError("Маркер принадлежит текущей сессии Cloud Agent. Удаление запрещено.")
+                    if not old_session and not legacy_orphan and completed_status not in {"failed", "cancelled"}:
+                        raise RuntimeError(
+                            "Не удалось подтвердить, что маркер остался от старой сессии. "
+                            "Без подтверждённого старого маркера удаление запрещено."
+                        )
+                elif completed_status not in {"failed", "cancelled"}:
                     raise RuntimeError(
-                        "Для задания уже найден конечный маркер completed. "
-                        "Сначала нажми «Проверить», чтобы сверить завершение."
+                        "Не найден подтверждённый зависший или неуспешно завершённый маркер. "
+                        "Нажми значок «i» в колонке «Действия», чтобы проверить задание."
                     )
 
                 exact_paths = {
@@ -902,12 +936,14 @@ class CloudAgent:
                         or path.startswith(artifact_prefix)
                     )
                 )
-                if running_path not in delete_paths:
-                    raise RuntimeError("Не удалось включить running-маркер в план удаления.")
+                if not delete_paths:
+                    raise RuntimeError("У задания не найдено файлов для удаления; строка не была скрыта.")
+                if not running_present and completed_path not in delete_paths:
+                    raise RuntimeError("Не удалось включить конечный маркер в план удаления.")
 
                 commit_result = client.commit_tree_changes(
                     {}, delete_paths,
-                    f"Permanently delete orphaned Cloud Agent job {safe_id}",
+                    f"Permanently delete orphaned or failed Cloud Agent job {safe_id}",
                     expected_head_sha=head_sha,
                 )
                 _verified_head, verified_entries = client.get_recursive_tree()
@@ -915,7 +951,7 @@ class CloudAgent:
                 if remaining:
                     raise RuntimeError(
                         "GitHub не подтвердил полное удаление файлов задания. "
-                        "Запись не будет скрыта; нажми «Проверить» и повтори диагностику."
+                        "Запись не будет скрыта; нажми значок «i» и повтори диагностику."
                     )
 
             self._remove_retry_cache(stream_id, safe_id)

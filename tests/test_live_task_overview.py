@@ -626,6 +626,152 @@ def test_delete_orphan_task_removes_only_matching_job_files_in_one_commit(monkey
     assert cache_removed == [("stream_a", "job_a")]
 
 
+
+
+
+def test_delete_orphan_task_removes_terminal_failed_job_without_running_marker(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+
+    class FakeClient:
+        def __init__(self):
+            completed = {
+                "job_id": "job_a", "stream_id": "stream_a", "status": "failed",
+            }
+            self.files = {
+                "completed/job_a.json": (json.dumps(completed), "completed-sha"),
+                "results/job_a.json": ('{"status":"failed","error":"script failed"}', "result-sha"),
+                "uploads/job_a/input.zip": ("input", "input-sha"),
+                "artifacts/job_a/log.txt": ("traceback", "artifact-sha"),
+                "uploads/job_ab/keep.zip": ("sibling", "sibling-sha"),
+            }
+            self.head = "head-before"
+            self.commit_calls = []
+
+        def get_recursive_tree(self):
+            return self.head, {
+                path: {"path": path, "type": "blob", "sha": sha}
+                for path, (_content, sha) in self.files.items()
+            }
+
+        def read_text(self, path):
+            if path not in self.files:
+                raise GitHubError(f"GitHub HTTP 404: {path} not found")
+            return self.files[path]
+
+        def commit_tree_changes(self, files, delete_paths, message, *, expected_head_sha=None):
+            assert files == {}
+            assert expected_head_sha == self.head
+            paths = list(delete_paths)
+            self.commit_calls.append(paths)
+            for path in paths:
+                self.files.pop(path, None)
+            self.head = "head-after"
+            return {"commit": self.head, "files": [], "deleted": paths}
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.streams = [{
+        "id": "stream_a", "name": "Поток A", "token": "x" * 24,
+        "repository": "owner/site", "branch": "main",
+    }]
+    agent._task_lock = threading.RLock()
+    agent._task_events = {}
+    agent.session_id = "current-session"
+    agent.on_task_update = lambda _event: None
+    cache_removed = []
+    agent._remove_retry_cache = lambda stream_id, job_id: cache_removed.append((stream_id, job_id))
+
+    result = agent.delete_orphan_task("stream_a", "job_a")
+
+    assert set(client.commit_calls[0]) == {
+        "completed/job_a.json", "results/job_a.json",
+        "uploads/job_a/input.zip", "artifacts/job_a/log.txt",
+    }
+    assert result["removed"] is True
+    assert result["deleted_count"] == 4
+    assert "uploads/job_ab/keep.zip" in client.files
+    assert cache_removed == [("stream_a", "job_a")]
+
+
+def test_delete_orphan_task_preserves_successfully_completed_jobs(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+    import pytest
+
+    class FakeClient:
+        def __init__(self):
+            self.files = {
+                "completed/job_a.json": (
+                    '{"job_id":"job_a","stream_id":"stream_a","status":"completed"}',
+                    "completed-sha",
+                ),
+                "results/job_a.json": ('{"status":"completed"}', "result-sha"),
+            }
+            self.commit_calls = 0
+
+        def get_recursive_tree(self):
+            return "head", {
+                path: {"path": path, "type": "blob", "sha": sha}
+                for path, (_content, sha) in self.files.items()
+            }
+
+        def read_text(self, path):
+            if path not in self.files:
+                raise GitHubError(f"GitHub HTTP 404: {path} not found")
+            return self.files[path]
+
+        def commit_tree_changes(self, *args, **kwargs):
+            self.commit_calls += 1
+            return {"commit": "unexpected"}
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.streams = [{
+        "id": "stream_a", "token": "x" * 24,
+        "repository": "owner/site", "branch": "main",
+    }]
+    agent._task_lock = threading.RLock()
+    agent._task_events = {}
+    agent.session_id = "current-session"
+    agent.on_task_update = lambda _event: None
+    agent._remove_retry_cache = lambda *_args: None
+
+    with pytest.raises(RuntimeError, match="успешно завершено"):
+        agent.delete_orphan_task("stream_a", "job_a")
+    assert client.commit_calls == 0
+
+
+def test_terminal_failed_and_cancelled_rows_offer_permanent_delete():
+    _app()
+    table = ActiveTasksTable()
+    for status in ("failed", "cancelled"):
+        table.apply_event({
+            "event": status, "state": status,
+            "stream_id": "stream_a", "stream_name": "Сайт",
+            "repository": "owner/site", "branch": "main",
+            "job_id": f"job_{status}", "title": f"Задание {status}",
+            "retry_available": False,
+        })
+    actions = {}
+    for row in range(table.table.rowCount()):
+        task_id = table._visible_records[row]["job_id"]
+        actions[task_id] = {
+            button.property("taskAction")
+            for button in table.table.cellWidget(row, 6).findChildren(QToolButton)
+        }
+    assert actions["job_failed"] == {"delete"}
+    assert actions["job_cancelled"] == {"delete"}
+    table.close()
+
+
+
 def test_delete_orphan_task_refuses_current_session_or_inbox_job(monkeypatch):
     from app.cloud_agent import agent as agent_module
     import pytest
