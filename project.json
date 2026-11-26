@@ -1,7 +1,7 @@
 {
   "name": "cloud-agent-app",
-  "version": "1.25.0",
+  "version": "1.25.1",
   "private": true,
-  "description": "Cloud Agent Windows application with safe permanent orphan-job deletion and fully visible overview counters",
+  "description": "Cloud Agent Windows application with clear task reconciliation, safe permanent deletion and fully visible overview counters",
   "runtime_repository": "dbnz1978-netizen/chatgpt-cloud-agent"
 }
