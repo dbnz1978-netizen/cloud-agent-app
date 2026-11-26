@@ -503,6 +503,231 @@ def test_action_column_uses_icon_only_buttons_with_full_hover_tooltips():
     table.close()
 
 
+
+
+
+def test_attention_row_offers_permanent_delete_only_for_confirmed_orphans():
+    _app()
+    table = ActiveTasksTable()
+    common = {
+        "stream_id": "stream_a", "stream_name": "Сайт",
+        "repository": "owner/site", "branch": "main",
+        "job_id": "job_a", "title": "Зависшее задание",
+    }
+    table.apply_event({
+        **common, "event": "attention", "state": "attention",
+        "local_active": False, "can_reset": True,
+    })
+    action_cell = table.table.cellWidget(0, 6)
+    buttons = action_cell.findChildren(QToolButton)
+    actions = {button.property("taskAction"): button for button in buttons}
+    assert set(actions) == {"inspect", "delete"}
+    assert "Удалить зависшее задание" in actions["delete"].toolTip()
+
+    requested = []
+    table.actionRequested.connect(lambda *args: requested.append(args))
+    actions["delete"].click()
+    assert requested == [("delete", "stream_a", "job_a")]
+    table.close()
+
+
+def test_attention_row_never_offers_delete_for_a_locally_active_task():
+    _app()
+    table = ActiveTasksTable()
+    table.apply_event({
+        "event": "attention", "state": "attention",
+        "stream_id": "stream_a", "stream_name": "Сайт",
+        "repository": "owner/site", "branch": "main",
+        "job_id": "job_a", "title": "Ещё выполняется",
+        "local_active": True, "can_reset": True,
+    })
+    actions = {
+        button.property("taskAction")
+        for button in table.table.cellWidget(0, 6).findChildren(QToolButton)
+    }
+    assert "delete" not in actions
+    assert "cancel" in actions
+    table.close()
+
+
+def test_delete_orphan_task_removes_only_matching_job_files_in_one_commit(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+
+    class FakeClient:
+        def __init__(self):
+            marker = {
+                "job_id": "job_a", "stream_id": "stream_a",
+                "worker_session_id": "old-session", "status": "running",
+            }
+            self.files = {
+                "running/job_a.json": (json.dumps(marker), "running-sha"),
+                "results/job_a.json": ('{"status":"partial"}', "result-sha"),
+                "uploads/job_a/input.zip": ("input", "input-sha"),
+                "artifacts/job_a/output/index.html": ("output", "output-sha"),
+                "uploads/job_ab/keep.zip": ("sibling", "sibling-sha"),
+                "artifacts/job_b/keep.txt": ("other", "other-sha"),
+                "results/job_b.json": ('{"status":"completed"}', "other-result-sha"),
+            }
+            self.head = "head-before"
+            self.commit_calls = []
+
+        def get_recursive_tree(self):
+            entries = {
+                path: {"path": path, "type": "blob", "sha": sha}
+                for path, (_content, sha) in self.files.items()
+            }
+            return self.head, entries
+
+        def read_text(self, path):
+            if path not in self.files:
+                raise GitHubError(f"GitHub HTTP 404: {path} not found")
+            return self.files[path]
+
+        def commit_tree_changes(self, files, delete_paths, message, *, expected_head_sha=None):
+            assert files == {}
+            assert expected_head_sha == self.head
+            paths = list(delete_paths)
+            self.commit_calls.append((paths, message, expected_head_sha))
+            for path in paths:
+                self.files.pop(path, None)
+            self.head = "head-after"
+            return {"commit": self.head, "files": [], "deleted": paths}
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.streams = [{
+        "id": "stream_a", "name": "Поток A", "token": "x" * 24,
+        "repository": "owner/site", "branch": "main",
+    }]
+    agent._task_lock = threading.RLock()
+    agent._task_events = {}
+    agent.session_id = "current-session"
+    agent.on_task_update = lambda _event: None
+    cache_removed = []
+    agent._remove_retry_cache = lambda stream_id, job_id: cache_removed.append((stream_id, job_id))
+
+    result = agent.delete_orphan_task("stream_a", "job_a")
+
+    deleted = set(client.commit_calls[0][0])
+    assert deleted == {
+        "running/job_a.json", "results/job_a.json",
+        "uploads/job_a/input.zip", "artifacts/job_a/output/index.html",
+    }
+    assert result["removed"] is True
+    assert result["deleted_count"] == 4
+    assert len(client.commit_calls) == 1
+    assert "uploads/job_ab/keep.zip" in client.files
+    assert "artifacts/job_b/keep.txt" in client.files
+    assert "results/job_b.json" in client.files
+    assert cache_removed == [("stream_a", "job_a")]
+
+
+def test_delete_orphan_task_refuses_current_session_or_inbox_job(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+    import pytest
+
+    class FakeClient:
+        def __init__(self, marker, include_inbox=False):
+            self.files = {
+                "running/job_a.json": (json.dumps(marker), "running-sha"),
+            }
+            if include_inbox:
+                self.files["inbox/job_a.json"] = ('{"job_id":"job_a"}', "inbox-sha")
+            self.commit_calls = 0
+
+        def get_recursive_tree(self):
+            return "head", {
+                path: {"path": path, "type": "blob", "sha": sha}
+                for path, (_content, sha) in self.files.items()
+            }
+
+        def read_text(self, path):
+            if path not in self.files:
+                raise GitHubError(f"GitHub HTTP 404: {path} not found")
+            return self.files[path]
+
+        def commit_tree_changes(self, *args, **kwargs):
+            self.commit_calls += 1
+            return {"commit": "unexpected"}
+
+        def close(self):
+            pass
+
+    def make_agent(client):
+        monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+        agent = CloudAgent.__new__(CloudAgent)
+        agent.streams = [{
+            "id": "stream_a", "token": "x" * 24,
+            "repository": "owner/site", "branch": "main",
+        }]
+        agent._task_lock = threading.RLock()
+        agent._task_events = {}
+        agent.session_id = "current-session"
+        agent.session_started_at = "2026-11-26T08:00:00+00:00"
+        agent._remove_retry_cache = lambda *_args: None
+        agent.on_task_update = lambda _event: None
+        return agent
+
+    current = FakeClient({
+        "job_id": "job_a", "worker_session_id": "current-session",
+    })
+    with pytest.raises(RuntimeError, match="текущей сессии"):
+        make_agent(current).delete_orphan_task("stream_a", "job_a")
+    assert current.commit_calls == 0
+
+    inbox = FakeClient({
+        "job_id": "job_a", "worker_session_id": "old-session",
+    }, include_inbox=True)
+    with pytest.raises(RuntimeError, match="inbox"):
+        make_agent(inbox).delete_orphan_task("stream_a", "job_a")
+    assert inbox.commit_calls == 0
+
+
+def test_delete_orphan_task_refuses_when_local_executor_is_registered(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+    import pytest
+
+    class FakeClient:
+        def __init__(self):
+            self.closed = False
+        def close(self):
+            self.closed = True
+
+    client = FakeClient()
+    monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.streams = [{
+        "id": "stream_a", "token": "x" * 24,
+        "repository": "owner/site", "branch": "main",
+    }]
+    agent._task_lock = threading.RLock()
+    agent._task_events = {("stream_a", "job_a"): threading.Event()}
+    agent.session_id = "current-session"
+
+    with pytest.raises(RuntimeError, match="локальный исполнитель"):
+        agent.delete_orphan_task("stream_a", "job_a")
+    assert client.closed is True
+
+
+def test_overview_numeric_card_values_are_never_faded_or_truncated():
+    _app()
+    from PySide6.QtWidgets import QLabel, QSizePolicy
+    from app.main import MainWindow
+
+    card = MainWindow._card(None, "Подключено потоков", "12 / 12", "из включённых")
+    assert type(card.value_label) is QLabel
+    assert card.value_label.text() == "12 / 12"
+    assert card.value_label.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Minimum
+    card.value_label.setText("123 / 123")
+    assert card.value_label.text() == "123 / 123"
+    assert card.value_label.sizeHint().width() > 0
+    card.close()
+
+
 def test_running_action_button_is_icon_only_and_has_stop_tooltip():
     _app()
     table = ActiveTasksTable()
