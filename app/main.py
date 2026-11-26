@@ -42,7 +42,7 @@ from app.ui.help import help_icon
 from app.ui.streams import StreamsPage, is_instruction_publication_verified
 from app.ui.agents import AgentsPage
 from app.ui.progress import FadingLabel, ProgressIndicator, SmoothScrollController, TopActivityLine
-from app.ui.task_overview import ActiveTasksTable
+from app.ui.task_overview import ActiveTasksTable, FadeTextLabel
 from app.updater.client import UpdateClient, UpdateError
 from app.updater.integrity import verify_installed_integrity
 from app.updater.instructions import get_instruction_cache_status, sync_instruction_cache
@@ -774,40 +774,62 @@ class MainWindow(QMainWindow):
 
     def _card(
         self, title: str, value: str, detail: str, glyph: str = "•",
-        icon_name: str | None = None,
+        icon_name: str | None = None, help_text: str = "",
     ) -> QFrame:
         frame = QFrame()
         frame.setObjectName("Card")
-        frame.setMinimumHeight(132)
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(5)
-        top = QHBoxLayout()
+        frame.setMinimumHeight(72)
+        frame.setMaximumHeight(78)
+        layout = QHBoxLayout(frame)
+        layout.setContentsMargins(10, 7, 10, 7)
+        layout.setSpacing(9)
+
         icon = QLabel()
+        icon.setObjectName("StatusCardIcon")
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon.setFixedSize(32, 32)
         if icon_name:
-            icon.setObjectName("StatusCardIcon")
-            icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            icon.setFixedSize(40, 40)
             icon_path = resource_path("app", "ui", "icons", icon_name)
-            icon.setPixmap(QIcon(str(icon_path)).pixmap(QSize(36, 36)))
+            icon.setPixmap(QIcon(str(icon_path)).pixmap(QSize(28, 28)))
         else:
             icon.setText(glyph)
-            icon.setStyleSheet("font-size: 23pt; color: #3978E8; font-weight: 650;")
-        top.addWidget(icon)
-        top.addStretch(1)
-        layout.addLayout(top)
-        title_label = QLabel(title)
-        title_label.setObjectName("BrandSubtitle")
-        layout.addWidget(title_label)
-        value_label = QLabel(value)
+            icon.setStyleSheet("font-size: 19pt; color: #3978E8; font-weight: 650;")
+        layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        content = QVBoxLayout()
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(2)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(4)
+        title_label = FadeTextLabel(title, strong=True)
+        title_label.setObjectName("CompactCardTitle")
+        title_label.setStyleSheet("font-size: 9pt; font-weight: 650;")
+        title_row.addWidget(title_label, 1)
+        if help_text:
+            info_button = help_icon(help_text, frame)
+            title_row.addWidget(info_button, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            frame.help_button = info_button
+        content.addLayout(title_row)
+
+        values = QHBoxLayout()
+        values.setContentsMargins(0, 0, 0, 0)
+        values.setSpacing(7)
+        value_label = FadeTextLabel(value, strong=True)
         value_label.setObjectName("CardValue")
-        layout.addWidget(value_label)
-        detail_label = QLabel(detail)
+        value_label.setStyleSheet("font-size: 11pt; font-weight: 700;")
+        detail_label = FadeTextLabel(detail)
         detail_label.setObjectName("BrandSubtitle")
-        detail_label.setWordWrap(True)
-        layout.addWidget(detail_label)
+        detail_label.setStyleSheet("font-size: 7.5pt;")
+        values.addWidget(value_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        values.addWidget(detail_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        content.addLayout(values)
+
+        layout.addLayout(content, 1)
         frame.value_label = value_label
         frame.detail_label = detail_label
+        frame.title_label = title_label
         return frame
 
     def _build_overview_page(self) -> None:
@@ -815,16 +837,16 @@ class MainWindow(QMainWindow):
         page.setMinimumWidth(0)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(13)
+        layout.setSpacing(8)
 
         hero = QFrame()
         hero.setObjectName("HeroCard")
         hero.setMinimumWidth(0)
         hero_layout = QHBoxLayout(hero)
-        hero_layout.setContentsMargins(18, 12, 18, 12)
-        hero_layout.setSpacing(14)
+        hero_layout.setContentsMargins(14, 8, 14, 8)
+        hero_layout.setSpacing(12)
         status_column = QVBoxLayout()
-        status_column.setSpacing(4)
+        status_column.setSpacing(3)
         eyebrow = QLabel("СОСТОЯНИЕ CLOUD AGENT")
         eyebrow.setObjectName("BrandSubtitle")
         status_column.addWidget(eyebrow)
@@ -836,7 +858,7 @@ class MainWindow(QMainWindow):
         self.agent_progress = ProgressIndicator()
         self.agent_progress.setRange(0, 0)
         self.agent_progress.setTextVisible(False)
-        self.agent_progress.setFixedHeight(7)
+        self.agent_progress.setFixedHeight(6)
         self.agent_progress.setMinimumWidth(0)
         self.agent_progress.hide()
         status_column.addWidget(self.agent_progress)
@@ -844,7 +866,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(hero)
 
         cards = QHBoxLayout()
-        cards.setSpacing(10)
+        cards.setSpacing(8)
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         stream_records = [
             item for item in (cloud_cfg.get("streams") or [])
@@ -852,22 +874,37 @@ class MainWindow(QMainWindow):
         ]
         self._total_streams = len(stream_records)
         self.github_card = self._card(
-            "Подключено потоков", f"0 / {self._total_streams}",
-            "Проверка соединений с репозиториями", icon_name="status-active.svg",
+            "Подключено потоков", f"0 / {self._total_streams}", "из включённых",
+            icon_name="status-active.svg",
+            help_text=(
+                "Слева показано число подключённых рабочих потоков, справа — общее число включённых. "
+                "Поток считается подключённым, когда Cloud Agent подтвердил доступ к его репозиторию."
+            ),
         )
         self.queue_card = self._card(
-            "В очереди", "0", "Ожидают свободного исполнителя",
+            "В очереди", "0", "ожидают запуска",
             icon_name="status-waiting.svg",
+            help_text=(
+                "Количество заданий, которые находятся в inbox и ещё не забраны локальным исполнителем. "
+                "Ожидающие задания не занимают исполнительный слот."
+            ),
         )
         self.sandbox_card = self._card(
-            "В работе", "0", "Выполняются в локальной песочнице",
+            "В работе", "0", "в локальной песочнице",
             icon_name="status-ready.svg",
+            help_text=(
+                "Количество заданий, которые сейчас выполняются локально: исполняются, получают или "
+                "передают файлы либо останавливаются. Задания без свежего heartbeat учитываются отдельно."
+            ),
         )
         self.attention_card = self._card(
-            "Требуют внимания", "0", "Ошибки или отсутствие heartbeat", glyph="!",
+            "Требуют внимания", "0", "ошибки и зависания", glyph="!",
+            help_text=(
+                "Здесь показаны задания с ошибкой, отменой, потерянным heartbeat или состоянием, "
+                "которое требует ручной проверки. Зависшее задание не удаляется автоматически."
+            ),
         )
         for card in (self.github_card, self.queue_card, self.sandbox_card, self.attention_card):
-            card.setMinimumHeight(108)
             cards.addWidget(card, 1)
         layout.addLayout(cards)
 
@@ -877,31 +914,58 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.active_tasks_table, 1)
 
         stats_heading = QHBoxLayout()
+        stats_heading.setContentsMargins(0, 0, 0, 0)
         stats_title = QLabel("Статистика работы")
         stats_title.setObjectName("CardTitle")
         stats_heading.addWidget(stats_title)
         stats_heading.addStretch(1)
         self.reset_statistics_button = QPushButton("Сбросить статистику")
+        self.reset_statistics_button.setObjectName("CompactButton")
+        self.reset_statistics_button.setMinimumHeight(28)
+        self.reset_statistics_button.setMaximumHeight(30)
+        self.reset_statistics_button.setToolTip(
+            "Сбросить накопленные счётчики принятых заданий, отправленных отчётов и ошибок."
+        )
         self.reset_statistics_button.clicked.connect(self._reset_statistics)
         stats_heading.addWidget(self.reset_statistics_button)
         layout.addLayout(stats_heading)
 
         stats_row = QHBoxLayout()
-        stats_row.setSpacing(10)
-        self.accepted_stat_card = self._card("Заданий принято", "0", "Всего принято локальным агентом", "✓")
-        self.sent_stat_card = self._card("Отчётов отправлено", "0", "Успешная публикация результатов", "↑")
-        self.errors_stat_card = self._card("Ошибок", "0", "Сбои заданий и подключения", "!")
+        stats_row.setSpacing(8)
+        self.accepted_stat_card = self._card(
+            "Заданий принято", "0", "всего",
+            glyph="✓",
+            help_text=(
+                "Общее число заданий, которые Cloud Agent принял из рабочих очередей и передал "
+                "на локальное выполнение с момента последнего сброса статистики."
+            ),
+        )
+        self.sent_stat_card = self._card(
+            "Отчётов отправлено", "0", "успешно",
+            glyph="↑",
+            help_text=(
+                "Количество отчётов о выполнении, которые Cloud Agent успешно опубликовал в GitHub "
+                "и подтвердил конечным маркером задания."
+            ),
+        )
+        self.errors_stat_card = self._card(
+            "Ошибок", "0", "сбои агента и связи",
+            glyph="!",
+            help_text=(
+                "Количество зарегистрированных ошибок выполнения и подключения. Счётчик не равен "
+                "числу заданий, требующих внимания: одна задача может иметь несколько диагностических ошибок."
+            ),
+        )
         for stat_card in (self.accepted_stat_card, self.sent_stat_card, self.errors_stat_card):
-            stat_card.setMinimumHeight(96)
             stats_row.addWidget(stat_card, 1)
         layout.addLayout(stats_row)
 
         actions = QHBoxLayout()
-        actions.setSpacing(9)
+        actions.setSpacing(8)
         self.updater_download_button = QPushButton("Скачать обновлятор для хостинга")
         self.updater_download_button.setObjectName("DownloadUpdaterButton")
         self.updater_download_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "update.svg"))))
-        self.updater_download_button.setIconSize(QSize(22, 22))
+        self.updater_download_button.setIconSize(QSize(20, 20))
         self.updater_download_button.setToolTip(
             "Сохранить проверенный updater.php для установки или обновления компонента на сайте."
         )
@@ -909,16 +973,16 @@ class MainWindow(QMainWindow):
 
         self.log_button = QPushButton("Открыть журнал")
         self.log_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "logs.svg"))))
-        self.log_button.setIconSize(QSize(26, 26))
+        self.log_button.setIconSize(QSize(22, 22))
         self.log_button.clicked.connect(self.open_log)
 
         self.settings_button = QPushButton("Управление потоками")
         self.settings_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "sync.svg"))))
-        self.settings_button.setIconSize(QSize(26, 26))
+        self.settings_button.setIconSize(QSize(22, 22))
         self.settings_button.clicked.connect(lambda: self._navigate(1))
 
         for button in (self.updater_download_button, self.log_button, self.settings_button):
-            button.setMinimumHeight(42)
+            button.setMinimumHeight(36)
             actions.addWidget(button)
         layout.addLayout(actions)
 
@@ -930,14 +994,14 @@ class MainWindow(QMainWindow):
         counts = self.active_tasks_table.counts()
         self.github_card.value_label.setText(f"{self._connected_streams} / {self._total_streams}")
         self.github_card.detail_label.setText(
-            "Доступны" if self._connected_streams == self._total_streams and self._total_streams else
-            f"Подключено потоков: {self._connected_streams} из {self._total_streams}"
+            "все доступны" if self._connected_streams == self._total_streams and self._total_streams else
+            "есть отключённые" if self._connected_streams < self._total_streams else "не настроены"
         )
         self.queue_card.value_label.setText(str(counts["queued"]))
         self.sandbox_card.value_label.setText(str(counts["running"]))
         self.attention_card.value_label.setText(str(counts["attention"]))
         self.attention_card.detail_label.setText(
-            "Всё в порядке" if counts["attention"] == 0 else "Проверь или останови эти задания"
+            "всё в порядке" if counts["attention"] == 0 else "нужна проверка"
         )
 
     def _on_task_update(self, event: object) -> None:

@@ -65,14 +65,21 @@ def stylesheet(theme: str = "light") -> str:
     QLabel#PageSubtitle {{ color: {p['muted']}; font-size: 10pt; }}
     QLabel#BrandTitle {{ font-size: 14pt; font-weight: 700; }}
     QLabel#BrandSubtitle, QLabel.muted {{ color: {p['muted']}; }}
-    QLabel#CardTitle {{ font-size: 11pt; font-weight: 650; }}
-    QLabel#CardValue {{ font-size: 14pt; font-weight: 650; }}
+    QLabel#CardTitle {{ font-size: 10.5pt; font-weight: 650; }}
+    QLabel#CompactCardTitle {{ font-size: 9pt; font-weight: 650; }}
+    QLabel#CardValue {{ font-size: 11pt; font-weight: 700; }}
     QLabel#StatusValue {{ font-size: 13pt; font-weight: 650; }}
     QLabel#StatusCardIcon {{ background: transparent; padding: 0; }}
     QLabel#PollIntervalValue {{ color: {p['accent']}; background: {p['accent_soft']}; border: 1px solid {p['border']}; border-radius: 9px; padding: 5px 11px; font-size: 12pt; font-weight: 700; }}
     QLabel#PollIntervalEndpoint {{ color: {p['muted']}; font-size: 9pt; }}
     QWidget#PollIntervalControl {{ background: transparent; border: 0; }}
-    QFrame#Card {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 14px; }}
+    QFrame#Card {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 11px; }}
+    QPushButton#CompactButton {{ padding: 4px 9px; min-height: 18px; font-size: 8.5pt; }}
+    QToolButton#TaskActionButton {{ background: transparent; color: {p['text']}; border: 1px solid transparent; border-radius: 6px; padding: 2px; margin: 0; }}
+    QToolButton#TaskActionButton:hover {{ background: {p['surface_alt']}; border: 1px solid {p['accent']}; }}
+    QToolButton#TaskActionButton:pressed {{ background: {p['selection']}; border: 1px solid {p['accent']}; }}
+    QToolButton#TaskActionButton[danger="true"] {{ color: {p['danger']}; }}
+    QToolButton#TaskActionButton[danger="true"]:hover {{ background: {p['warning_soft']}; border: 1px solid {p['danger']}; }}
     QFrame#HeroCard {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 18px; }}
     QFrame#SoftCard {{ background: {p['surface_alt']}; border: 1px solid {p['border']}; border-radius: 12px; }}
     QFrame#WarningCard {{ background: {p['warning_soft']}; border: 1px solid {p['warning']}; border-radius: 12px; }}
@@ -115,8 +122,10 @@ def stylesheet(theme: str = "light") -> str:
     QTableWidget#AgentSecretsTable {{ background: {p['input']}; alternate-background-color: {p['surface_alt']}; color: {p['text']}; gridline-color: {p['border']}; border: 1px solid {p['border']}; border-radius: 8px; selection-background-color: {p['selection']}; selection-color: {p['text']}; }}
     QTableWidget#AgentSecretsTable::item {{ padding: 5px; }}
     QTableWidget#ActiveTaskTable {{ background: {p['input']}; alternate-background-color: {p['surface_alt']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 10px; selection-background-color: {p['selection']}; selection-color: {p['text']}; }}
-    QTableWidget#ActiveTaskTable::item {{ padding: 5px 7px; border-bottom: 1px solid {p['border']}; }}
-    QTableWidget#ActiveTaskTable QHeaderView::section {{ padding: 9px 7px; }}
+    QTableWidget#ActiveTaskTable::item {{ padding: 3px 5px; border-bottom: 1px solid {p['border']}; }}
+    QTableWidget#ActiveTaskTable QHeaderView::section {{ padding: 6px 6px; font-size: 8.5pt; }}
+    QLabel#TaskStreamName, QLabel#TaskTitleText {{ font-weight: 650; }}
+    QLabel#TaskTableLegend {{ font-size: 7.5pt; }}
     QLabel#TaskTableLegend {{ color: {p['muted']}; font-size: 8pt; }}
     QLabel#TaskTableEmpty {{ color: {p['muted']}; background: {p['surface']}; border: 1px dashed {p['border']}; border-radius: 10px; font-size: 10pt; }}
     QTableWidget#AgentSecretsTable QLineEdit {{ margin: 3px 4px; min-height: 22px; }}

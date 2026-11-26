@@ -3,19 +3,86 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
     QHBoxLayout,
     QLabel,
     QProgressBar,
-    QPushButton,
+    QStyle,
     QTableWidget,
-    QTableWidgetItem,
+    QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
+
+
+class FadeTextLabel(QLabel):
+    """Single-line text with a soft fade and full text on hover or click."""
+
+    def __init__(self, text: str = "", parent=None, *, strong: bool = False):
+        super().__init__(parent)
+        self._full_text = ""
+        self._strong = bool(strong)
+        self.setMinimumWidth(0)
+        self.setWordWrap(False)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        if strong:
+            self.setStyleSheet("font-weight: 650;")
+        self.setFullText(text)
+
+    @property
+    def full_text(self) -> str:
+        return self._full_text
+
+    def setFullText(self, text: str) -> None:
+        self._full_text = str(text or "")
+        super().setText(self._full_text)
+        self.setToolTip(self._full_text)
+        self.setAccessibleName(self._full_text)
+        self.update()
+
+    def setText(self, text: str) -> None:
+        self.setFullText(text)
+
+    def paintEvent(self, event) -> None:
+        if not self._full_text:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        rect = self.contentsRect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        painter.setFont(self.font())
+        color = self.palette().color(self.foregroundRole())
+        gradient = QLinearGradient(rect.left(), 0, rect.right(), 0)
+        gradient.setColorAt(0.0, color)
+        gradient.setColorAt(0.76, color)
+        faded = QColor(color)
+        faded.setAlpha(0)
+        gradient.setColorAt(1.0, faded)
+        painter.setPen(QPen(QBrush(gradient), 0))
+        painter.setClipRect(rect)
+        painter.drawText(
+            rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine,
+            self._full_text,
+        )
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._full_text:
+            QToolTip.showText(
+                self.mapToGlobal(QPoint(0, self.height() + 3)),
+                self._full_text,
+                self,
+            )
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
 
 class ActiveTasksTable(QWidget):
@@ -34,6 +101,15 @@ class ActiveTasksTable(QWidget):
         "Действия",
     )
 
+    ACTION_ICONS = {
+        "remove": QStyle.StandardPixmap.SP_TrashIcon,
+        "cancel": QStyle.StandardPixmap.SP_MediaStop,
+        "inspect": QStyle.StandardPixmap.SP_MessageBoxInformation,
+        "reset": QStyle.StandardPixmap.SP_BrowserReload,
+        "retry": QStyle.StandardPixmap.SP_ArrowRight,
+        "forget": QStyle.StandardPixmap.SP_DialogCloseButton,
+    }
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._tasks: dict[str, dict[str, Any]] = {}
@@ -41,7 +117,7 @@ class ActiveTasksTable(QWidget):
         self.setObjectName("ActiveTasksPanel")
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(8)
+        root.setSpacing(6)
 
         header = QHBoxLayout()
         title = QLabel("Активные задания")
@@ -58,14 +134,14 @@ class ActiveTasksTable(QWidget):
         self.table.setHorizontalHeaderLabels(list(self.HEADERS))
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
-        self.table.setWordWrap(True)
+        self.table.setWordWrap(False)
         self.table.setShowGrid(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.table.setMinimumHeight(190)
-        self.table.setMaximumHeight(420)
+        self.table.setMinimumHeight(154)
+        self.table.setMaximumHeight(350)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         header_view = self.table.horizontalHeader()
@@ -76,14 +152,14 @@ class ActiveTasksTable(QWidget):
         header_view.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header_view.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header_view.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.setColumnWidth(0, 155)
-        self.table.setColumnWidth(1, 170)
+        self.table.setColumnWidth(0, 145)
+        self.table.setColumnWidth(1, 150)
         root.addWidget(self.table)
 
         self.empty_label = QLabel("Сейчас активных и требующих внимания заданий нет")
         self.empty_label.setObjectName("TaskTableEmpty")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_label.setMinimumHeight(48)
+        self.empty_label.setMinimumHeight(42)
         root.addWidget(self.empty_label)
         self.refresh()
 
@@ -141,8 +217,6 @@ class ActiveTasksTable(QWidget):
         if kind == "queued" and previous_state in {
             "running", "downloading", "uploading", "cancelling", "failed", "cancelled", "attention",
         }:
-            # Queue polling is repeated every few seconds; it must never downgrade
-            # an already claimed task to queued.
             current.update({
                 "stream_name": event.get("stream_name", current.get("stream_name", "")),
                 "repository": event.get("repository", current.get("repository", "")),
@@ -185,7 +259,6 @@ class ActiveTasksTable(QWidget):
             previous_time = float(previous_sample or now)
             elapsed = max(0.001, now - previous_time)
             if previous_sample is None or previous_direction != direction or current_bytes < previous_bytes:
-                # Establish a fresh baseline when a transfer starts or changes direction.
                 record["speed_bps"] = 0.0
             else:
                 record["speed_bps"] = (current_bytes - previous_bytes) / elapsed
@@ -252,11 +325,7 @@ class ActiveTasksTable(QWidget):
             self._set_cell(row, 4, self._transfer_widget(record))
             self._set_cell(row, 5, self._elapsed_widget(record, now))
             self._set_cell(row, 6, self._actions_widget(record, now))
-            self.table.setRowHeight(
-                row,
-                76 if record.get("state") in {"failed", "cancelled", "attention"} else
-                66 if record.get("state") in {"downloading", "uploading"} else 54,
-            )
+            self.table.setRowHeight(row, 48)
         has_rows = bool(records)
         self.table.setVisible(has_rows)
         self.empty_label.setVisible(not has_rows)
@@ -269,35 +338,36 @@ class ActiveTasksTable(QWidget):
         self.table.setCellWidget(row, column, widget)
 
     @staticmethod
-    def _cell_box() -> tuple[QWidget, QVBoxLayout]:
+    def _cell_box(*, horizontal: bool = False):
         box = QWidget()
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(7, 4, 7, 4)
-        layout.setSpacing(2)
+        if horizontal:
+            layout = QHBoxLayout(box)
+        else:
+            layout = QVBoxLayout(box)
+        layout.setContentsMargins(4, 1, 4, 1)
+        layout.setSpacing(1)
         return box, layout
 
     def _flow_widget(self, record: dict) -> QWidget:
         box, layout = self._cell_box()
-        name = QLabel(str(record.get("stream_name") or "Поток"))
-        name.setStyleSheet("font-weight: 650;")
-        name.setWordWrap(True)
+        name = FadeTextLabel(str(record.get("stream_name") or "Поток"), strong=True)
+        name.setObjectName("TaskStreamName")
         repository = str(record.get("repository") or "")
         branch = str(record.get("branch") or "")
-        details = QLabel(f"{repository} · {branch}" if repository else branch)
+        details = FadeTextLabel(f"{repository} · {branch}" if repository else branch)
         details.setObjectName("BrandSubtitle")
-        details.setWordWrap(True)
+        details.setStyleSheet("font-size: 8pt;")
         layout.addWidget(name)
         layout.addWidget(details)
         return box
 
     def _task_widget(self, record: dict) -> QWidget:
         box, layout = self._cell_box()
-        title = QLabel(str(record.get("title") or record.get("job_id") or "Задание"))
-        title.setStyleSheet("font-weight: 600;")
-        title.setWordWrap(True)
-        task_id = QLabel(str(record.get("job_id") or ""))
+        title = FadeTextLabel(str(record.get("title") or record.get("job_id") or "Задание"), strong=True)
+        title.setObjectName("TaskTitleText")
+        task_id = FadeTextLabel(str(record.get("job_id") or ""))
         task_id.setObjectName("BrandSubtitle")
-        task_id.setText(task_id.text()[:14])
+        task_id.setStyleSheet("font-size: 8pt;")
         layout.addWidget(title)
         layout.addWidget(task_id)
         return box
@@ -307,7 +377,7 @@ class ActiveTasksTable(QWidget):
         if state in {"running", "downloading", "uploading", "cancelling"}:
             last = float(record.get("last_activity_monotonic") or now)
             if record.get("local_active") and now - last > 90:
-                return "attention", "Нет подтверждения активности", "warning"
+                return "attention", "Нет heartbeat", "warning"
         labels = {
             "queued": ("В очереди", "info"),
             "running": ("Выполняется", "success"),
@@ -328,12 +398,12 @@ class ActiveTasksTable(QWidget):
             "success": "#16834A", "info": "#2563EB", "warning": "#B7791F",
             "danger": "#C13C42", "muted": "#78869A",
         }
-        badge = QLabel(text)
-        badge.setStyleSheet(f"font-weight: 700; color: {colors[tone]};")
-        badge.setWordWrap(True)
-        detail = QLabel(str(record.get("stage") or record.get("detail") or ""))
+        badge = FadeTextLabel(text, strong=True)
+        badge.setStyleSheet(f"font-weight: 700; color: {colors[tone]}; font-size: 8.5pt;")
+        detail_text = str(record.get("stage") or record.get("detail") or "")
+        detail = FadeTextLabel(detail_text)
         detail.setObjectName("BrandSubtitle")
-        detail.setWordWrap(True)
+        detail.setStyleSheet("font-size: 8pt;")
         layout.addWidget(badge)
         layout.addWidget(detail)
         box.setProperty("taskEffectiveState", state)
@@ -346,7 +416,7 @@ class ActiveTasksTable(QWidget):
         total = max(0, int(record.get("total_bytes") or 0))
         bar = QProgressBar()
         bar.setTextVisible(False)
-        bar.setFixedHeight(8)
+        bar.setFixedHeight(6)
         if total > 0 and state in {"downloading", "uploading"}:
             bar.setRange(0, 1000)
             bar.setValue(min(1000, int(current * 1000 / total)))
@@ -360,6 +430,7 @@ class ActiveTasksTable(QWidget):
             bar.hide()
             value = QLabel("—")
         value.setObjectName("BrandSubtitle")
+        value.setStyleSheet("font-size: 8pt;")
         layout.addWidget(bar)
         layout.addWidget(value)
         return box
@@ -370,44 +441,25 @@ class ActiveTasksTable(QWidget):
         total = max(0, int(record.get("total_bytes") or 0))
         direction = str(record.get("direction") or "")
         speed = max(0.0, float(record.get("speed_bps") or 0))
-        if direction == "download":
-            verb = "Получено"
-        elif direction == "upload":
-            verb = "Отправлено"
-        else:
-            verb = ""
+        verb = "Получено" if direction == "download" else "Отправлено" if direction == "upload" else ""
         if direction and total:
-            amount = QLabel(f"{verb}: {self._format_bytes(current)} / {self._format_bytes(total)}")
-            rate = QLabel(f"{speed / (1024 * 1024):.1f} МБ/с".replace(".", ","))
-            rate.setObjectName("BrandSubtitle")
-            layout.addWidget(amount)
-            layout.addWidget(rate)
-            if record.get("detail"):
-                detail_text = str(record.get("detail"))
-                if " · " in detail_text:
-                    detail_text = detail_text.split(" · ", 1)[0]
-                detail = QLabel(detail_text[:32])
-                detail.setObjectName("BrandSubtitle")
-                detail.setWordWrap(True)
-                layout.addWidget(detail)
+            amount_text = f"{verb}: {self._format_bytes(current)} / {self._format_bytes(total)}"
         elif direction:
-            amount = QLabel(f"{verb}: {self._format_bytes(current)}")
-            rate = QLabel(f"{speed / (1024 * 1024):.1f} МБ/с".replace(".", ","))
-            rate.setObjectName("BrandSubtitle")
-            layout.addWidget(amount)
-            layout.addWidget(rate)
-            if record.get("detail"):
-                detail_text = str(record.get("detail"))
-                if " · " in detail_text:
-                    detail_text = detail_text.split(" · ", 1)[0]
-                detail = QLabel(detail_text[:32])
-                detail.setObjectName("BrandSubtitle")
-                detail.setWordWrap(True)
-                layout.addWidget(detail)
+            amount_text = f"{verb}: {self._format_bytes(current)}"
         else:
-            label = QLabel("—")
-            label.setObjectName("BrandSubtitle")
-            layout.addWidget(label)
+            amount_text = "—"
+        if direction:
+            rate_text = f"{speed / (1024 * 1024):.1f} МБ/с".replace(".", ",")
+            amount_text = f"{amount_text} · {rate_text}"
+        amount = FadeTextLabel(amount_text)
+        amount.setStyleSheet("font-size: 8pt;")
+        layout.addWidget(amount)
+        if record.get("detail") and direction:
+            detail_text = str(record.get("detail"))
+            detail = FadeTextLabel(detail_text)
+            detail.setObjectName("BrandSubtitle")
+            detail.setStyleSheet("font-size: 7.5pt;")
+            layout.addWidget(detail)
         return box
 
     def _elapsed_widget(self, record: dict, now: float) -> QWidget:
@@ -417,12 +469,10 @@ class ActiveTasksTable(QWidget):
         base_value = started if started is not None else queued
         base = float(base_value) if base_value is not None else None
         label = QLabel(self._format_elapsed(now - base) if base is not None else "—")
-        label.setStyleSheet("font-weight: 650;")
-        hint = QLabel(
-            "ожидание" if started is None and queued is not None else
-            "в работе" if started is not None else "после перезапуска"
-        )
+        label.setStyleSheet("font-weight: 650; font-size: 9pt;")
+        hint = QLabel("ожидание" if started is None and queued is not None else "в работе" if started is not None else "после перезапуска")
         hint.setObjectName("BrandSubtitle")
+        hint.setStyleSheet("font-size: 7.5pt;")
         layout.addWidget(label)
         layout.addWidget(hint)
         box.elapsed_label = label
@@ -437,9 +487,7 @@ class ActiveTasksTable(QWidget):
             elapsed = self.table.cellWidget(row, 5)
             if elapsed is not None and hasattr(elapsed, "elapsed_label"):
                 if elapsed.elapsed_base is not None:
-                    elapsed.elapsed_label.setText(
-                        self._format_elapsed(now - float(elapsed.elapsed_base))
-                    )
+                    elapsed.elapsed_label.setText(self._format_elapsed(now - float(elapsed.elapsed_base)))
             state, _label, _tone = self._effective_state(record, now)
             current_state = self.table.cellWidget(row, 2)
             rendered = current_state.property("taskEffectiveState") if current_state else None
@@ -450,34 +498,39 @@ class ActiveTasksTable(QWidget):
         self.countsChanged.emit(self.counts())
 
     def _actions_widget(self, record: dict, now: float) -> QWidget:
-        cell = QWidget()
-        layout = QVBoxLayout(cell)
-        layout.setContentsMargins(3, 3, 3, 3)
-        layout.setSpacing(3)
+        cell, layout = self._cell_box(horizontal=True)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         state, _label, _tone = self._effective_state(record, now)
         stream_id = str(record.get("stream_id") or "")
         job_id = str(record.get("job_id") or "")
         local_active = bool(record.get("local_active"))
-        actions: list[tuple[str, str, str]] = []
+        actions: list[tuple[str, str]] = []
         if state == "queued":
-            actions.append(("remove", "Удалить", "Удалить только запись из inbox после проверки, что она не выполняется"))
+            actions.append(("remove", "Удалить только запись из inbox после проверки, что она не выполняется"))
         elif state in {"running", "downloading", "uploading", "cancelling"}:
-            actions.append(("cancel", "Остановить", "Остановить только это задание"))
+            actions.append(("cancel", "Остановить только это задание"))
         elif state == "attention":
-            actions.append(("inspect", "Проверить", "Сверить running/inbox/completed в GitHub; файлы не изменяются"))
+            actions.append(("inspect", "Сверить running/inbox/completed в GitHub; файлы не изменяются"))
             if local_active:
-                actions.append(("cancel", "Остановить", "Остановить локальный исполнитель этой задачи"))
+                actions.append(("cancel", "Остановить локальный исполнитель этой задачи"))
             elif record.get("can_reset"):
-                actions.append(("reset", "Сбросить", "Только для старой сессии. Не останавливает процесс на другом компьютере."))
+                actions.append(("reset", "Восстановить старый маркер после проверки, что прежний исполнитель закрыт"))
         elif state in {"failed", "cancelled"}:
             if record.get("retry_available") or record.get("safe_to_retry"):
-                actions.append(("retry", "Повторить", "Создать новую попытку с новым ID; исходный результат сохранится"))
-            actions.append(("forget", "Убрать", "Убрать строку и локальные данные повтора; GitHub-история останется"))
-        for action, label, tooltip in actions:
-            button = QPushButton(label)
-            button.setMinimumHeight(26)
-            button.setMaximumHeight(30)
+                actions.append(("retry", "Создать новую попытку с новым ID; исходный результат сохранится"))
+            actions.append(("forget", "Убрать строку и локальные данные повтора; GitHub-история останется"))
+
+        for action, tooltip in actions:
+            button = QToolButton(cell)
+            button.setObjectName("TaskActionButton")
+            button.setAutoRaise(True)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setFixedSize(26, 26)
+            button.setIconSize(self._action_icon_size())
+            button.setIcon(self.style().standardIcon(self.ACTION_ICONS[action]))
             button.setToolTip(tooltip)
+            button.setAccessibleName(tooltip)
+            button.setProperty("taskAction", action)
             if action == "cancel":
                 button.setProperty("danger", True)
             button.clicked.connect(
@@ -488,6 +541,9 @@ class ActiveTasksTable(QWidget):
         if not actions:
             quiet = QLabel("—")
             quiet.setObjectName("BrandSubtitle")
-            quiet.setAlignment(Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(quiet)
         return cell
+
+    @staticmethod
+    def _action_icon_size():
+        return QSize(15, 15)
