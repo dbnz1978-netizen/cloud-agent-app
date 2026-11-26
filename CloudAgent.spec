@@ -49,7 +49,8 @@ icon_names = (
     "overview.svg", "agents.svg", "streams.svg", "sync.svg", "instructions.svg",
     "instructions-white.svg", "voice.svg", "logs.svg", "moon.svg", "sun.svg",
     "update.svg", "settings-white.svg", "status-active.svg", "status-ready.svg",
-    "status-waiting.svg",
+    "status-waiting.svg", "trash.svg", "stop.svg", "info.svg", "retry.svg",
+    "external-link.svg", "folder.svg", "file.svg", "export.svg", "import.svg",
 )
 datas += [(f"app/ui/icons/{name}", "app/ui/icons") for name in icon_names]
 datas += [("VERSION", ".")]

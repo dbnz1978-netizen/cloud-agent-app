@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from urllib.parse import quote
 
 from PySide6.QtCore import QIODevice, QLockFile, QSaveFile, QThread, QTimer, Qt, QUrl, Signal, QSize
 from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QIcon
@@ -37,7 +38,7 @@ from app.core.secret_store import (
     unlock_automatic_vault, lock_vault,
 )
 from app.core.speech import SpeechNotifier
-from app.ui.theme import stylesheet
+from app.ui.theme import THEMES, stylesheet, themed_icon
 from app.ui.help import help_icon
 from app.ui.streams import StreamsPage, is_instruction_publication_verified
 from app.ui.agents import AgentsPage
@@ -663,7 +664,10 @@ class MainWindow(QMainWindow):
         self.nav_buttons: list[QPushButton] = []
         for index, (label, icon_name) in enumerate(self.NAV_ITEMS):
             button = QPushButton(label)
-            button.setIcon(QIcon(str(resource_path("app", "ui", "icons", f"{icon_name}.svg"))))
+            icon_path = resource_path("app", "ui", "icons", f"{icon_name}.svg")
+            button.setProperty("themeIconPath", str(icon_path))
+            button.setProperty("themeIconColorToken", "accent")
+            button.setIcon(themed_icon(icon_path, self.theme, color=THEMES[self.theme]["accent"]))
             button.setIconSize(QSize(30, 30))
             button.setProperty("nav", True)
             button.setCheckable(True)
@@ -790,12 +794,16 @@ class MainWindow(QMainWindow):
         icon.setObjectName("StatusCardIcon")
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon.setFixedSize(32, 32)
+        active_theme = getattr(self, "theme", "light")
         if icon_name:
             icon_path = resource_path("app", "ui", "icons", icon_name)
-            icon.setPixmap(QIcon(str(icon_path)).pixmap(QSize(28, 28)))
+            icon.setProperty("themeIconPath", str(icon_path))
+            icon.setProperty("themeIconColorToken", "accent")
+            icon.setPixmap(themed_icon(icon_path, active_theme).pixmap(QSize(28, 28)))
         else:
             icon.setText(glyph)
-            icon.setStyleSheet("font-size: 19pt; color: #3978E8; font-weight: 650;")
+            icon.setProperty("themeGlyphColorToken", "accent")
+            icon.setStyleSheet(f"font-size: 19pt; color: {THEMES[active_theme]['accent']}; font-weight: 650;")
         layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
 
         content = QVBoxLayout()
@@ -913,7 +921,7 @@ class MainWindow(QMainWindow):
             cards.addWidget(card, 1)
         layout.addLayout(cards)
 
-        self.active_tasks_table = ActiveTasksTable()
+        self.active_tasks_table = ActiveTasksTable(theme=self.theme)
         self.active_tasks_table.actionRequested.connect(self._request_task_action)
         self.active_tasks_table.countsChanged.connect(self._update_task_summary)
         layout.addWidget(self.active_tasks_table, 1)
@@ -969,7 +977,7 @@ class MainWindow(QMainWindow):
         actions.setSpacing(8)
         self.updater_download_button = QPushButton("Скачать обновлятор для хостинга")
         self.updater_download_button.setObjectName("DownloadUpdaterButton")
-        self.updater_download_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "update.svg"))))
+        self._set_themed_button_icon(self.updater_download_button, "update.svg", "accent", 20)
         self.updater_download_button.setIconSize(QSize(20, 20))
         self.updater_download_button.setToolTip(
             "Сохранить проверенный updater.php для установки или обновления компонента на сайте."
@@ -977,13 +985,11 @@ class MainWindow(QMainWindow):
         self.updater_download_button.clicked.connect(self._download_site_updater)
 
         self.log_button = QPushButton("Открыть журнал")
-        self.log_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "logs.svg"))))
-        self.log_button.setIconSize(QSize(22, 22))
+        self._set_themed_button_icon(self.log_button, "logs.svg", "accent", 22)
         self.log_button.clicked.connect(self.open_log)
 
         self.settings_button = QPushButton("Управление потоками")
-        self.settings_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", "sync.svg"))))
-        self.settings_button.setIconSize(QSize(22, 22))
+        self._set_themed_button_icon(self.settings_button, "sync.svg", "accent", 22)
         self.settings_button.clicked.connect(lambda: self._navigate(1))
 
         for button in (self.updater_download_button, self.log_button, self.settings_button):
@@ -1019,6 +1025,28 @@ class MainWindow(QMainWindow):
         self._update_task_summary()
 
     def _request_task_action(self, action: str, stream_id: str, job_id: str) -> None:
+        if action == "open_report":
+            worker = self.agent_thread
+            agent = worker.agent if worker and worker.isRunning() else None
+            if agent is None:
+                QMessageBox.warning(self, "Cloud Agent недоступен", "Дождись подключения Cloud Agent и повтори действие.")
+                return
+            try:
+                stream = agent._find_stream(stream_id)
+                repository = str(stream.get("repository") or "")
+                branch = str(stream.get("branch") or "main")
+                if not repository:
+                    raise RuntimeError("У рабочего потока не указан GitHub-репозиторий.")
+                url = (
+                    f"https://github.com/{quote(repository, safe='/')}/blob/"
+                    f"{quote(branch, safe='')}/results/{quote(job_id, safe='')}.json"
+                )
+                if not QDesktopServices.openUrl(QUrl(url)):
+                    raise RuntimeError("Windows не смог открыть ссылку в браузере.")
+            except Exception as exc:
+                QMessageBox.warning(self, "Не удалось открыть отчёт", str(exc))
+            return
+
         if action == "cancel":
             answer = QMessageBox.question(
                 self, "Остановить задание?",
@@ -1050,7 +1078,7 @@ class MainWindow(QMainWindow):
                 return
         elif action == "delete":
             answer = QMessageBox.warning(
-                self, "Безвозвратно удалить зависшее задание?",
+                self, "Безвозвратно удалить задание?",
                 f"Будут удалены все файлы задания {job_id} из текущего состояния рабочего репозитория: "
                 "running-маркер, результаты и все входные/выходные файлы этого задания. "
                 "Корзины и архива не будет. Операция выполняется одним Git-коммитом, остальные задания не затрагиваются.\n\n"
@@ -1847,12 +1875,42 @@ class MainWindow(QMainWindow):
         self.page_title.setText(title)
         self.page_subtitle.setText(subtitles[index])
 
+    def _set_themed_button_icon(self, button: QPushButton, filename: str, token: str = "accent",
+                                size: int = 22) -> None:
+        icon_path = resource_path("app", "ui", "icons", filename)
+        button.setProperty("themeIconPath", str(icon_path))
+        button.setProperty("themeIconColorToken", token)
+        button.setIcon(themed_icon(icon_path, self.theme, color=THEMES[self.theme][token]))
+        button.setIconSize(QSize(size, size))
+
+    def _refresh_theme_icons(self) -> None:
+        palette = THEMES[self.theme]
+        for button in self.findChildren(QPushButton):
+            icon_path = str(button.property("themeIconPath") or "")
+            token = str(button.property("themeIconColorToken") or "accent")
+            if icon_path:
+                button.setIcon(themed_icon(icon_path, self.theme, color=palette.get(token, palette["accent"])))
+        for label in self.findChildren(QLabel):
+            icon_path = str(label.property("themeIconPath") or "")
+            if icon_path:
+                label.setPixmap(themed_icon(icon_path, self.theme).pixmap(QSize(28, 28)))
+            token = str(label.property("themeGlyphColorToken") or "")
+            if token:
+                label.setStyleSheet(
+                    f"font-size: 19pt; color: {palette.get(token, palette['accent'])}; font-weight: 650;"
+                )
+        if hasattr(self, "active_tasks_table"):
+            self.active_tasks_table.set_theme(self.theme)
+        if hasattr(self, "agents_page"):
+            self.agents_page.set_theme(self.theme)
+
     def toggle_theme(self) -> None:
         self.theme = "dark" if self.theme == "light" else "light"
         QApplication.instance().setStyleSheet(stylesheet(self.theme))
         self.config.save({"appearance": {"theme": self.theme}})
         if hasattr(self, "activity_line"):
             self.activity_line.set_theme(self.theme)
+        self._refresh_theme_icons()
         self._update_theme_button()
 
     def _update_theme_button(self) -> None:
@@ -1862,7 +1920,10 @@ class MainWindow(QMainWindow):
         else:
             self.theme_button.setText("Светлая тема")
             icon_name = "sun"
-        self.theme_button.setIcon(QIcon(str(resource_path("app", "ui", "icons", f"{icon_name}.svg"))))
+        icon_path = resource_path("app", "ui", "icons", f"{icon_name}.svg")
+        self.theme_button.setProperty("themeIconPath", str(icon_path))
+        self.theme_button.setProperty("themeIconColorToken", "accent")
+        self.theme_button.setIcon(themed_icon(icon_path, self.theme, color=THEMES[self.theme]["accent"]))
         self.theme_button.setIconSize(QSize(30, 30))
 
     def start_agent(self) -> None:
@@ -2376,6 +2437,7 @@ class MainWindow(QMainWindow):
 
     def _build_agents_page(self) -> None:
         self.agents_page = AgentsPage(self.config, self)
+        self.agents_page.set_theme(self.theme)
         self.pages.addWidget(_scrollable_page(self.agents_page, self.pages))
 
     def _download_site_updater(self) -> None:

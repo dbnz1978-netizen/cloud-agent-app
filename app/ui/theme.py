@@ -1,6 +1,14 @@
 from __future__ import annotations
 
 
+from pathlib import Path
+import re
+
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+
+
 THEMES = {
     "light": {
         "window": "#F4F6FA",
@@ -124,6 +132,11 @@ def stylesheet(theme: str = "light") -> str:
     QTableWidget#ActiveTaskTable {{ background: {p['input']}; alternate-background-color: {p['surface_alt']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 10px; selection-background-color: {p['selection']}; selection-color: {p['text']}; }}
     QTableWidget#ActiveTaskTable::item {{ padding: 3px 5px; border-bottom: 1px solid {p['border']}; }}
     QTableWidget#ActiveTaskTable QHeaderView::section {{ padding: 6px 6px; font-size: 8.5pt; }}
+    QTableWidget#TaskHistoryTable {{ background: {p['input']}; alternate-background-color: {p['surface_alt']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 10px; selection-background-color: {p['selection']}; selection-color: {p['text']}; }}
+    QTableWidget#TaskHistoryTable::item {{ padding: 3px 5px; border-bottom: 1px solid {p['border']}; }}
+    QPushButton#TaskHistoryToggle {{ background: transparent; color: {p['accent']}; border: 0; padding: 4px 2px; min-height: 18px; text-align: left; font-weight: 650; }}
+    QPushButton#TaskHistoryToggle:hover {{ color: {p['accent_hover']}; text-decoration: underline; border: 0; }}
+    QLabel#HistoryMetaText {{ color: {p['text']}; font-size: 8.5pt; }}
     QLabel#TaskStreamName, QLabel#TaskTitleText {{ font-weight: 650; }}
     QLabel#TaskTableLegend {{ font-size: 7.5pt; }}
     QLabel#TaskTableLegend {{ color: {p['muted']}; font-size: 8pt; }}
@@ -162,3 +175,38 @@ def stylesheet(theme: str = "light") -> str:
     QToolTip {{ background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; padding: 5px 8px; }}
     QMessageBox {{ background: {p['window']}; }}
     """
+
+
+def themed_icon(path: str | Path, theme: str = "light", *, color: str | None = None,
+                size: int = 32) -> QIcon:
+    """Render a monochrome SVG with a palette-aware color instead of a fixed-color system icon."""
+    source_path = Path(path)
+    try:
+        source = source_path.read_text(encoding="utf-8")
+    except OSError:
+        return QIcon()
+    palette = THEMES.get(theme, THEMES["light"])
+    if color:
+        source = re.sub(
+            r'((?:stroke|fill)=")#[0-9A-Fa-f]{3,8}(")',
+            lambda match: match.group(1) + color + match.group(2),
+            source,
+        )
+    else:
+        replacements = {
+            "#3978E8": palette["accent"],
+            "#16834A": palette["success"],
+            "#B7791F": palette["warning"],
+        }
+        for original, replacement in replacements.items():
+            source = source.replace(original, replacement)
+    renderer = QSvgRenderer(QByteArray(source.encode("utf-8")))
+    if not renderer.isValid():
+        return QIcon(str(source_path))
+    pixel_size = max(16, int(size))
+    pixmap = QPixmap(pixel_size, pixel_size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    renderer.render(painter)
+    painter.end()
+    return QIcon(pixmap)

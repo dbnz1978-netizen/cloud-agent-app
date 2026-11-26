@@ -1,7 +1,7 @@
 {
   "name": "cloud-agent-app",
-  "version": "1.25.1",
+  "version": "1.26.0",
   "private": true,
-  "description": "Cloud Agent Windows application with clear task reconciliation, safe permanent deletion and fully visible overview counters",
+  "description": "Cloud Agent Windows application with one-minute failed-task history, newest-first task overview and theme-aware icons",
   "runtime_repository": "dbnz1978-netizen/chatgpt-cloud-agent"
 }

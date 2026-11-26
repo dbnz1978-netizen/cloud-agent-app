@@ -557,6 +557,12 @@ class CloudAgent:
                 raw, _sha = client.read_text(f"completed/{safe_id}.json")
                 completed = json.loads(raw)
                 status = str(completed.get("status") or "").lower() if isinstance(completed, dict) else ""
+                terminal_result = self._read_terminal_result(client, safe_id) if status in {"failed", "cancelled"} else None
+                terminal_detail = str((terminal_result or {}).get("error") or "")
+                terminal_finished_at = str(
+                    (completed.get("finished_at") if isinstance(completed, dict) else "")
+                    or (terminal_result or {}).get("finished_at") or ""
+                )
                 if status == "completed":
                     self._cleanup_completed_job_markers(
                         client, f"{safe_id}.json", inbox_sha=None, completed=completed,
@@ -571,6 +577,7 @@ class CloudAgent:
                         self._emit_task_update(
                             status, stream=stream, job_id=safe_id, state=status,
                             stage="Получено подтверждение завершения",
+                            detail=terminal_detail, finished_at=terminal_finished_at,
                             retry_available=self._retry_cache_path(stream_id, safe_id).is_file(),
                         )
                     else:
@@ -587,6 +594,7 @@ class CloudAgent:
                             self._emit_task_update(
                                 status, stream=stream, job_id=safe_id, state=status,
                                 stage="Подтверждение завершения получено, старый маркер очищен",
+                                detail=terminal_detail, finished_at=terminal_finished_at,
                                 retry_available=self._retry_cache_path(stream_id, safe_id).is_file(),
                             )
                         else:
@@ -632,6 +640,8 @@ class CloudAgent:
                             self._emit_task_update(
                                 repaired_status, stream=stream, job_id=safe_id, state=repaired_status,
                                 stage="Подтверждение завершения восстановлено по результату",
+                                detail=str(existing_result.get("error") or ""),
+                                finished_at=str(repaired.get("finished_at") or existing_result.get("finished_at") or ""),
                                 retry_available=self._retry_cache_path(stream_id, safe_id).is_file(),
                             )
                         return {"status": repaired_status, "recovered": True}
@@ -688,6 +698,7 @@ class CloudAgent:
                 self._emit_task_update(
                     "queued", stream=stream, job_id=safe_id, state="queued",
                     title=self._task_title(job, safe_id), stage="Задание находится в очереди",
+                    queued_at=str(job.get("created_at") or ""),
                 )
                 return {"status": "queued"}
             except GitHubError as exc:
@@ -1000,6 +1011,7 @@ class CloudAgent:
             new_id = uuid.uuid4().hex
             retry_job = dict(original_job)
             retry_job["job_id"] = new_id
+            retry_job["created_at"] = _utc_now()
             blobs: dict[str, bytes] = {}
             rewritten_inputs: list[dict] = []
             input_files = retry_job.get("input_files") or []
@@ -1041,6 +1053,7 @@ class CloudAgent:
                 "queued", stream=stream, job_id=new_id, state="queued",
                 title=self._task_title(retry_job, new_id), stage=f"Повтор задания {old_id}",
                 retry_parent=old_id, attempt_of=old_id,
+                queued_at=str(retry_job.get("created_at") or _utc_now()),
             )
             return {"queued": True, "job_id": new_id, "retry_of": old_id}
         finally:
@@ -1723,13 +1736,14 @@ class CloudAgent:
         try:
             self._status(f"Выполняется задание: {job_id} — публикация отчёта и подтверждения завершения…")
             self._publish(f"results/{job_id}.json", result, github=client)
+            finished_at = _utc_now()
             self._publish(f"completed/{job_id}.json", {
                 "job_id": job_id, "stream_id": stream_id, "status": result["status"],
                 "source_sha": source_sha,
                 **agent_metadata,
                 "result_path": f"results/{job_id}.json",
                 "output_files": len(result.get("output_files") or []),
-                "finished_at": _utc_now(),
+                "finished_at": finished_at,
             }, github=client)
             self.statistics.increment(sent=1, errors=1 if result.get("status") != "completed" else 0)
         except Exception:
@@ -1758,6 +1772,7 @@ class CloudAgent:
             stage=("Задание завершено" if terminal_event == "completed" else
                    "Задание остановлено" if terminal_event == "cancelled" else "Задание завершилось с ошибкой"),
             detail=str(result.get("error") or ""), local_active=False,
+            finished_at=finished_at,
             retry_available=terminal_event in {"failed", "cancelled"},
         )
         if result.get("status") == "completed" and not result.get("output_warnings"):
@@ -1935,10 +1950,19 @@ class CloudAgent:
                                 except GitHubError as inbox_exc:
                                     if not self._is_missing_github_file(inbox_exc):
                                         raise
+                        terminal_result = (
+                            self._read_terminal_result(stream["client"], job_id)
+                            if status in {"failed", "cancelled"} else None
+                        )
                         self._emit_task_update(
                             event, stream=stream, job_id=job_id, state=status or event,
                             title=self._task_title(job, job_id), stage=stage,
-                            detail="Восстановлено из локального кэша заданий",
+                            detail=str((terminal_result or {}).get("error") or "Восстановлено из локального кэша заданий"),
+                            finished_at=str(
+                                (completed.get("finished_at") if isinstance(completed, dict) else "")
+                                or (terminal_result or {}).get("finished_at") or ""
+                            ) if status in {"failed", "cancelled"} else "",
+                            queued_at=str(job.get("created_at") or "") if event == "queued" else "",
                             retry_available=retryable, safe_to_retry=retryable,
                             can_reset=can_reset, local_active=False,
                             retry_parent=str(cached.get("retry_parent") or ""),
