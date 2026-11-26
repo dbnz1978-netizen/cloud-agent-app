@@ -492,9 +492,11 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
         def read_text(self, path):
             if path == f"inbox/{job_id}.json":
                 return json.dumps(job), "input-sha"
-            if path == f"running/{job_id}.json":
-                return "{}", "running-sha"
-            if path in {f"completed/{job_id}.json", f"results/{job_id}.json"}:
+            if path in self.text_writes:
+                value = self.text_writes[path]
+                raw = json.dumps(value, ensure_ascii=False) if isinstance(value, dict) else str(value)
+                return raw, "running-sha" if path.startswith("running/") else path + "-sha"
+            if path.startswith("running/") or path in {f"completed/{job_id}.json", f"results/{job_id}.json"}:
                 raise GitHubError("not found")
             raise AssertionError(path)
 
@@ -508,6 +510,11 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
 
         def write_text(self, path, content, message, sha=None):
             self.text_writes[path] = json.loads(content) if content.startswith("{") else content
+
+        def write_text_if_absent(self, path, content, message):
+            if path not in self.text_writes:
+                self.text_writes[path] = json.loads(content) if content.startswith("{") else content
+            return {"created": path in self.text_writes}
 
         def write_text_upsert(self, path, content, message):
             self.write_text(path, content, message)
@@ -525,6 +532,7 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
 
         def delete(self, path, sha, message):
             self.deletes.append(path)
+            self.text_writes.pop(path, None)
 
     class FakeSandbox:
         def __init__(self):
@@ -555,6 +563,12 @@ def test_end_to_end_job_downloads_input_and_returns_sandbox_artifacts(tmp_path: 
     agent.stop_event = threading.Event()
     agent.repository = "owner/repo"
     agent.on_status = lambda message: None
+    agent.session_id = "test-session"
+    agent._task_lock = threading.RLock()
+    agent._task_events = {}
+    agent._task_metadata = {}
+    agent._task_context = threading.local()
+    agent.on_task_update = lambda _event: None
     class FakeSpeech:
         def __init__(self):
             self.events = []

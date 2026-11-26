@@ -536,6 +536,9 @@ class CloudAgent:
                 completed = json.loads(raw)
                 status = str(completed.get("status") or "").lower() if isinstance(completed, dict) else ""
                 if status == "completed":
+                    self._cleanup_completed_job_markers(
+                        client, f"{safe_id}.json", inbox_sha=None, completed=completed,
+                    )
                     self._emit_task_update("completed", stream=stream, job_id=safe_id, state="completed")
                 elif status in {"failed", "cancelled"}:
                     try:
@@ -578,6 +581,46 @@ class CloudAgent:
             except GitHubError as exc:
                 if not self._is_missing_github_file(exc):
                     raise
+            # A crash can happen after results/<id>.json is committed but before
+            # completed/<id>.json. Repair only that missing acknowledgement first.
+            existing_result = self._read_terminal_result(client, safe_id)
+            if existing_result is not None:
+                self._reject_inbox_job(
+                    f"{safe_id}.json",
+                    RuntimeError("Восстановление подтверждения ранее опубликованного результата."),
+                    github=client, stream=stream,
+                )
+                try:
+                    repaired_raw, _repaired_sha = client.read_text(f"completed/{safe_id}.json")
+                    repaired = json.loads(repaired_raw)
+                    repaired_status = str(repaired.get("status") or "").lower()
+                except GitHubError as repaired_exc:
+                    if not self._is_missing_github_file(repaired_exc):
+                        raise
+                    repaired_status = ""
+                if repaired_status in {"completed", "failed", "cancelled"}:
+                    try:
+                        client.read_text(f"running/{safe_id}.json")
+                    except GitHubError as running_exc:
+                        if not self._is_missing_github_file(running_exc):
+                            raise
+                        if repaired_status == "completed":
+                            self._emit_task_update("completed", stream=stream, job_id=safe_id, state="completed")
+                        else:
+                            self._emit_task_update(
+                                repaired_status, stream=stream, job_id=safe_id, state=repaired_status,
+                                stage="Подтверждение завершения восстановлено по результату",
+                                retry_available=self._retry_cache_path(stream_id, safe_id).is_file(),
+                            )
+                        return {"status": repaired_status, "recovered": True}
+                    else:
+                        self._emit_task_update(
+                            "attention", stream=stream, job_id=safe_id, state="attention",
+                            stage="Результат есть, но running-маркер ещё не очищен",
+                            detail="Повтор заблокирован до безопасной очистки маркера.",
+                            retry_available=False, safe_to_retry=False,
+                        )
+                        return {"status": "terminal_with_running_marker", "recovered": True}
             try:
                 raw, _sha = client.read_text(f"running/{safe_id}.json")
                 marker = json.loads(raw)
@@ -1648,7 +1691,26 @@ class CloudAgent:
                             if not self._is_missing_github_file(exc):
                                 raise
                             status = ""
+                        if not status:
+                            existing_result = self._read_terminal_result(stream["client"], job_id)
+                            if existing_result is not None:
+                                self._reject_inbox_job(
+                                    f"{job_id}.json",
+                                    RuntimeError("Восстановление подтверждения ранее опубликованного результата."),
+                                    github=stream["client"], stream=stream,
+                                )
+                                try:
+                                    repaired_raw, _repaired_sha = stream["client"].read_text(f"completed/{job_id}.json")
+                                    repaired = json.loads(repaired_raw)
+                                    status = str(repaired.get("status") or "").lower()
+                                    completed = repaired
+                                except GitHubError as repaired_exc:
+                                    if not self._is_missing_github_file(repaired_exc):
+                                        raise
                         if status == "completed":
+                            self._cleanup_completed_job_markers(
+                                stream["client"], f"{job_id}.json", inbox_sha=None, completed=completed,
+                            )
                             self._remove_retry_cache(stream_id, job_id)
                             parent = str(cached.get("retry_parent") or "")
                             if parent:
@@ -1721,6 +1783,12 @@ class CloudAgent:
                             continue
                         marker_raw, _marker_sha = stream["client"].read_text(f"running/{marker_name}")
                         marker = json.loads(marker_raw)
+                        terminal_marker = self._read_terminal_completion(stream["client"], marker_job_id)
+                        if terminal_marker is not None:
+                            self._cleanup_completed_job_markers(
+                                stream["client"], marker_name, inbox_sha=None, completed=terminal_marker,
+                            )
+                            continue
                         old_session = str(marker.get("worker_session_id") or "")
                         self._emit_task_update(
                             "attention", stream=stream, job_id=marker_job_id,

@@ -180,17 +180,19 @@ class ActiveTasksTable(QWidget):
             current_bytes = max(0, int(event.get("current_bytes") or 0))
             previous_bytes = int(record.get("current_bytes") or 0)
             previous_sample = record.get("transfer_sample_monotonic")
+            previous_direction = str(record.get("direction") or "")
+            direction = str(event.get("direction") or "")
             previous_time = float(previous_sample or now)
             elapsed = max(0.001, now - previous_time)
-            if previous_sample is None or current_bytes < previous_bytes:
-                # The first callback establishes a baseline; it is not a valid speed sample.
+            if previous_sample is None or previous_direction != direction or current_bytes < previous_bytes:
+                # Establish a fresh baseline when a transfer starts or changes direction.
                 record["speed_bps"] = 0.0
             else:
                 record["speed_bps"] = (current_bytes - previous_bytes) / elapsed
             record["transfer_sample_monotonic"] = now
             record["current_bytes"] = current_bytes
             record["total_bytes"] = max(0, int(event.get("total_bytes") or 0))
-            record["direction"] = str(event.get("direction") or "")
+            record["direction"] = direction
         elif kind == "heartbeat":
             record["state"] = str(event.get("state") or "running")
             record["last_activity_monotonic"] = now
