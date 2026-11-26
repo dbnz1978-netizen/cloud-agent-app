@@ -1008,5 +1008,5 @@ def test_terminal_task_actions_offer_permanent_delete_and_inspection_is_explaine
     agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
     assert 'actions.append(("delete", "Безвозвратно удалить неуспешное задание и все его файлы"))' in overview
     assert 'elif action == "inspect" and isinstance(result, dict):' in main
-    assert "completed_status not in {"failed", "cancelled"}" in agent
+    assert 'completed_status not in {"failed", "cancelled"}' in agent
     assert "Задание уже успешно завершено." in agent
