@@ -244,7 +244,8 @@ def test_voice_slider_parent_height_and_padding_prevent_handle_clipping():
     theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     assert "QSlider {{ min-height: 46px; padding-top: 10px; padding-bottom: 10px;" in theme
-    assert main.count("setMinimumHeight(42)") >= 3
+    assert "self.voice_volume_slider.setMinimumHeight(42)" in main
+    assert "self.voice_rate_slider.setMinimumHeight(42)" in main
 
 
 def test_build_outputs_to_sibling_portable_folder_and_preserves_user_state():
@@ -917,14 +918,16 @@ def test_updater_php_download_remains_on_overview_and_integrity_checked():
     assert 'self.updater_download_button = QPushButton("Скачать обновлятор для хостинга")' in main
 
 
-def test_overview_status_cards_use_larger_semantic_icons():
+def test_overview_status_cards_keep_semantic_icons_in_compact_layout():
     root = Path(__file__).resolve().parents[1]
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
     for icon in ("status-active.svg", "status-ready.svg", "status-waiting.svg"):
         assert f'icon_name="{icon}"' in main
         assert f'"{icon}"' in spec
-    assert "QSize(36, 36)" in main
+    assert "icon.setFixedSize(32, 32)" in main
+    assert "QSize(28, 28)" in main
+    assert "layout = QHBoxLayout(frame)" in main
     assert "QLabel#StatusCardIcon" in stylesheet("light")
 
 
