@@ -999,3 +999,14 @@ def test_confirmed_orphan_deletion_is_atomic_and_job_scoped():
     assert 'actions.append(("delete",' in overview
     assert 'self.agent.delete_orphan_task(self.stream_id, self.job_id)' in main
 
+
+
+def test_terminal_task_actions_offer_permanent_delete_and_inspection_is_explained():
+    root = Path(__file__).resolve().parents[1]
+    overview = (root / "app" / "ui" / "task_overview.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    agent = (root / "app" / "cloud_agent" / "agent.py").read_text(encoding="utf-8")
+    assert 'actions.append(("delete", "Безвозвратно удалить неуспешное задание и все его файлы"))' in overview
+    assert 'elif action == "inspect" and isinstance(result, dict):' in main
+    assert "completed_status not in {"failed", "cancelled"}" in agent
+    assert "Задание уже успешно завершено." in agent
