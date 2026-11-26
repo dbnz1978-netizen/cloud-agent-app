@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressDialog, QProgressBar, QPushButton,
     QSystemTrayIcon, QVBoxLayout, QWidget, QGroupBox, QSlider, QHBoxLayout,
     QFrame, QStackedWidget, QButtonGroup, QTabWidget, QGridLayout, QInputDialog,
-    QScrollArea, QFileDialog,
+    QScrollArea, QFileDialog, QSizePolicy,
 )
 
 from app.cloud_agent import APP_REPOSITORY, DEFAULT_BRANCH
@@ -283,6 +283,8 @@ class TaskActionThread(QThread):
                 result = self.agent.retry_task(self.stream_id, self.job_id)
             elif self.action == "inspect":
                 result = self.agent.inspect_task(self.stream_id, self.job_id)
+            elif self.action == "delete":
+                result = self.agent.delete_orphan_task(self.stream_id, self.job_id)
             elif self.action == "forget":
                 result = {"removed": self.agent.forget_task(self.stream_id, self.job_id)}
             else:
@@ -816,8 +818,11 @@ class MainWindow(QMainWindow):
         values = QHBoxLayout()
         values.setContentsMargins(0, 0, 0, 0)
         values.setSpacing(7)
-        value_label = FadeTextLabel(value, strong=True)
+        # Numeric counters must remain fully visible; unlike descriptive text, they never fade.
+        value_label = QLabel(value)
         value_label.setObjectName("CardValue")
+        value_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+        value_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         value_label.setStyleSheet("font-size: 11pt; font-weight: 700;")
         detail_label = FadeTextLabel(detail)
         detail_label.setObjectName("BrandSubtitle")
@@ -1043,6 +1048,19 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
+        elif action == "delete":
+            answer = QMessageBox.warning(
+                self, "Безвозвратно удалить зависшее задание?",
+                f"Будут удалены все файлы задания {job_id} из текущего состояния рабочего репозитория: "
+                "running-маркер, результаты и все входные/выходные файлы этого задания. "
+                "Корзины и архива не будет. Операция выполняется одним Git-коммитом, остальные задания не затрагиваются.\n\n"
+                "Важно: удаление не останавливает исполнитель на другом компьютере. Продолжай, только если "
+                "старая сессия исполнителя точно завершена. Продолжить?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         elif action == "retry":
             answer = QMessageBox.warning(
                 self, "Повторно выполнить задание?",
@@ -1084,6 +1102,13 @@ class MainWindow(QMainWindow):
             )
         elif action == "remove":
             QMessageBox.information(self, "Задание удалено", "Задание удалено из inbox. Остальные записи очереди не изменены.")
+        elif action == "delete" and isinstance(result, dict):
+            deleted_count = int(result.get("deleted_count") or 0)
+            QMessageBox.information(
+                self, "Зависшее задание удалено",
+                f"Удалено файлов из текущего состояния GitHub: {deleted_count}. "
+                "Задание и его данные больше не участвуют в очереди.",
+            )
 
     def _on_task_action_failed(self, action: str, job_id: str, message: str) -> None:
         logging.warning("Task action %s failed for %s: %s", action, job_id, message)
