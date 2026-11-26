@@ -664,7 +664,7 @@ class SandboxController:
             tail = "\n".join(diagnostic_lines)
             raise RuntimeError("Общий сервис не запустился. Проверь папку sandbox, порт и журналы в .deepseekchat_service. " + tail[-2400:])
 
-    def run_code(self, code: str, filename: str = "task.py", stop_event: threading.Event | None = None, project_domain: str | None = None, handler_config: dict | None = None, handler_config_error: str = "", chat_id: int | None = None, timeout_seconds: int | None = None, output_policy: str = "desktop") -> tuple[dict, str]:
+    def run_code(self, code: str, filename: str = "task.py", stop_event: threading.Event | None = None, project_domain: str | None = None, handler_config: dict | None = None, handler_config_error: str = "", chat_id: int | None = None, timeout_seconds: int | None = None, output_policy: str = "desktop", on_state: Callable[[dict], None] | None = None) -> tuple[dict, str]:
         self.start()
         settings = self._settings()
         configured_timeout = self.config.snapshot().get("sandbox", {}).get("timeout_seconds", 180)
@@ -690,9 +690,18 @@ class SandboxController:
             self._active_jobs.add(job)
         deadline = time.monotonic() + timeout + 45
         handed_off = False
+        last_state_callback = 0.0
         try:
             while time.monotonic() < deadline:
-                if stop_event and stop_event.is_set() and not self._preserve_jobs_on_close:
+                task_cancelled = bool(
+                    stop_event is not None
+                    and getattr(stop_event, "is_task_cancelled", lambda: False)()
+                )
+                shutdown_requested = bool(stop_event and stop_event.is_set())
+                should_cancel = task_cancelled or (
+                    shutdown_requested and not self._preserve_jobs_on_close
+                )
+                if should_cancel:
                     try:
                         self._request("DELETE", f"/v1/jobs/{job}", timeout=2)
                     except Exception:
@@ -701,6 +710,16 @@ class SandboxController:
                 state_response = self._request("GET", f"/v1/jobs/{job}", timeout=3)
                 state = state_response.get("job") or {}
                 status = state.get("status")
+                now = time.monotonic()
+                if on_state is not None and now - last_state_callback >= 5.0:
+                    last_state_callback = now
+                    try:
+                        on_state({
+                            "local_job_id": job, "status": str(status or "running"),
+                            "updated_at": state.get("updated_at"),
+                        })
+                    except Exception:
+                        _LOG.debug("Sandbox state callback failed for %s", job, exc_info=True)
                 if status in ("completed", "failed", "cancelled"):
                     report = state.get("report")
                     if isinstance(report, dict):
