@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
@@ -224,6 +224,7 @@ class CloudAgent:
         self._task_metadata: dict[tuple[str, str], dict] = {}
         self._task_context = threading.local()
         self.session_id = uuid.uuid4().hex
+        self.session_started_at = _utc_now()
         cloud_cfg = self.config.snapshot().get("cloud_agent", {})
         self.repository = ""
         self.branch = DEFAULT_BRANCH
@@ -422,6 +423,27 @@ class CloudAgent:
             return description.splitlines()[0][:180]
         operation = str(job.get("operation") or "").strip()
         return operation[:180] if operation else fallback
+
+    def _is_legacy_orphan_marker(self, marker: object) -> bool:
+        """Recognize pre-session-ID markers created before this process started."""
+        if not isinstance(marker, dict) or str(marker.get("worker_session_id") or "").strip():
+            return False
+        started_text = str(marker.get("started_at") or "").strip()
+        session_text = str(getattr(self, "session_started_at", "") or "").strip()
+        if not started_text or not session_text:
+            return False
+        try:
+            started_at = datetime.fromisoformat(started_text.replace("Z", "+00:00"))
+            session_started = datetime.fromisoformat(session_text.replace("Z", "+00:00"))
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            if session_started.tzinfo is None:
+                session_started = session_started.replace(tzinfo=timezone.utc)
+            return started_at.astimezone(timezone.utc) < (
+                session_started.astimezone(timezone.utc) - timedelta(seconds=5)
+            )
+        except (TypeError, ValueError, OverflowError):
+            return False
 
     @staticmethod
     def _safe_task_cache_key(value: object) -> str:
@@ -642,8 +664,10 @@ class CloudAgent:
                     if not self._is_missing_github_file(result_exc):
                         raise
                 can_reset = bool(
-                    worker_session_id
-                    and (worker_session_id != self.session_id or recovery_pending)
+                    (
+                        (worker_session_id and (worker_session_id != self.session_id or recovery_pending))
+                        or self._is_legacy_orphan_marker(marker)
+                    )
                     and not local_active
                 )
                 self._emit_task_update(
@@ -697,9 +721,11 @@ class CloudAgent:
                     raise RuntimeError("Маркер running уже отсутствует. Сначала нажми «Проверить».") from exc
                 marker = json.loads(raw_running)
                 old_session = str(marker.get("worker_session_id") or "")
-                if not old_session:
+                legacy_orphan = self._is_legacy_orphan_marker(marker)
+                if not old_session and not legacy_orphan:
                     raise RuntimeError(
-                        "Маркер не содержит ID сессии Cloud Agent. Сброс автоматически запрещён; проверь его вручную."
+                        "Старый маркер не содержит ID сессии или корректного времени запуска. "
+                        "Автоматический сброс запрещён; сначала проверь его вручную."
                     )
                 try:
                     client.read_text(f"inbox/{safe_id}.json")
@@ -734,6 +760,8 @@ class CloudAgent:
                     raise RuntimeError(
                         "Маркер принадлежит текущей сессии и не является незавершённым восстановлением; сброс запрещён."
                     )
+                if not old_session and not legacy_orphan and not recovery_id:
+                    raise RuntimeError("Нельзя доказать, что старый исполнитель уже завершился; сброс запрещён.")
 
                 finished_at = _utc_now()
                 if not recovery_id:
@@ -1750,8 +1778,15 @@ class CloudAgent:
                                 running_raw, _running_sha = stream["client"].read_text(f"running/{job_id}.json")
                                 running = json.loads(running_raw)
                                 old_session = str(running.get("worker_session_id") or "")
-                                can_reset = bool(old_session and old_session != self.session_id)
-                                stage = "Маркер running остался от предыдущей сессии"
+                                can_reset = bool(
+                                    (old_session and old_session != self.session_id)
+                                    or self._is_legacy_orphan_marker(running)
+                                )
+                                stage = (
+                                    "Маркер running остался от предыдущей версии Cloud Agent"
+                                    if not old_session and can_reset
+                                    else "Маркер running остался от предыдущей сессии"
+                                )
                             except GitHubError as marker_exc:
                                 if not self._is_missing_github_file(marker_exc):
                                     raise
@@ -1797,7 +1832,10 @@ class CloudAgent:
                             stage="Найден оставшийся маркер running",
                             detail="Сверь состояние исполнителя перед любым сбросом.",
                             local_active=False,
-                            can_reset=bool(old_session and old_session != self.session_id),
+                            can_reset=bool(
+                                (old_session and old_session != self.session_id)
+                                or self._is_legacy_orphan_marker(marker)
+                            ),
                             retry_available=False,
                         )
                 except Exception:

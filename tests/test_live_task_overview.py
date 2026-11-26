@@ -369,3 +369,70 @@ def test_orphan_reset_can_resume_a_partial_recovery(monkeypatch):
     assert "running/job_a.json" not in client.files
     assert "completed/job_a.json" in client.files
     assert json.loads(client.files["completed/job_a.json"][0])["recovery_id"] == recovery_id
+
+
+def test_legacy_running_marker_without_session_id_can_be_reset_only_if_started_before_this_session(monkeypatch):
+    from app.cloud_agent import agent as agent_module
+    import pytest
+
+    class FakeClient:
+        def __init__(self):
+            self.files = {
+                "running/legacy_job.json": (
+                    json.dumps({
+                        "job_id": "legacy_job",
+                        "status": "running",
+                        "started_at": "2020-01-01T00:00:00+00:00",
+                    }),
+                    "running-sha",
+                )
+            }
+
+        def read_text(self, path):
+            if path not in self.files:
+                raise GitHubError(f"GitHub HTTP 404: {path} not found")
+            return self.files[path]
+
+        def write_text_if_absent(self, path, content, message):
+            if path not in self.files:
+                self.files[path] = (content, f"sha-{path}")
+            return {"created": path in self.files}
+
+        def delete(self, path, sha, message):
+            assert self.files[path][1] == sha
+            self.files.pop(path)
+
+        def close(self):
+            pass
+
+    client = FakeClient()
+    monkeypatch.setattr(agent_module, "GitHubClient", lambda *_args, **_kwargs: client)
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.streams = [{
+        "id": "stream_a", "name": "Поток A", "token": "x" * 24,
+        "repository": "owner/site", "branch": "main",
+    }]
+    agent._task_events = {}
+    agent.session_id = "current-session"
+    agent.session_started_at = "2026-11-26T08:00:00+00:00"
+    agent.on_task_update = lambda _event: None
+    monkeypatch.setattr(agent, "_retry_cache_path", lambda *_args: Path("/not-existing-retry-cache.json"))
+
+    assert agent._is_legacy_orphan_marker(json.loads(client.files["running/legacy_job.json"][0]))
+    result = agent.reset_orphan_task("stream_a", "legacy_job")
+    assert result["status"] == "cancelled"
+    assert "running/legacy_job.json" not in client.files
+    assert "completed/legacy_job.json" in client.files
+
+
+def test_legacy_running_marker_without_timestamp_is_not_resettable():
+    agent = CloudAgent.__new__(CloudAgent)
+    agent.session_started_at = "2026-11-26T08:00:00+00:00"
+    assert not agent._is_legacy_orphan_marker({"job_id": "missing-time"})
+    assert not agent._is_legacy_orphan_marker({
+        "job_id": "recent", "started_at": "2026-11-26T08:00:00+00:00",
+    })
+    assert not agent._is_legacy_orphan_marker({
+        "job_id": "new-session", "started_at": "2020-01-01T00:00:00+00:00",
+        "worker_session_id": "another-session",
+    })
