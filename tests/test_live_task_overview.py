@@ -6,10 +6,10 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolButton
 
 from app.cloud_agent.agent import CloudAgent, GitHubError, _CombinedStopSignal
-from app.ui.task_overview import ActiveTasksTable
+from app.ui.task_overview import ActiveTasksTable, FadeTextLabel
 
 
 def _app():
@@ -436,3 +436,118 @@ def test_legacy_running_marker_without_timestamp_is_not_resettable():
         "job_id": "new-session", "started_at": "2020-01-01T00:00:00+00:00",
         "worker_session_id": "another-session",
     })
+
+
+def test_compact_task_table_uses_faded_single_line_labels_with_full_tooltips():
+    _app()
+    table = ActiveTasksTable()
+    event = {
+        "event": "queued",
+        "state": "queued",
+        "stream_id": "stream_long",
+        "stream_name": "Очень длинное название рабочего потока для проверки обрезки",
+        "repository": "owner/a-very-long-repository-name-that-does-not-fit",
+        "branch": "feature/a-very-long-branch-name",
+        "job_id": "job_long_identifier_123456789",
+        "title": "Очень длинное описание задания, которое не должно растягивать строку активных заданий",
+        "stage": "Ожидает свободного исполнителя",
+    }
+    table.apply_event(event)
+
+    flow_cell = table.table.cellWidget(0, 0)
+    task_cell = table.table.cellWidget(0, 1)
+    flow_labels = flow_cell.findChildren(FadeTextLabel)
+    task_labels = task_cell.findChildren(FadeTextLabel)
+
+    assert len(flow_labels) == 2
+    assert flow_labels[0].full_text == event["stream_name"]
+    assert flow_labels[0].toolTip() == event["stream_name"]
+    assert flow_labels[1].full_text == f'{event["repository"]} · {event["branch"]}'
+    assert task_labels[0].full_text == event["title"]
+    assert task_labels[0].toolTip() == event["title"]
+    assert table.table.wordWrap() is False
+    assert table.table.rowHeight(0) == 48
+    assert table.table.minimumHeight() < 190
+    table.close()
+
+
+def test_action_column_uses_icon_only_buttons_with_full_hover_tooltips():
+    _app()
+    table = ActiveTasksTable()
+    task = {
+        "event": "queued",
+        "state": "queued",
+        "stream_id": "stream_a",
+        "stream_name": "Сайт",
+        "repository": "owner/site",
+        "branch": "main",
+        "job_id": "job_a",
+        "title": "Задание",
+    }
+    table.apply_event(task)
+
+    action_cell = table.table.cellWidget(0, 6)
+    buttons = action_cell.findChildren(QToolButton)
+    assert len(buttons) == 1
+    button = buttons[0]
+    assert button.objectName() == "TaskActionButton"
+    assert button.text() == ""
+    assert not button.icon().isNull()
+    assert "Удалить" in button.toolTip()
+    assert button.accessibleName() == button.toolTip()
+
+    requested = []
+    table.actionRequested.connect(lambda *args: requested.append(args))
+    button.click()
+    assert requested == [("remove", "stream_a", "job_a")]
+    table.close()
+
+
+def test_running_action_button_is_icon_only_and_has_stop_tooltip():
+    _app()
+    table = ActiveTasksTable()
+    table.apply_event({
+        "event": "started",
+        "state": "running",
+        "stream_id": "stream_a",
+        "stream_name": "Сайт",
+        "repository": "owner/site",
+        "branch": "main",
+        "job_id": "job_a",
+        "title": "Синхронизация",
+        "local_active": True,
+    })
+    action_cell = table.table.cellWidget(0, 6)
+    button = action_cell.findChild(QToolButton)
+    assert button is not None
+    assert button.text() == ""
+    assert "Остановить" in button.toolTip()
+    table.close()
+
+
+def test_help_icon_supports_hover_tooltip_and_click_help():
+    _app()
+    from app.ui.help import help_icon
+
+    description = "Подключённые потоки — это включённые репозитории с подтверждённым соединением."
+    button = help_icon(description)
+    assert button.text() == "?"
+    assert button.objectName() == "HelpIcon"
+    assert button.toolTip() == description
+    assert button.width() == 18
+    button.click()
+    button.close()
+
+
+def test_overview_compact_metric_cards_have_contextual_help_and_horizontal_layout():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app" / "main.py").read_text(encoding="utf-8")
+    card = source.split("def _card(", 1)[1].split("def _build_overview_page", 1)[0]
+    overview = source.split("def _build_overview_page", 1)[1].split("def _on_task_update", 1)[0]
+
+    assert "layout = QHBoxLayout(frame)" in card
+    assert "frame.setMinimumHeight(72)" in card
+    assert "help_icon(help_text, frame)" in card
+    assert overview.count("help_text=") >= 7
+    assert "Подключено потоков" in overview
+    assert "Статистика работы" in overview
