@@ -546,7 +546,9 @@ def test_agent_secret_block_places_note_before_add_button_and_uses_remove_glyph(
     assert 'self.import_button = QPushButton()' in agents
     assert 'self.set_theme(self.theme)' in agents
     assert 'themed_icon(icon_root / filename, self.theme' in agents
-    assert 'icon_root / "export.svg"' in agents and 'icon_root / "import.svg"' in agents
+    assert '(self.remove_button, "trash.svg", "danger")' in agents
+    assert '(self.export_button, "export.svg", "text")' in agents
+    assert '(self.import_button, "import.svg", "text")' in agents
     assert 'self.export_button.setAccessibleName("Экспорт агента")' in agents
     assert 'self.import_button.setAccessibleName("Импорт агента")' in agents
 
