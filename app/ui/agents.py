@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QWidget,
     QTableWidget,
     QHeaderView,
-    QStyle,
     QScrollArea,
 )
 
@@ -50,6 +49,7 @@ from app.core.agent_package import (
 from app.core.agent_workspace import ensure_agent_workspace, agent_workspace_path
 from app.core.paths import AGENTS_ROOT, BACKUPS_ROOT
 from app.core.secret_store import protect_secret, delete_secret_reference, unprotect_secret
+from app.ui.theme import THEMES, themed_icon
 
 
 class AgentEditDialog(QDialog):
@@ -373,6 +373,7 @@ class AgentsPage(QWidget):
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = config
+        self.theme = "light"
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
@@ -408,27 +409,27 @@ class AgentsPage(QWidget):
         self.toggle_button = QPushButton("Отключить")
         self.toggle_button.clicked.connect(self._toggle)
         self.remove_button = QPushButton()
-        self.remove_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon))
+        self.remove_button.setToolTip("Удалить агента")
         self.remove_button.setFixedSize(38, 38)
         self.remove_button.setToolTip("Удалить агента")
         self.remove_button.setAccessibleName("Удалить агента")
         self.remove_button.clicked.connect(self._remove)
         self.open_code_button = QPushButton("Код")
-        self.open_code_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
+        self.open_code_button.setToolTip("Открыть локальную папку с кодом агента")
         self.open_code_button.setToolTip("Открыть локальную папку с кодом агента")
         self.open_code_button.clicked.connect(self._open_code_folder)
         self.copy_button = QPushButton("Инструкция")
-        self.copy_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
+        self.copy_button.setToolTip("Копировать инструкцию агента для диалога")
         self.copy_button.setToolTip("Копировать инструкцию агента для диалога")
         self.copy_button.clicked.connect(self._copy_prompt)
         self.export_button = QPushButton()
-        self.export_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
+        self.export_button.setFixedSize(38, 38)
         self.export_button.setFixedSize(38, 38)
         self.export_button.setToolTip("Экспортировать агента в файл .cagent без ключей и паролей")
         self.export_button.setAccessibleName("Экспорт агента")
         self.export_button.clicked.connect(self._export)
         self.import_button = QPushButton()
-        self.import_button.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
+        self.import_button.setFixedSize(38, 38)
         self.import_button.setFixedSize(38, 38)
         self.import_button.setToolTip("Импортировать агента из файла .cagent")
         self.import_button.setAccessibleName("Импорт агента")
@@ -447,6 +448,7 @@ class AgentsPage(QWidget):
         actions.addLayout(primary_actions)
         actions.addLayout(secondary_actions)
         root.addLayout(actions)
+        self.set_theme(self.theme)
 
         self.status = QLabel()
         self.status.setObjectName("PageSubtitle")
@@ -458,6 +460,23 @@ class AgentsPage(QWidget):
         self.sync_status.setWordWrap(True)
         root.addWidget(self.sync_status)
         self.refresh()
+
+
+    def set_theme(self, theme: str) -> None:
+        """Refresh all icon artwork to preserve contrast in both application themes."""
+        self.theme = theme if theme in THEMES else "light"
+        palette = THEMES[self.theme]
+        icon_root = Path(__file__).resolve().parent / "icons"
+        controls = (
+            (self.remove_button, "trash.svg", "danger"),
+            (self.open_code_button, "folder.svg", "text"),
+            (self.copy_button, "file.svg", "accent"),
+            (self.export_button, "export.svg", "text"),
+            (self.import_button, "import.svg", "text"),
+        )
+        for button, filename, token in controls:
+            button.setIcon(themed_icon(icon_root / filename, self.theme, color=palette[token]))
+            button.setIconSize(QSize(18, 18))
 
     def _cloud_config(self) -> dict:
         return self.config.snapshot().get("cloud_agent", {})

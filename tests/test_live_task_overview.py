@@ -2,7 +2,10 @@ import json
 import os
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -922,3 +925,126 @@ def test_overview_compact_metric_cards_have_contextual_help_and_horizontal_layou
     assert overview.count("help_text=") >= 7
     assert "Подключено потоков" in overview
     assert "Статистика работы" in overview
+
+
+
+def test_confirmed_failure_is_archived_after_sixty_seconds_and_survives_restart(tmp_path):
+    _app()
+    history_path = tmp_path / "task_history.json"
+    table = ActiveTasksTable(history_path=history_path)
+    common = {
+        "stream_id": "stream_a", "stream_name": "Сайт",
+        "repository": "owner/site", "branch": "main",
+        "job_id": "job_failed", "title": "Проверка сайта",
+        "state": "failed", "event": "failed",
+        "detail": "HTTP 500: ошибка сервера",
+        "retry_available": True,
+    }
+    finished_at = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+    table.apply_event({**common, "finished_at": finished_at})
+    assert table.table.rowCount() == 1
+    assert table.history_table.rowCount() == 0
+
+    table._tasks["stream_a::job_failed"]["finished_at"] = (
+        datetime.now(timezone.utc) - timedelta(seconds=61)
+    ).isoformat()
+    table.tick()
+
+    assert table.table.rowCount() == 0
+    assert table.history_table.rowCount() == 1
+    payload = json.loads(history_path.read_text(encoding="utf-8"))
+    assert payload["schema"] == ActiveTasksTable.HISTORY_SCHEMA
+    assert payload["items"][0]["job_id"] == "job_failed"
+    assert payload["items"][0]["detail"] == "HTTP 500: ошибка сервера"
+
+    table.history_toggle.click()
+    assert table.history_toggle.isChecked()
+    assert not table.history_table.isHidden()
+
+    reloaded = ActiveTasksTable(history_path=history_path)
+    assert reloaded.history_table.rowCount() == 1
+    assert reloaded._history["stream_a::job_failed"]["state"] == "failed"
+    table.close()
+    reloaded.close()
+
+
+def test_failed_history_keeps_report_retry_and_manual_delete_actions(tmp_path):
+    _app()
+    table = ActiveTasksTable(history_path=tmp_path / "history.json")
+    finished_at = (datetime.now(timezone.utc) - timedelta(seconds=61)).isoformat()
+    table.apply_event({
+        "event": "cancelled", "state": "cancelled",
+        "stream_id": "stream_a", "stream_name": "Сайт",
+        "repository": "owner/site", "branch": "main",
+        "job_id": "job_cancelled", "title": "Остановленное задание",
+        "detail": "Остановка подтверждена", "finished_at": finished_at,
+        "retry_available": True,
+    })
+    assert table.table.rowCount() == 0
+    assert table.history_table.rowCount() == 1
+    actions = {
+        button.property("taskAction")
+        for button in table.history_table.cellWidget(0, 4).findChildren(QToolButton)
+    }
+    assert actions == {"open_report", "retry", "delete"}
+
+    requested = []
+    table.actionRequested.connect(lambda *args: requested.append(args))
+    buttons = table.history_table.cellWidget(0, 4).findChildren(QToolButton)
+    next(button for button in buttons if button.property("taskAction") == "open_report").click()
+    assert requested[-1] == ("open_report", "stream_a", "job_cancelled")
+    next(button for button in buttons if button.property("taskAction") == "delete").click()
+    assert requested[-1] == ("delete", "stream_a", "job_cancelled")
+
+    table.apply_event({
+        "event": "removed", "stream_id": "stream_a", "job_id": "job_cancelled",
+    })
+    assert table.history_table.rowCount() == 0
+    table.close()
+
+
+def test_active_tasks_are_sorted_newest_first_regardless_of_status():
+    _app()
+    table = ActiveTasksTable(history_path=Path("unused-history.json"))
+    base = datetime.now(timezone.utc)
+    common = {
+        "stream_id": "stream_a", "stream_name": "Сайт",
+        "repository": "owner/site", "branch": "main",
+    }
+    table.apply_event({
+        **common, "event": "queued", "state": "queued",
+        "job_id": "older", "title": "Старое задание",
+        "queued_at": (base - timedelta(minutes=5)).isoformat(),
+    })
+    table.apply_event({
+        **common, "event": "queued", "state": "queued",
+        "job_id": "newer", "title": "Новое задание",
+        "queued_at": (base - timedelta(minutes=1)).isoformat(),
+    })
+    assert [item["job_id"] for item in table._visible_records] == ["newer", "older"]
+    table.close()
+
+
+def test_dark_theme_task_action_icons_use_high_contrast_semantic_colors():
+    _app()
+    table = ActiveTasksTable(history_path=Path("unused-history.json"))
+    table.apply_event({
+        "event": "queued", "state": "queued",
+        "stream_id": "stream_a", "stream_name": "Сайт",
+        "repository": "owner/site", "branch": "main",
+        "job_id": "job_a", "title": "Задание",
+    })
+    table.set_theme("dark")
+    buttons = table.table.cellWidget(0, 6).findChildren(QToolButton)
+    remove = next(button for button in buttons if button.property("taskAction") == "remove")
+    image = remove.icon().pixmap(32, 32).toImage()
+    visible_pixels = [
+        image.pixelColor(x, y)
+        for y in range(image.height())
+        for x in range(image.width())
+        if image.pixelColor(x, y).alpha() > 0
+    ]
+    assert visible_pixels
+    assert max(pixel.red() for pixel in visible_pixels) > 220
+    assert remove.toolTip()
+    table.close()

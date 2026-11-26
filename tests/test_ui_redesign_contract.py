@@ -1010,3 +1010,40 @@ def test_terminal_task_actions_offer_permanent_delete_and_inspection_is_explaine
     assert 'elif action == "inspect" and isinstance(result, dict):' in main
     assert 'completed_status not in {"failed", "cancelled"}' in agent
     assert "Задание уже успешно завершено." in agent
+
+
+
+def test_task_history_retention_and_history_controls_are_part_of_the_overview():
+    root = Path(__file__).resolve().parents[1]
+    overview = (root / "app" / "ui" / "task_overview.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    assert "TERMINAL_RETENTION_SECONDS = 60" in overview
+    assert "cloud-agent-task-history/v1" in overview
+    assert "self.history_toggle = QPushButton" in overview
+    assert "self.history_table = QTableWidget" in overview
+    assert '"open_report"' in overview and '"retry"' in overview and '"delete"' in overview
+    assert "self._history.pop(key, None)" in overview
+    assert "QDesktopServices.openUrl(QUrl(url))" in main
+    assert "self.active_tasks_table.set_theme(self.theme)" in main
+
+
+def test_theme_aware_icons_replace_fixed_qt_icons_in_task_and_agent_actions():
+    root = Path(__file__).resolve().parents[1]
+    overview = (root / "app" / "ui" / "task_overview.py").read_text(encoding="utf-8")
+    agents = (root / "app" / "ui" / "agents.py").read_text(encoding="utf-8")
+    theme = (root / "app" / "ui" / "theme.py").read_text(encoding="utf-8")
+    spec = (root / "CloudAgent.spec").read_text(encoding="utf-8")
+    assert "def themed_icon(" in theme
+    assert "QSvgRenderer" in theme
+    assert "standardIcon" not in overview
+    assert "standardIcon" not in agents
+    for name in (
+        "trash.svg", "stop.svg", "info.svg", "retry.svg", "external-link.svg",
+        "folder.svg", "file.svg", "export.svg", "import.svg",
+    ):
+        assert (root / "app" / "ui" / "icons" / name).is_file()
+        assert f'"{name}"' in spec
+    for name in ("light", "dark"):
+        qss = stylesheet(name)
+        assert "QTableWidget#TaskHistoryTable" in qss
+        assert "QPushButton#TaskHistoryToggle" in qss

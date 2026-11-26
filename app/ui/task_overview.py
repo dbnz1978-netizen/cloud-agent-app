@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
+import os
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
@@ -11,13 +15,16 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QProgressBar,
-    QStyle,
+    QPushButton,
     QTableWidget,
     QToolButton,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
+
+from app.core.paths import JOBS_ROOT
+from app.ui.theme import THEMES, themed_icon
 
 
 class FadeTextLabel(QLabel):
@@ -101,18 +108,28 @@ class ActiveTasksTable(QWidget):
         "Действия",
     )
 
+    TERMINAL_RETENTION_SECONDS = 60
+    HISTORY_SCHEMA = "cloud-agent-task-history/v1"
+    HISTORY_FIELDS = (
+        "stream_id", "stream_name", "repository", "branch", "job_id", "title",
+        "state", "stage", "detail", "finished_at", "queued_at", "started_at",
+        "created_at", "retry_available", "retry_parent", "attempt_of",
+    )
     ACTION_ICONS = {
-        "remove": QStyle.StandardPixmap.SP_TrashIcon,
-        "cancel": QStyle.StandardPixmap.SP_MediaStop,
-        "inspect": QStyle.StandardPixmap.SP_MessageBoxInformation,
-        "delete": QStyle.StandardPixmap.SP_TrashIcon,
-        "retry": QStyle.StandardPixmap.SP_ArrowRight,
-        "forget": QStyle.StandardPixmap.SP_DialogCloseButton,
+        "remove": "trash.svg",
+        "cancel": "stop.svg",
+        "inspect": "info.svg",
+        "delete": "trash.svg",
+        "retry": "retry.svg",
+        "open_report": "external-link.svg",
     }
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, history_path: str | Path | None = None, theme: str = "light"):
         super().__init__(parent)
+        self.theme = theme if theme in THEMES else "light"
+        self.history_path = Path(history_path) if history_path is not None else JOBS_ROOT / "task_history.json"
         self._tasks: dict[str, dict[str, Any]] = {}
+        self._history: dict[str, dict[str, Any]] = self._load_history()
         self._visible_records: list[dict[str, Any]] = []
         self.setObjectName("ActiveTasksPanel")
         root = QVBoxLayout(self)
@@ -161,11 +178,130 @@ class ActiveTasksTable(QWidget):
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label.setMinimumHeight(42)
         root.addWidget(self.empty_label)
+
+        self.history_toggle = QPushButton("История заданий  ▸")
+        self.history_toggle.setObjectName("TaskHistoryToggle")
+        self.history_toggle.setCheckable(True)
+        self.history_toggle.setChecked(False)
+        self.history_toggle.toggled.connect(self._set_history_visible)
+        root.addWidget(self.history_toggle)
+
+        self.history_table = QTableWidget(0, 5, self)
+        self.history_table.setObjectName("TaskHistoryTable")
+        self.history_table.setHorizontalHeaderLabels([
+            "Поток / репозиторий", "Задание и причина", "Результат", "Время", "Действия",
+        ])
+        self.history_table.verticalHeader().setVisible(False)
+        self.history_table.setAlternatingRowColors(True)
+        self.history_table.setWordWrap(False)
+        self.history_table.setShowGrid(False)
+        self.history_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.history_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.history_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.history_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.history_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.history_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        history_header = self.history_table.horizontalHeader()
+        history_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        history_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        history_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        history_header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        history_header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.history_table.setMaximumHeight(230)
+        self.history_table.hide()
+        root.addWidget(self.history_table)
+
+        self.history_empty_label = QLabel("История пока пуста")
+        self.history_empty_label.setObjectName("TaskTableEmpty")
+        self.history_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.history_empty_label.setMinimumHeight(38)
+        self.history_empty_label.hide()
+        root.addWidget(self.history_empty_label)
         self.refresh()
 
     @staticmethod
     def _key(stream_id: str, job_id: str) -> str:
         return f"{stream_id}::{job_id}"
+
+    @staticmethod
+    def _timestamp(value: object) -> float:
+        if isinstance(value, (int, float)):
+            return float(value)
+        raw = str(value or "").strip()
+        if not raw:
+            return 0.0
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+
+    @classmethod
+    def _record_timestamp(cls, record: dict) -> float:
+        fields = (
+            ("finished_at",) if record.get("state") in {"failed", "cancelled"}
+            else ("started_at", "queued_at", "created_at", "updated_at")
+        )
+        for field in fields:
+            stamp = cls._timestamp(record.get(field))
+            if stamp:
+                return stamp
+        return float(record.get("last_seen_wall") or 0.0)
+
+    @classmethod
+    def _history_record(cls, record: dict) -> dict:
+        return {field: record.get(field) for field in cls.HISTORY_FIELDS}
+
+    def _load_history(self) -> dict[str, dict[str, Any]]:
+        try:
+            payload = json.loads(self.history_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return {}
+        if not isinstance(payload, dict) or payload.get("schema") != self.HISTORY_SCHEMA:
+            return {}
+        items = payload.get("items")
+        if not isinstance(items, list):
+            return {}
+        restored = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            stream_id = str(item.get("stream_id") or "")
+            job_id = str(item.get("job_id") or "")
+            if not stream_id or not job_id or item.get("state") not in {"failed", "cancelled"}:
+                continue
+            restored[self._key(stream_id, job_id)] = self._history_record(item)
+        return restored
+
+    def _save_history(self) -> None:
+        try:
+            self.history_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "schema": self.HISTORY_SCHEMA,
+                "items": [self._history_record(item) for item in self._history.values()],
+            }
+            temporary = self.history_path.with_suffix(self.history_path.suffix + ".tmp")
+            temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary, self.history_path)
+        except OSError:
+            # The live UI continues to work if the portable folder is temporarily read-only.
+            pass
+
+    def _archive(self, key: str, record: dict) -> None:
+        self._history[key] = self._history_record(record)
+        self._save_history()
+
+    def _set_history_visible(self, visible: bool) -> None:
+        visible = bool(visible)
+        self.history_toggle.setText("История заданий  ▾" if visible else "История заданий  ▸")
+        self.history_table.setVisible(visible and self.history_table.rowCount() > 0)
+        self.history_empty_label.setVisible(visible and self.history_table.rowCount() == 0)
+
+    def set_theme(self, theme: str) -> None:
+        self.theme = theme if theme in THEMES else "light"
+        self.refresh()
 
     @staticmethod
     def _format_bytes(value: int) -> str:
@@ -186,7 +322,10 @@ class ActiveTasksTable(QWidget):
         self.refresh()
 
     def remove_local(self, stream_id: str, job_id: str) -> None:
-        self._tasks.pop(self._key(stream_id, job_id), None)
+        key = self._key(stream_id, job_id)
+        self._tasks.pop(key, None)
+        if self._history.pop(key, None) is not None:
+            self._save_history()
         self.refresh()
 
     def apply_event(self, event: dict) -> None:
@@ -203,8 +342,12 @@ class ActiveTasksTable(QWidget):
         key = self._key(stream_id, job_id)
         if kind in {"completed", "removed"}:
             self._tasks.pop(key, None)
+            if kind == "removed" and self._history.pop(key, None) is not None:
+                self._save_history()
             self.refresh()
             return
+        if kind in {"failed", "cancelled"} and self._history.pop(key, None) is not None:
+            self._save_history()
         if kind not in {
             "queued", "started", "progress", "heartbeat", "cancel_requested",
             "failed", "cancelled", "attention",
@@ -236,7 +379,12 @@ class ActiveTasksTable(QWidget):
             "title": str(event.get("title") or record.get("title") or job_id),
             "stage": str(event.get("stage") or record.get("stage") or ""),
             "detail": str(event.get("detail") or record.get("detail") or ""),
+            "queued_at": str(event.get("queued_at") or record.get("queued_at") or ""),
+            "started_at": str(event.get("started_at") or record.get("started_at") or ""),
+            "created_at": str(event.get("created_at") or record.get("created_at") or ""),
+            "updated_at": str(event.get("updated_at") or record.get("updated_at") or ""),
             "last_seen": now,
+            "last_seen_wall": time.time(),
         })
         if kind == "queued":
             record.setdefault("queued_at_monotonic", now)
@@ -287,7 +435,18 @@ class ActiveTasksTable(QWidget):
         for key_name in ("retry_parent", "attempt_of", "safe_to_retry", "worker_session_id", "can_reset"):
             if key_name in event:
                 record[key_name] = event[key_name]
-        self._tasks[key] = record
+        if kind in {"failed", "cancelled"}:
+            finished_at = str(event.get("finished_at") or event.get("updated_at") or "")
+            if not self._timestamp(finished_at):
+                finished_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            record["finished_at"] = finished_at
+            if self._timestamp(finished_at) + self.TERMINAL_RETENTION_SECONDS <= time.time():
+                self._archive(key, record)
+                self._tasks.pop(key, None)
+            else:
+                self._tasks[key] = record
+        else:
+            self._tasks[key] = record
         self.refresh()
 
     def counts(self) -> dict[str, int]:
@@ -309,11 +468,7 @@ class ActiveTasksTable(QWidget):
 
     def refresh(self) -> None:
         records = list(self._tasks.values())
-        records.sort(key=lambda item: (
-            0 if item.get("state") in {"attention", "failed", "cancelled"} else
-            1 if item.get("state") in {"running", "downloading", "uploading", "cancelling"} else 2,
-            float(item.get("started_at_monotonic") or item.get("queued_at_monotonic") or 0),
-        ))
+        records.sort(key=self._record_timestamp, reverse=True)
         self._visible_records = records
         self.table.setRowCount(len(records))
         now = time.monotonic()
@@ -332,6 +487,7 @@ class ActiveTasksTable(QWidget):
         self.empty_label.setText(
             "Сейчас активных и требующих внимания заданий нет" if not has_rows else ""
         )
+        self._render_history()
         self.countsChanged.emit(self.counts())
 
     def _set_cell(self, row: int, column: int, widget: QWidget) -> None:
@@ -394,9 +550,11 @@ class ActiveTasksTable(QWidget):
     def _status_widget(self, record: dict, now: float) -> QWidget:
         box, layout = self._cell_box()
         state, text, tone = self._effective_state(record, now)
+        palette = THEMES[self.theme]
         colors = {
-            "success": "#16834A", "info": "#2563EB", "warning": "#B7791F",
-            "danger": "#C13C42", "muted": "#78869A",
+            "success": palette["success"], "info": palette["accent"],
+            "warning": palette["warning"], "danger": palette["danger"],
+            "muted": palette["muted"],
         }
         badge = FadeTextLabel(text, strong=True)
         badge.setStyleSheet(f"font-weight: 700; color: {colors[tone]}; font-size: 8.5pt;")
@@ -481,7 +639,20 @@ class ActiveTasksTable(QWidget):
         return box
 
     def tick(self) -> None:
-        """Refresh elapsed clocks and stale badges without restarting progress animations."""
+        """Refresh clocks and archive confirmed failed/cancelled tasks after one minute."""
+        now_wall = time.time()
+        expired = [
+            key for key, record in self._tasks.items()
+            if record.get("state") in {"failed", "cancelled"}
+            and self._timestamp(record.get("finished_at")) + self.TERMINAL_RETENTION_SECONDS <= now_wall
+        ]
+        for key in expired:
+            record = self._tasks.pop(key)
+            self._history[key] = self._history_record(record)
+        if expired:
+            self._save_history()
+            self.refresh()
+            return
         now = time.monotonic()
         for row, record in enumerate(self._visible_records):
             elapsed = self.table.cellWidget(row, 5)
@@ -527,7 +698,9 @@ class ActiveTasksTable(QWidget):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
             button.setFixedSize(26, 26)
             button.setIconSize(self._action_icon_size())
-            button.setIcon(self.style().standardIcon(self.ACTION_ICONS[action]))
+            icon_color = self._action_color(action)
+            button.setIcon(themed_icon(Path(__file__).resolve().parent / "icons" / self.ACTION_ICONS[action],
+                                       self.theme, color=icon_color))
             button.setToolTip(tooltip)
             button.setAccessibleName(tooltip)
             button.setProperty("taskAction", action)
@@ -543,6 +716,87 @@ class ActiveTasksTable(QWidget):
             quiet.setObjectName("BrandSubtitle")
             layout.addWidget(quiet)
         return cell
+
+    def _action_color(self, action: str) -> str:
+        palette = THEMES[self.theme]
+        if action in {"remove", "cancel", "delete"}:
+            return palette["danger"]
+        if action in {"retry", "inspect", "open_report"}:
+            return palette["accent"]
+        return palette["text"]
+
+    def _history_actions_widget(self, record: dict) -> QWidget:
+        cell, layout = self._cell_box(horizontal=True)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        stream_id = str(record.get("stream_id") or "")
+        job_id = str(record.get("job_id") or "")
+        actions = [
+            ("open_report", "Открыть отчёт и ссылки на файлы результата в GitHub"),
+        ]
+        if record.get("retry_available"):
+            actions.append(("retry", "Создать новую попытку с новым ID; исходный отчёт сохранится"))
+        actions.append(("delete", "Безвозвратно удалить это задание и все его файлы из GitHub"))
+        for action, tooltip in actions:
+            button = QToolButton(cell)
+            button.setObjectName("TaskActionButton")
+            button.setAutoRaise(True)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setFixedSize(26, 26)
+            button.setIconSize(self._action_icon_size())
+            button.setIcon(themed_icon(
+                Path(__file__).resolve().parent / "icons" / self.ACTION_ICONS[action],
+                self.theme, color=self._action_color(action),
+            ))
+            button.setToolTip(tooltip)
+            button.setAccessibleName(tooltip)
+            button.setProperty("taskAction", action)
+            if action == "delete":
+                button.setProperty("danger", True)
+            button.clicked.connect(
+                lambda _checked=False, a=action, s=stream_id, j=job_id:
+                    self.actionRequested.emit(a, s, j)
+            )
+            layout.addWidget(button)
+        return cell
+
+    def _render_history(self) -> None:
+        records = sorted(
+            self._history.values(),
+            key=lambda item: self._timestamp(item.get("finished_at")),
+            reverse=True,
+        )
+        self.history_table.setRowCount(len(records))
+        for row, record in enumerate(records):
+            stream = QLabel(
+                f"{record.get('stream_name') or record.get('stream_id') or 'Поток'}\\n"
+                f"{record.get('repository') or ''} · {record.get('branch') or ''}"
+            )
+            stream.setToolTip(stream.text())
+            stream.setObjectName("HistoryMetaText")
+            task_box, task_layout = self._cell_box()
+            title = FadeTextLabel(str(record.get("title") or record.get("job_id") or "Задание"), strong=True)
+            title.setObjectName("TaskTitleText")
+            reason = FadeTextLabel(str(record.get("detail") or record.get("stage") or "Нет подробностей ошибки"))
+            reason.setObjectName("BrandSubtitle")
+            reason.setStyleSheet("font-size: 8pt;")
+            task_layout.addWidget(title)
+            task_layout.addWidget(reason)
+            status = QLabel("Ошибка" if record.get("state") == "failed" else "Остановлено")
+            status.setStyleSheet(
+                f"font-weight: 700; color: {THEMES[self.theme]['danger'] if record.get('state') == 'failed' else THEMES[self.theme]['muted']};"
+            )
+            stamp = self._timestamp(record.get("finished_at"))
+            when = QLabel(datetime.fromtimestamp(stamp).strftime("%d.%m.%Y %H:%M") if stamp else "—")
+            when.setObjectName("BrandSubtitle")
+            self.history_table.setCellWidget(row, 0, stream)
+            self.history_table.setCellWidget(row, 1, task_box)
+            self.history_table.setCellWidget(row, 2, status)
+            self.history_table.setCellWidget(row, 3, when)
+            self.history_table.setCellWidget(row, 4, self._history_actions_widget(record))
+            self.history_table.setRowHeight(row, 46)
+        visible = self.history_toggle.isChecked()
+        self.history_table.setVisible(visible and bool(records))
+        self.history_empty_label.setVisible(visible and not records)
 
     @staticmethod
     def _action_icon_size():
