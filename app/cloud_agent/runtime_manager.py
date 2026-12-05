@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -16,6 +18,16 @@ from typing import Callable
 from app.core.paths import SANDBOX_ROOT
 
 PYTHON_VERSION = "3.13.17"
+NODE_VERSION = "26.14.0"
+NODE_NPM_VERSION = "11.21.3"
+NODE_ARCHIVE_NAME = f"node-v{NODE_VERSION}-win-x64.zip"
+NODE_DOWNLOAD_URL = f"https://nodejs.org/download/release/v{NODE_VERSION}/{NODE_ARCHIVE_NAME}"
+NODE_SHASUMS_URL = f"https://nodejs.org/download/release/v{NODE_VERSION}/SHASUMS256.txt"
+GIT_VERSION = "2.56.1.windows.2"
+GIT_ARCHIVE_NAME = "MinGit-2.56.1.2-64-bit.zip"
+GIT_DOWNLOAD_URL = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip"
+GIT_ARCHIVE_SHA256 = "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28"
+MAX_TOOL_ARCHIVE_BYTES = 120 * 1024 * 1024
 CHROME_FOR_TESTING_JSON = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
 PYTHON_EMBED_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
@@ -54,22 +66,83 @@ def install_sandbox_helpers(destination: Path = SANDBOX_ROOT) -> None:
             os.replace(temp, target)
 
 
-def _download(url: str, destination: Path, progress: Progress | None = None, label: str = "Загрузка") -> None:
-    request = urllib.request.Request(url, headers={"User-Agent": "OpenAI-Cloud-Agent/1.1"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        total = int(response.headers.get("Content-Length") or 0)
-        current = 0
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with destination.open("wb") as stream:
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                stream.write(chunk)
-                current += len(chunk)
-                _notify(progress, f"{label}: {current // (1024 * 1024)} МиБ", current, total)
+def _download(
+    url: str,
+    destination: Path,
+    progress: Progress | None = None,
+    label: str = "Загрузка",
+    max_bytes: int | None = None,
+) -> None:
+    request = urllib.request.Request(url, headers={"User-Agent": "CloudAgent-Portable-Runtime/1.27"})
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            total = int(response.headers.get("Content-Length") or 0)
+            if max_bytes is not None and total > max_bytes:
+                raise RuntimeError(f"Загружаемый архив превышает допустимый размер: {total} байт.")
+            current = 0
+            with destination.open("wb") as stream:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    current += len(chunk)
+                    if max_bytes is not None and current > max_bytes:
+                        raise RuntimeError("Загружаемый архив превысил допустимый размер.")
+                    stream.write(chunk)
+                    _notify(progress, f"{label}: {current // (1024 * 1024)} МиБ", current, total)
+    except Exception:
+        try:
+            destination.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     if not destination.is_file() or destination.stat().st_size == 0:
         raise RuntimeError(f"Загрузка не дала файл: {url}")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sha256_from_listing(contents: str, filename: str) -> str:
+    for line in str(contents or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[-1].lstrip("*") == filename:
+            digest = parts[0].lower()
+            if re.fullmatch(r"[0-9a-f]{64}", digest):
+                return digest
+            raise RuntimeError(f"В официальном SHA256-списке Node.js указана неверная сумма для {filename}.")
+    raise RuntimeError(f"В официальном SHA256-списке Node.js нет файла {filename}.")
+
+
+def _fetch_node_archive_sha256() -> str:
+    request = urllib.request.Request(
+        NODE_SHASUMS_URL,
+        headers={"User-Agent": "CloudAgent-Portable-Runtime/1.27"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        contents = response.read(512 * 1024 + 1)
+    if len(contents) > 512 * 1024:
+        raise RuntimeError("Официальный SHA256-список Node.js неожиданно велик.")
+    try:
+        return _sha256_from_listing(contents.decode("ascii"), NODE_ARCHIVE_NAME)
+    except UnicodeDecodeError as exc:
+        raise RuntimeError("Официальный SHA256-список Node.js имеет неверную кодировку.") from exc
+
+
+def _verify_download(path: Path, expected_sha256: str, label: str) -> None:
+    actual = _sha256_file(path)
+    if actual.lower() != str(expected_sha256).strip().lower():
+        raise RuntimeError(
+            f"Проверка SHA-256 не пройдена для {label}: "
+            f"ожидалось {expected_sha256}, получено {actual}. Установка отменена."
+        )
 
 
 def _safe_extract(archive: Path, destination: Path) -> None:
@@ -95,10 +168,15 @@ def _safe_extract(archive: Path, destination: Path) -> None:
                     shutil.copyfileobj(source, output)
 
 
-def _run_checked(command: list[str], *, cwd: Path | None = None) -> str:
+def _run_checked(
+    command: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
     flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0)) if os.name == "nt" else 0
     result = subprocess.run(
-        command, cwd=str(cwd) if cwd else None, capture_output=True,
+        command, cwd=str(cwd) if cwd else None, env=env, capture_output=True,
         text=True, encoding="utf-8", errors="replace", timeout=900,
         creationflags=flags,
     )
@@ -238,8 +316,162 @@ def _ensure_browser(root: Path, temp: Path, progress: Progress | None) -> None:
         )
 
 
+
+def _is_link_or_junction(path: Path) -> bool:
+    return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
+
+
+def _remove_managed_directory(path: Path) -> None:
+    path = Path(path)
+    if _is_link_or_junction(path):
+        raise RuntimeError(f"Отказано в удалении символической ссылки или junction: {path}")
+    if path.exists():
+        if not path.is_dir():
+            raise RuntimeError(f"Вместо папки инструмента найден другой объект: {path}")
+        shutil.rmtree(path)
+
+
+def _install_managed_directory(source: Path, destination: Path, root: Path) -> None:
+    """Replace one app-managed tool directory atomically and retain rollback on failure."""
+    source = Path(source)
+    destination = Path(destination)
+    root = Path(root)
+    if not source.is_dir() or _is_link_or_junction(source):
+        raise RuntimeError(f"Не найдена безопасная распакованная папка инструмента: {source}")
+    root.mkdir(parents=True, exist_ok=True)
+    staged = root / f".{destination.name}.installing"
+    backup = root / f".{destination.name}.previous"
+    for path in (staged, backup, destination):
+        if _is_link_or_junction(path):
+            raise RuntimeError(f"Путь инструмента является ссылкой или junction: {path}")
+    if staged.exists():
+        _remove_managed_directory(staged)
+    if backup.exists() and not destination.exists():
+        os.replace(backup, destination)
+    elif backup.exists():
+        _remove_managed_directory(backup)
+
+    shutil.copytree(source, staged)
+    had_previous = destination.exists()
+    if had_previous:
+        os.replace(destination, backup)
+    try:
+        os.replace(staged, destination)
+    except Exception:
+        if had_previous and backup.exists() and not destination.exists():
+            os.replace(backup, destination)
+        raise
+    if backup.exists():
+        _remove_managed_directory(backup)
+
+
+def _node_executable(root: Path) -> Path:
+    return Path(root) / "node" / "node.exe"
+
+
+def _npm_cli(root: Path) -> Path:
+    return Path(root) / "node" / "node_modules" / "npm" / "bin" / "npm-cli.js"
+
+
+def _node_ready(root: Path) -> bool:
+    node = _node_executable(root)
+    npm_cli = _npm_cli(root)
+    npm_cmd = Path(root) / "node" / "npm.cmd"
+    if not node.is_file() or not npm_cli.is_file() or not npm_cmd.is_file():
+        return False
+    try:
+        node_version = _run_checked([str(node), "--version"])
+        npm_version = _run_checked([str(node), str(npm_cli), "--version"])
+    except Exception:
+        return False
+    return node_version.strip() == f"v{NODE_VERSION}" and npm_version.strip() == NODE_NPM_VERSION
+
+
+def _ensure_node(root: Path, temp: Path, progress: Progress | None) -> None:
+    node_dir = Path(root) / "node"
+    if _node_ready(root):
+        _notify(progress, f"Node.js {NODE_VERSION} и npm {NODE_NPM_VERSION} уже готовы.")
+        return
+
+    _notify(progress, f"Загружаю Node.js {NODE_VERSION} LTS x64…")
+    expected = _fetch_node_archive_sha256()
+    archive = Path(temp) / NODE_ARCHIVE_NAME
+    _download(NODE_DOWNLOAD_URL, archive, progress, "Node.js", max_bytes=MAX_TOOL_ARCHIVE_BYTES)
+    _verify_download(archive, expected, NODE_ARCHIVE_NAME)
+    extracted = Path(temp) / "node-extract"
+    _safe_extract(archive, extracted)
+    source = extracted / f"node-v{NODE_VERSION}-win-x64"
+    for required in ("node.exe", "npm.cmd", "node_modules/npm/bin/npm-cli.js"):
+        if not (source / required).is_file():
+            raise RuntimeError(f"В архиве Node.js отсутствует обязательный файл: {required}")
+    _install_managed_directory(source, node_dir, Path(root))
+    try:
+        (node_dir / "npmrc").touch(exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError(f"Не удалось подготовить локальный конфиг npm: {exc}") from exc
+    if not _node_ready(root):
+        raise RuntimeError("Node.js/npm распакованы, но проверка версий не пройдена.")
+    _notify(progress, f"Node.js {NODE_VERSION} и npm {NODE_NPM_VERSION} установлены.")
+
+
+def _git_executable(root: Path) -> Path | None:
+    git_root = Path(root) / "git"
+    for relative in ("cmd/git.exe", "mingw64/bin/git.exe"):
+        candidate = git_root / Path(relative)
+        if candidate.is_file() and not _is_link_or_junction(candidate):
+            return candidate
+    return None
+
+
+def _git_environment(root: Path) -> dict[str, str]:
+    root = Path(root)
+    git_root = root / "git"
+    entries = [git_root / "cmd", git_root / "mingw64" / "bin", git_root / "usr" / "bin"]
+    paths = [str(path) for path in entries if path.is_dir() and not _is_link_or_junction(path)]
+    env = os.environ.copy()
+    if paths:
+        env["PATH"] = os.pathsep.join([*paths, str(env.get("PATH") or "")])
+    git_home = root / "git-home"
+    git_home.mkdir(parents=True, exist_ok=True)
+    env["GIT_CONFIG_GLOBAL"] = str(git_home / ".gitconfig")
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def _git_ready(root: Path) -> bool:
+    executable = _git_executable(root)
+    if executable is None:
+        return False
+    try:
+        output = _run_checked([str(executable), "--version"], env=_git_environment(root))
+    except Exception:
+        return False
+    return output.strip() == f"git version {GIT_VERSION}"
+
+
+def _ensure_git(root: Path, temp: Path, progress: Progress | None) -> None:
+    git_dir = Path(root) / "git"
+    if _git_ready(root):
+        _notify(progress, f"Git for Windows {GIT_VERSION} уже готов.")
+        return
+
+    _notify(progress, f"Загружаю переносимый Git for Windows {GIT_VERSION} x64…")
+    archive = Path(temp) / GIT_ARCHIVE_NAME
+    _download(GIT_DOWNLOAD_URL, archive, progress, "Git", max_bytes=MAX_TOOL_ARCHIVE_BYTES)
+    _verify_download(archive, GIT_ARCHIVE_SHA256, GIT_ARCHIVE_NAME)
+    extracted = Path(temp) / "git-extract"
+    _safe_extract(archive, extracted)
+    if not (extracted / "cmd" / "git.exe").is_file() and not (
+        extracted / "mingw64" / "bin" / "git.exe"
+    ).is_file():
+        raise RuntimeError("В архиве MinGit не найден исполняемый файл git.exe.")
+    _install_managed_directory(extracted, git_dir, Path(root))
+    if not _git_ready(root):
+        raise RuntimeError("Git распакован, но проверка версии не пройдена.")
+    _notify(progress, f"Git for Windows {GIT_VERSION} установлен.")
+
 def ensure_runtime(progress: Progress | None = None, root: Path = SANDBOX_ROOT) -> Path:
-    """Install the portable Python/Selenium/browser runtime on first launch."""
+    """Prepare the portable Python/browser runtime and optional local build tools."""
     if os.name != "nt":
         raise RuntimeError("Автоматическая установка runtime предусмотрена для Windows x64.")
     root = Path(root)
@@ -249,5 +481,15 @@ def ensure_runtime(progress: Progress | None = None, root: Path = SANDBOX_ROOT) 
         temp = Path(raw_temp)
         _ensure_python(root, temp, progress)
         _ensure_browser(root, temp, progress)
+        # Developer tools are optional for Cloud Agent itself: network failures must
+        # not prevent ordinary startup, and each missing tool is retried next launch.
+        for label, installer in (("Node.js/npm", _ensure_node), ("Git", _ensure_git)):
+            try:
+                installer(root, temp, progress)
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                logging.exception("Could not prepare optional portable tool %s", label)
+                _notify(progress, f"Не удалось установить {label}: {exc}. Cloud Agent продолжит запуск.")
     _notify(progress, "Локальная песочница готова.")
     return root

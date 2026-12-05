@@ -635,6 +635,35 @@ _TASK_ENV_ALLOWLIST = frozenset({
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
 })
 
+
+def _portable_toolchain_paths() -> tuple[list[str], pathlib.Path | None, pathlib.Path | None]:
+    """Return local tool directories without changing the Windows user's environment."""
+    paths: list[str] = []
+    node_dir = BASE / "node"
+    node_exe = node_dir / "node.exe"
+    npm_cli = node_dir / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    node_path = None
+    if (node_exe.is_file() and npm_cli.is_file()
+            and not node_exe.is_symlink() and not npm_cli.is_symlink()):
+        node_path = node_dir
+        paths.append(str(node_dir))
+
+    git_root = BASE / "git"
+    git_executable = None
+    for relative in ("cmd/git.exe", "mingw64/bin/git.exe"):
+        candidate = git_root / pathlib.Path(relative)
+        if (candidate.is_file() and not candidate.is_symlink()
+                and not bool(getattr(candidate, "is_junction", lambda: False)())):
+            git_executable = candidate
+            break
+    if git_executable is not None:
+        for relative in ("cmd", "mingw64/bin", "usr/bin"):
+            directory = git_root / pathlib.Path(relative)
+            if (directory.is_dir() and not directory.is_symlink()
+                    and not bool(getattr(directory, "is_junction", lambda: False)())):
+                paths.append(str(directory))
+    return paths, node_path, git_executable
+
 def _build_task_environment(*, output_dir: pathlib.Path | None, protect_sandbox: bool,
                             full_access: bool = False,
                             handler_config_path: pathlib.Path | None = None) -> dict[str, str]:
@@ -667,6 +696,20 @@ def _build_task_environment(*, output_dir: pathlib.Path | None, protect_sandbox:
         "PYTHONPATH": os.pathsep.join(python_paths),
         "SANDBOX_DIR": str(BASE),
     })
+    if full_access:
+        tool_paths, node_dir, git_executable = _portable_toolchain_paths()
+        if tool_paths:
+            inherited_path = str(env.get("PATH") or "")
+            env["PATH"] = os.pathsep.join([*tool_paths, inherited_path])
+        if node_dir is not None:
+            env["CLOUD_AGENT_NODE_EXECUTABLE"] = str(node_dir / "node.exe")
+            env["CLOUD_AGENT_NPM_CLI"] = str(node_dir / "node_modules" / "npm" / "bin" / "npm-cli.js")
+            env["NPM_CONFIG_USERCONFIG"] = str(node_dir / "npmrc")
+            env["NPM_CONFIG_CACHE"] = str(BASE / "npm-cache")
+        if git_executable is not None:
+            env["CLOUD_AGENT_GIT_EXECUTABLE"] = str(git_executable)
+            env["GIT_CONFIG_GLOBAL"] = str(BASE / "git-home" / ".gitconfig")
+            env["GIT_TERMINAL_PROMPT"] = "0"
     if handler_config_path is not None:
         env["DEEPSEEKCHAT_HANDLER_CONFIG"] = str(handler_config_path)
     if protect_sandbox:

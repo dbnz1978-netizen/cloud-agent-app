@@ -182,7 +182,7 @@ jobs:
           foreach ($relative in $forbidden) {
             if (Test-Path (Join-Path $portable $relative)) { throw "Forbidden user data found: $relative" }
           }
-          foreach ($relative in @('sandbox/python', 'sandbox/libs', 'sandbox/browser', 'sandbox/.deepseekchat_service')) {
+          foreach ($relative in @('sandbox/python', 'sandbox/libs', 'sandbox/browser', 'sandbox/node', 'sandbox/git', 'sandbox/npm-cache', 'sandbox/git-home', 'sandbox/.deepseekchat_service')) {
             if (Test-Path (Join-Path $portable $relative)) { throw "Downloaded runtime or service state must not be bundled: $relative" }
           }
 
