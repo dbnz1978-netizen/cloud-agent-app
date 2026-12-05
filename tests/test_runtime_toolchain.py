@@ -32,7 +32,7 @@ def test_node_sha256_listing_rejects_missing_or_malformed_entry():
     try:
         runtime_manager._sha256_from_listing("bad-hash  node-v26.14.0-win-x64.zip", "node-v26.14.0-win-x64.zip")
     except RuntimeError as exc:
-        assert "неверную сумму" in str(exc)
+        assert "неверная сумма" in str(exc)
     else:
         raise AssertionError("Malformed SHA-256 value was accepted")
     try:
