@@ -18,9 +18,11 @@
 
 AppContainer-режим не получает этот доступ. Не переключай режим изоляции ради установки инструментов; используйте `full_access` только для доверенных локальных задач разработки.
 
-npm использует локальные пользовательский/глобальный конфиги, prefix глобальных пакетов и кеш в папке Cloud Agent. Git использует отдельный глобальный конфиг. Системные настройки Git и Node.js не меняются. Для запуска npm из Python под Windows можно использовать `cmd.exe /c npm.cmd --version` или напрямую `node.exe <путь к npm-cli.js> --version`.
+npm использует локальные пользовательский/глобальный конфиги, prefix глобальных пакетов и кеш в папке Cloud Agent. Git использует отдельный глобальный конфиг. Системные настройки Git и Node.js не меняются.
 
-## Проверка
+**Важно для Python на Windows:** при запуске `subprocess.run([...])` без оболочки Windows может искать имя EXE по PATH родительского процесса, а не по переданному дочернему `env["PATH"]`. Поэтому для надёжного запуска из Python используй абсолютные пути из переменных Cloud Agent. PATH дочернего процесса остаётся полезен для npm lifecycle scripts и команд, запускаемых через `cmd.exe`.
+
+## Проверка и запуск
 
 Из Python-задания:
 
@@ -28,11 +30,27 @@ npm использует локальные пользовательский/г�
 import os
 import subprocess
 
-print(subprocess.run(["node", "--version"], check=True, capture_output=True, text=True).stdout.strip())
-print(subprocess.run(["git", "--version"], check=True, capture_output=True, text=True).stdout.strip())
-subprocess.run(["cmd.exe", "/c", "npm.cmd", "--version"], check=True)
+node = os.environ["CLOUD_AGENT_NODE_EXECUTABLE"]
+npm_cli = os.environ["CLOUD_AGENT_NPM_CLI"]
+git = os.environ["CLOUD_AGENT_GIT_EXECUTABLE"]
+
+print(subprocess.run([node, "--version"], check=True, capture_output=True, text=True).stdout.strip())
+print(subprocess.run([node, npm_cli, "--version"], check=True, capture_output=True, text=True).stdout.strip())
+print(subprocess.run([git, "--version"], check=True, capture_output=True, text=True).stdout.strip())
+
+# Установка зависимостей и сборка проекта:
+project = r"D:\projects\ai-browser-app"
+subprocess.run([node, npm_cli, "install"], cwd=project, check=True)
+subprocess.run([node, npm_cli, "run", "build"], cwd=project, check=True)
+
+# Для npm.cmd и других .cmd-обёрток запускай командный интерпретатор:
+subprocess.run(
+    [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "npm.cmd --version"],
+    cwd=project,
+    check=True,
+)
 ```
 
 Проверка скачанных файлов выполняется до распаковки. Если Node.js или Git временно недоступны, Cloud Agent всё равно запускается, записывает причину в `cloud_agent.log` и повторяет подготовку при следующем старте.
 
-При замене версии инструмента новая папка сначала распаковывается во временное место; предыдущая папка сохраняется до успешной замены. Обновлятор Cloud Agent защищает `sandbox/node/`, `sandbox/git/`, `sandbox/npm-cache/` и `sandbox/git-home/` от перезаписи при установке обновления приложения.
+При замене версии инструмента новая папка сначала распаковывается во временное место; предыдущая папка сохраняется до успешной замены. Обновлятор Cloud Agent защищает `sandbox/node/`, `sandbox/git/`, `sandbox/npm-cache/`, `sandbox/npm-global/` и `sandbox/git-home/` от перезаписи при установке обновления приложения.
