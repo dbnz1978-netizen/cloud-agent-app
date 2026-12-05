@@ -657,7 +657,7 @@ def _portable_toolchain_paths() -> tuple[list[str], pathlib.Path | None, pathlib
             git_executable = candidate
             break
     npm_global = BASE / "npm-global"
-    if node_path is not None and npm_global.is_dir():
+    if node_path is not None:
         paths.append(str(npm_global))
     if git_executable is not None:
         for relative in ("cmd", "mingw64/bin", "usr/bin"):
