@@ -116,7 +116,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw 'The portable build does not contain the complete, checksum-verified Cloud Agent PHP bundle'
           }
-          $forbidden = @('config.json', 'data', 'files', 'backups', 'cache', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json', 'sandbox/python', 'sandbox/libs', 'sandbox/browser', 'sandbox/node', 'sandbox/git', 'sandbox/npm-cache', 'sandbox/git-home')
+          $forbidden = @('config.json', 'data', 'files', 'backups', 'cache', 'cloud_agent_stats.json', 'cloud_agent.log', 'cloud_agent_control.json', 'sandbox/sbx_config.json', 'sandbox/python', 'sandbox/libs', 'sandbox/browser', 'sandbox/node', 'sandbox/git', 'sandbox/npm-cache', 'sandbox/npm-global', 'sandbox/git-home')
           foreach ($relative in $forbidden) {
             if (Test-Path (Join-Path $portable $relative)) {
               throw "User data or downloaded runtime leaked into CI package: $relative"

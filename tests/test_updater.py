@@ -149,6 +149,7 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
     (root / "sandbox" / "node").mkdir(parents=True)
     (root / "sandbox" / "git" / "cmd").mkdir(parents=True)
     (root / "sandbox" / "npm-cache").mkdir(parents=True)
+    (root / "sandbox" / "npm-global").mkdir(parents=True)
     (root / "sandbox" / "git-home").mkdir(parents=True)
     (root / "bootstrap" / "package").mkdir(parents=True)
     (root / "app" / "main.py").write_text("old app", encoding="utf-8")
@@ -159,6 +160,7 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
     (root / "sandbox" / "node" / "node.exe").write_bytes(b"local node")
     (root / "sandbox" / "git" / "cmd" / "git.exe").write_bytes(b"local git")
     (root / "sandbox" / "npm-cache" / "marker").write_text("local npm cache", encoding="utf-8")
+    (root / "sandbox" / "npm-global" / "npm.cmd").write_text("@echo off", encoding="utf-8")
     (root / "sandbox" / "git-home" / ".gitconfig").write_text("[user]\n\tname = Local\n", encoding="utf-8")
     local_prompt = root / "bootstrap" / "package" / "custom_instructions.md"
     local_prompt.write_text("local user instructions", encoding="utf-8")
@@ -176,6 +178,7 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
         bundle.writestr("CloudAgent_Portable/sandbox/node/node.exe", b"new node")
         bundle.writestr("CloudAgent_Portable/sandbox/git/cmd/git.exe", b"new git")
         bundle.writestr("CloudAgent_Portable/sandbox/npm-cache/marker", "replace cache")
+        bundle.writestr("CloudAgent_Portable/sandbox/npm-global/npm.cmd", "replace global npm")
         bundle.writestr("CloudAgent_Portable/sandbox/git-home/.gitconfig", "[user]\n\tname = Replace\n")
         bundle.writestr("CloudAgent_Portable/bootstrap/package/custom_instructions.md", "release defaults must not overwrite local copy")
         bundle.writestr("CloudAgent_Portable/bootstrap/package/CHATGPT_INSTRUCTIONS/manifest.json", '{"instruction_version":"1.2.2"}')
@@ -210,6 +213,7 @@ def test_installer_preserves_user_data_and_backs_up_replaced_files(tmp_path: Pat
     assert (root / "sandbox" / "node" / "node.exe").read_bytes() == b"local node"
     assert (root / "sandbox" / "git" / "cmd" / "git.exe").read_bytes() == b"local git"
     assert (root / "sandbox" / "npm-cache" / "marker").read_text(encoding="utf-8") == "local npm cache"
+    assert (root / "sandbox" / "npm-global" / "npm.cmd").read_text(encoding="utf-8") == "@echo off"
     assert (root / "sandbox" / "git-home" / ".gitconfig").read_text(encoding="utf-8") == "[user]\n\tname = Local\n"
     assert local_prompt.read_text(encoding="utf-8") == "local user instructions"
     assert local_instruction.read_text(encoding="utf-8") == "new official instructions"

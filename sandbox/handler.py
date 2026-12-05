@@ -656,6 +656,9 @@ def _portable_toolchain_paths() -> tuple[list[str], pathlib.Path | None, pathlib
                 and not bool(getattr(candidate, "is_junction", lambda: False)())):
             git_executable = candidate
             break
+    npm_global = BASE / "npm-global"
+    if node_path is not None and npm_global.is_dir():
+        paths.append(str(npm_global))
     if git_executable is not None:
         for relative in ("cmd", "mingw64/bin", "usr/bin"):
             directory = git_root / pathlib.Path(relative)
@@ -705,6 +708,8 @@ def _build_task_environment(*, output_dir: pathlib.Path | None, protect_sandbox:
             env["CLOUD_AGENT_NODE_EXECUTABLE"] = str(node_dir / "node.exe")
             env["CLOUD_AGENT_NPM_CLI"] = str(node_dir / "node_modules" / "npm" / "bin" / "npm-cli.js")
             env["NPM_CONFIG_USERCONFIG"] = str(node_dir / "npmrc")
+            env["NPM_CONFIG_GLOBALCONFIG"] = str(node_dir / "npm-global.npmrc")
+            env["NPM_CONFIG_PREFIX"] = str(BASE / "npm-global")
             env["NPM_CONFIG_CACHE"] = str(BASE / "npm-cache")
         if git_executable is not None:
             env["CLOUD_AGENT_GIT_EXECUTABLE"] = str(git_executable)

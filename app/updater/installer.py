@@ -38,6 +38,7 @@ _PROTECTED_PREFIXES = (
     "sandbox/node/",
     "sandbox/git/",
     "sandbox/npm-cache/",
+    "sandbox/npm-global/",
     "sandbox/git-home/",
     "sandbox/.deepseekchat_service/",
     "bootstrap/sync_backups/",

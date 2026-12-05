@@ -34,7 +34,7 @@ JSON-файловые операции требуют `full_access`, поско�
 - HTTP-запросы и обращения к существующему PHP handler при наличии hosting key;
 - Node.js/npm и Git в заданиях режима `full_access`: их локальные каталоги добавляются только в PATH дочернего процесса задания;
 - переменные `CLOUD_AGENT_NODE_EXECUTABLE`, `CLOUD_AGENT_NPM_CLI` и `CLOUD_AGENT_GIT_EXECUTABLE` указывают на точные локальные исполняемые файлы;
-- npm использует отдельные `sandbox/node/npmrc` и `sandbox/npm-cache/`, Git — отдельный `sandbox/git-home/.gitconfig`; конфигурация системной Windows не меняется;
+- npm использует отдельные `sandbox/node/npmrc`, `sandbox/node/npm-global.npmrc`, `sandbox/npm-global/` и `sandbox/npm-cache/`, Git — отдельный `sandbox/git-home/.gitconfig`; конфигурация системной Windows не меняется;
 - сохранение результатов в `CLOUD_AGENT_OUTPUT_DIR` и возврат в GitHub;
 - ограничение времени, отмена задания, журнал, пауза/возобновление и системный трей;
 - синхронизация локального комплекта `bootstrap/package/` с управляемыми файлами репозитория по манифесту и SHA-256.

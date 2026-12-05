@@ -66,6 +66,8 @@ def test_ensure_node_installs_only_verified_archive(monkeypatch, tmp_path: Path)
     assert (root / "node" / "node.exe").read_bytes() == b"node-binary"
     assert (root / "node" / "npm.cmd").is_file()
     assert (root / "node" / "npmrc").is_file()
+    assert (root / "node" / "npm-global.npmrc").is_file()
+    assert (root / "npm-global").is_dir()
 
 
 def test_ensure_node_rejects_bad_hash_without_replacing_previous_install(monkeypatch, tmp_path: Path):
@@ -142,7 +144,10 @@ def test_full_access_jobs_receive_local_node_and_git_paths_only(monkeypatch, tmp
     assert full_access["CLOUD_AGENT_NODE_EXECUTABLE"] == str(node / "node.exe")
     assert full_access["CLOUD_AGENT_GIT_EXECUTABLE"] == str(git / "cmd" / "git.exe")
     assert full_access["GIT_CONFIG_GLOBAL"] == str(root / "git-home" / ".gitconfig")
+    assert full_access["NPM_CONFIG_GLOBALCONFIG"] == str(node / "npm-global.npmrc")
+    assert full_access["NPM_CONFIG_PREFIX"] == str(root / "npm-global")
     assert full_access["NPM_CONFIG_CACHE"] == str(root / "npm-cache")
+    assert str(root / "npm-global") in entries
     assert os.environ.get("PATH", "") == original_path
     isolated = handler._build_task_environment(
         output_dir=None, protect_sandbox=True, full_access=False,

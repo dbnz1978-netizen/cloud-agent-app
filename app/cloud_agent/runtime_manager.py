@@ -387,9 +387,18 @@ def _node_ready(root: Path) -> bool:
     return node_version.strip() == f"v{NODE_VERSION}" and npm_version.strip() == NODE_NPM_VERSION
 
 
+def _prepare_npm_environment(root: Path) -> None:
+    node_dir = Path(root) / "node"
+    node_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("npmrc", "npm-global.npmrc"):
+        (node_dir / name).touch(exist_ok=True)
+    (Path(root) / "npm-global").mkdir(parents=True, exist_ok=True)
+
+
 def _ensure_node(root: Path, temp: Path, progress: Progress | None) -> None:
     node_dir = Path(root) / "node"
     if _node_ready(root):
+        _prepare_npm_environment(root)
         _notify(progress, f"Node.js {NODE_VERSION} и npm {NODE_NPM_VERSION} уже готовы.")
         return
 
@@ -405,10 +414,7 @@ def _ensure_node(root: Path, temp: Path, progress: Progress | None) -> None:
         if not (source / required).is_file():
             raise RuntimeError(f"В архиве Node.js отсутствует обязательный файл: {required}")
     _install_managed_directory(source, node_dir, Path(root))
-    try:
-        (node_dir / "npmrc").touch(exist_ok=True)
-    except OSError as exc:
-        raise RuntimeError(f"Не удалось подготовить локальный конфиг npm: {exc}") from exc
+    _prepare_npm_environment(root)
     if not _node_ready(root):
         raise RuntimeError("Node.js/npm распакованы, но проверка версий не пройдена.")
     _notify(progress, f"Node.js {NODE_VERSION} и npm {NODE_NPM_VERSION} установлены.")
